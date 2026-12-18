@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { AsyncEntry } from '@napi-rs/keyring'
-import { start, credentialName } from './service.js'
+import { start, credentialName, oauth, openIssuer } from './service.js'
 
 const account = (directory, name) => createHash('sha256').update(directory).digest('hex')+'-'+name
 if (process.argv[2] === '--entry') {
@@ -15,6 +15,23 @@ if (process.argv[2] === '--entry') {
     console.log(account(directory,credentialName(mode,settings[mode])))
   } catch {
     console.error('Check mode and profile connection.json')
+    process.exitCode = 1
+  }
+} else if (process.argv[2] === '--check-open') {
+  const directory = process.argv[3]
+  let failure = 'profile_invalid'
+  try {
+    const {open} = JSON.parse(await readFile(join(directory,'connection.json'),'utf8'))
+    openIssuer(open)
+    failure = 'credential_required'
+    const vault = new AsyncEntry('Session Scheduler',account(directory,credentialName('open',open)))
+    failure = 'discovery_failed'
+    await oauth(open,vault,status=>{
+      if (status === 'credential_required') failure = status
+      else console.log(status)
+    })
+  } catch {
+    console.error(failure)
     process.exitCode = 1
   }
 } else run()

@@ -22,10 +22,18 @@ async function credential(vault, report, minimum) {
   throw Error()
 }
 
-export async function oauth(config, vault, report = ()=>{}) {
-  const secret = await credential(vault, report, 1)
+export function openIssuer(config) {
+  for (const value of [config.issuer,config.clientId,config.subject,config.introspectionClient]) {
+    if (typeof value !== 'string' || !value.trim()) throw Error()
+  }
   const issuer = new URL(config.issuer)
   if (issuer.protocol !== 'https:' || issuer.username || issuer.password || issuer.search || issuer.hash) throw Error()
+  return issuer
+}
+
+export async function oauth(config, vault, report = ()=>{}) {
+  const issuer = openIssuer(config)
+  const secret = await credential(vault, report, 1)
   const metadataURL = new URL('/.well-known/oauth-authorization-server'+issuer.pathname.replace(/\/$/,''),issuer)
   const discovery = await fetch(metadataURL,strict())
   if (!discovery.ok) throw Error()
@@ -42,7 +50,6 @@ export async function oauth(config, vault, report = ()=>{}) {
     // Only introspection receives the scheduler's client secret.
     if (name === 'introspection_endpoint' && endpoint.origin !== issuer.origin) throw Error()
   }
-  if (!config.subject || !config.clientId || !config.introspectionClient) throw Error()
   // ChatGPT selects its redirect from the issuer's advertised capabilities.
   report(metadata.authorization_response_iss_parameter_supported === true ?
     'callback_stable' : 'callback_specific')

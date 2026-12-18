@@ -37,6 +37,21 @@ Provisiona la cuenta indicada en el servicio `Session Scheduler` del llavero med
 - **OpenTunnel** requiere un emisor HTTPS con discovery, código de autorización con PKCE S256 obligatorio, renovación y revocación. El endpoint de introspección del mismo origen debe aceptar Basic y devolver active, iss, sub, client_id, aud, exp, token_type Bearer, scope mcp, grant_id estable y code_challenge_method S256. Estos dos últimos campos son requisitos adicionales del proveedor. Comprueba su compatibilidad antes del alta. El recurso es la URL HTTPS completa de MCP. La entrega queda en espera si vence el acceso hasta que ChatGPT presente una credencial vigente de la misma autorización.
 - **Secure MCP Tunnel** usa el cliente ya provisionado por el operador. Configura su destino como `http://127.0.0.1:49211/mcp` y su puerto de readiness como 49212 o ajusta ambos números en el perfil de ensayo. El bearer de acceso a MCP debe tener al menos 32 caracteres. El cliente mantiene su propia credencial de control. Elige una ruta en Diagnóstico y pulsa Actualizar para observar sus comprobaciones.
 
+### Comprobar OpenTunnel antes de abrir la ruta
+
+Desde la carpeta de instalación, usa el mismo perfil absoluto que abrirá Rune. En el ensayo aislado de Windows ejecuta lo siguiente después de preparar la conexión.
+
+```powershell
+.\node.exe .\transport\main.js --check-open $env:SCHEDULER_DESKTOP_PROFILE
+if ($LASTEXITCODE -ne 0) { throw 'Revisa la configuración de OpenTunnel' }
+```
+
+En macOS usa `"$bin/node" "$bin/transport/main.js" --check-open "$HOME/Library/Application Support/Session Scheduler"` para el perfil predeterminado.
+
+El comando lee el bloque `open`, comprueba que el llavero devuelve un secreto y consulta por HTTPS el descubrimiento del emisor sin enviar credenciales. No crea una identidad ni abre un túnel. Si termina con código 0, imprime `callback_stable` o `callback_specific` según el modo anunciado. Queda por probar el consentimiento y la validez del secreto mediante introspección durante una conexión real.
+
+Con código 1, `profile_invalid` indica que debes revisar la ruta, el JSON, los cuatro campos de `open` y la URL HTTPS del emisor. Para `credential_required`, comprueba el acceso al llavero y la cuenta indicada por `--entry open`. Para `discovery_failed`, revisa la conectividad, el certificado y los metadatos exigidos arriba.
+
 ## URI de retorno de ChatGPT para OpenTunnel
 
 Para una conexión nueva, comprueba el modo anunciado por el emisor en **Diagnóstico**. En el proveedor OAuth registra exactamente la URI de retorno que indica ChatGPT para esa conexión. Evita comodines. La [guía de autenticación de OpenAI](https://developers.openai.com/plugins/build/auth) distingue dos modos.
