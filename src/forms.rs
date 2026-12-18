@@ -74,7 +74,10 @@ pub(crate) fn reconcile(
         let form = detail(api, session, id)?;
         match form["state"]["status"].as_str() {
             Some("pending") => return Ok(()),
-            Some("answered") => pending["answered_by"] = json!("OpenCode"),
+            Some("answered") => {
+                pending["answered_by"] = json!("OpenCode");
+                pending["answer"] = form["state"]["answer"].clone();
+            }
             Some("cancelled") => {}
             _ => return Err(RECOVER.into()),
         }
@@ -151,5 +154,6 @@ pub(crate) fn answer(row: &Value, args: &Value) -> Result<Value, String> {
     }
     q["status"] = json!("answered");
     q["answered_by"] = json!("Dot");
+    q["answer"] = json!(answer);
     Ok(q)
 }

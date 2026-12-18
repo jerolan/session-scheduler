@@ -127,7 +127,14 @@ fn load_records(
             record["status"] = json!("pending_confirmation");
         }
         record["restart_blocked"] = json!(active || unresolved);
-        if record["native_adapter"] != true {
+        if record["native_adapter"] == true {
+            // Older registries duplicated prompt text in each idempotency entry.
+            if let Some(requests) = record["requests"].as_object_mut() {
+                for entry in requests.values_mut().filter_map(Value::as_object_mut) {
+                    entry.remove("prompt");
+                }
+            }
+        } else {
             record["history"] = json!([]);
             record["result"] = json!("");
         }
@@ -137,7 +144,34 @@ fn load_records(
 }
 fn registry_metadata(record: &Value) -> Value {
     if record["native_adapter"] == true {
-        return record.clone();
+        let mut metadata = json!({});
+        for key in [
+            "session_id",
+            "turn_id",
+            "workspace",
+            "agent",
+            "native_adapter",
+            "native_session_id",
+            "native_settings",
+            "native_cursor",
+            "native_message_id",
+            "native_run_id",
+            "messages",
+            "requests",
+            "status",
+            "stop_reason",
+            "result",
+            "archived",
+            "capabilities",
+            "unavailable_reason",
+            "question",
+            "question_event_pending",
+        ] {
+            if let Some(value) = record.get(key) {
+                metadata[key] = value.clone();
+            }
+        }
+        return metadata;
     }
     json!({
         "session_id": record["session_id"], "turn_id": record["turn_id"],
