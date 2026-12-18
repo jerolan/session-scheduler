@@ -96,6 +96,11 @@ impl Local {
         let mcp_port = mcp.local_addr().map_err(|_| permissions)?.port();
         let mcp_key = key()?;
         let reader = key()?;
+        let adapter = binary.with_file_name(if cfg!(windows) {
+            "codex-acp.cmd"
+        } else {
+            "codex-acp"
+        });
         let mut command = Command::new(binary);
         for name in env::vars_os().map(|(name, _)| name) {
             if name
@@ -122,6 +127,9 @@ impl Local {
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        if adapter.is_file() {
+            command.env("SESSION_SCHEDULER_ACP_COMMAND", &adapter);
+        }
         for agent in ["ACP_COMMAND", "OPENCODE_COMMAND"] {
             if let Some(path) = env::var_os(format!("SCHEDULER_DESKTOP_{agent}")) {
                 command.env(format!("SESSION_SCHEDULER_{agent}"), path);
