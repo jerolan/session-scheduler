@@ -11,6 +11,8 @@ pub struct Session {
     #[serde(default)]
     messages: Vec<Message>,
     question: Option<Question>,
+    permission_pending: Option<bool>,
+    unavailable_reason: Option<String>,
     capabilities: Option<Capabilities>,
 }
 
@@ -63,6 +65,27 @@ impl Session {
             .iter()
             .map(|message| format!("{} · {}", author(&message.author), message.text))
             .collect();
+        if self.permission_pending == Some(true) {
+            lines
+                .push("Permiso pendiente · revisa el agente local. Dot no puede aprobarlo.".into());
+        }
+        if let Some(reason) = &self.unavailable_reason {
+            lines.push(
+                match reason.as_str() {
+                    "codex_question_unavailable" | "claude_question_unavailable" => {
+                        "Pregunta nativa · respuesta no disponible"
+                    }
+                    "codex_approval_unavailable" => {
+                        "Permiso de herramienta · aprobación no disponible"
+                    }
+                    "codex_settings_changed" => {
+                        "Cambió la configuración de Codex · continuación bloqueada"
+                    }
+                    _ => "El agente no completó el turno",
+                }
+                .into(),
+            );
+        }
         if let Some(question) = &self.question {
             lines.push(format!("Pregunta {} · {}", question.id, question.status));
             for prompt in &question.questions {

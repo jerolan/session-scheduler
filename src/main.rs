@@ -1521,7 +1521,8 @@ impl State {
                     }
                     "answer_question"=>self.answer_question(args),
                     "follow_up" if native_session=>{let (response,job)=self.native_turn(args,true);launch=job;response}
-                    "cancel_turn"|"reconnect_session"|"reconcile_session"|"archive_session" if native_session=>result(json!({"status":"operation_unavailable"}),true),
+                    "reconnect_session" if native_session=>self.observe_native(args),
+                    "cancel_turn"|"reconcile_session"|"archive_session" if native_session=>result(json!({"status":"operation_unavailable"}),true),
                     "list_sessions" => result(
                         json!(sessions
                             .lock()

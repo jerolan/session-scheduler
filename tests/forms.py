@@ -50,6 +50,8 @@ class OpenCode(BaseHTTPRequestHandler):
                  options=[dict(value="red", label="Red")])])
         if self.path == server.path:
             self.data(server.session)
+        elif self.path == server.path + "/permission":
+            self.data([dict(id="per_trial",sessionID=sid)] if server.state["status"]=="pending" else [])
         elif self.path == server.path + "/form":
             server.polls += 1
             self.data([form] if server.polls > 1 and server.state["status"] == "pending" else [])
@@ -177,6 +179,8 @@ class Forms(unittest.TestCase):
                 self.assertFalse(error, ids)
                 row = self.wait_for(call, ids, "pending")
                 self.assertEqual(row["question"]["questions"][0]["question"], "Which color?")
+                self.assertTrue(row["permission_pending"])
+                self.assertTrue(call("answer_question",dict(ids,request_id="per_trial",answer={"allow":True}))[0])
                 reply = dict(session_id=ids["session_id"], request_id="frm_color", answer={"color": "red"})
                 self.assertTrue(call("answer_question", reply)[0])
             with sqlite3.connect(state / "registry" / "sessions.sqlite") as db:

@@ -25,7 +25,7 @@ for line in sys.stdin:
             thread.update(id=tid,cwd="/other")
         if tid == "active":
             thread.update(id=tid,status=dict(type="active"))
-        thread.update(turns=[dict(status="completed",items=[
+        thread.update(turns=[dict(id="finished",status="completed",items=[
             dict(type="userMessage",content=[dict(type="text",text="before")]),
             dict(type="agentMessage",text="after")])])
         result = dict(thread=thread)

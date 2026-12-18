@@ -155,6 +155,7 @@ pub(super) fn execute(
             return false;
         }
         for key in [
+            "permission_pending",
             "native_settings",
             "native_session_id",
             "native_run_id",
@@ -171,6 +172,7 @@ pub(super) fn execute(
         Some("opencode") if recover => native
             .ok_or_else(|| "opencode_recovery_required".to_owned())
             .and_then(|n| v2::resume(workspace, n, &tid, &row["question"], emit)),
+        Some("codex") if recover => Err("codex_recovery_required".into()),
         Some("codex") if !recover => codex::run(
             workspace,
             native,
@@ -186,7 +188,10 @@ pub(super) fn execute(
     // A lost acknowledgement can follow an accepted prompt. Only observe the
     // preassigned native message, never submit the prompt again.
     for delay in [250, 750, 1500] {
-        if outcome.as_ref().err().map(String::as_str) != Some("opencode_recovery_required") {
+        if !matches!(
+            outcome.as_ref().err().map(String::as_str),
+            Some("opencode_recovery_required" | "codex_recovery_required")
+        ) {
             break;
         }
         thread::sleep(std::time::Duration::from_millis(delay));
@@ -196,6 +201,13 @@ pub(super) fn execute(
         let Some(session) = current["native_session_id"].as_str() else {
             break;
         };
+        if current["agent"] == "codex" && current["turn_id"] == tid && access::allows_session(&id) {
+            let Some(run) = current["native_run_id"].as_str() else {
+                break;
+            };
+            outcome = codex::recover(workspace, session, run);
+            continue;
+        }
         if current["turn_id"] != tid
             || current["native_message_id"] != format!("msg_{tid}")
             || !access::allows_session(&id)
@@ -373,7 +385,7 @@ pub(super) fn restore(state: &State) {
         .values()
         .filter(|r| {
             r["native_adapter"] == true
-                && r["agent"] == "opencode"
+                && matches!(r["agent"].as_str(), Some("opencode" | "codex"))
                 && (r["question_event_pending"] == true
                     || matches!(
                         r["status"].as_str(),
@@ -408,12 +420,11 @@ pub(super) fn restore(state: &State) {
                 continue;
             }
         }
-        if !v2::configured()
+        if !recoverable(&row, tid)
             || !matches!(
                 row["status"].as_str(),
                 Some("pending_confirmation" | "unknown")
             )
-            || row["native_message_id"] != format!("msg_{tid}")
             || !row["native_session_id"].is_string()
         {
             continue;
@@ -423,5 +434,41 @@ pub(super) fn restore(state: &State) {
         let events = state.events.clone();
         update(&sessions, &id, |r| r["status"] = json!("recovering"));
         thread::spawn(move || execute(sessions, events, id, tid, true));
+    }
+}
+
+fn recoverable(row: &Value, tid: &str) -> bool {
+    match row["agent"].as_str() {
+        Some("codex") => codex::configured() && row["native_run_id"].is_string(),
+        Some("opencode") => v2::configured() && row["native_message_id"] == format!("msg_{tid}"),
+        _ => false,
+    }
+}
+impl State {
+    pub(super) fn observe_native(&self, args: &Value) -> Value {
+        let id = args["session_id"].as_str().unwrap_or_default();
+        let trust = self.workspace_trust.lock().unwrap();
+        let mut rows = self.sessions.lock().unwrap();
+        let Some(row) = rows.get_mut(id) else {
+            return result(json!("Session not found"), true);
+        };
+        let tid = row["turn_id"].as_str().unwrap_or_default().to_owned();
+        if !matches!(
+            row["status"].as_str(),
+            Some("unknown" | "pending_confirmation")
+        ) || !recoverable(row, &tid)
+            || args.get("turn_id").is_some_and(|v| v != &tid)
+            || self.session_workspace(&trust.decisions, row).is_err()
+        {
+            return result(json!({"status":"recovery_unavailable"}), true);
+        }
+        row["status"] = json!("recovering");
+        let (sessions, events, id) = (self.sessions.clone(), self.events.clone(), id.to_owned());
+        let reply = result(
+            json!({"session_id":id,"turn_id":tid,"status":"recovering"}),
+            false,
+        );
+        thread::spawn(move || execute(sessions, events, id, tid, true));
+        reply
     }
 }

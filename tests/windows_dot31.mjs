@@ -94,6 +94,7 @@ async function fake(req,res){
     if(answered)list.push({type:'assistant',content:[{type:'text',text:'OK'}]},{type:'idle',id:'msg_idle',outcome:'succeeded'})
     send(list.reverse())
   }
+  else if(req.url===path+'/permission')send([])
   else if(req.url===path+'/form')send(answered?[]:[form])
   else if(req.url===path+'/form/frm_trial')send({...form,state:{status:answered?'answered':'pending'}})
   else if(req.url===path+'/form/frm_trial/reply'){assert.equal(body.answer.color,'blue');answered=true;replies++;res.writeHead(204).end()}

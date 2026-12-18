@@ -107,3 +107,13 @@ fn unsupported_requests_are_never_answered_as_prompts() {
         );
     }
 }
+
+#[test]
+fn recovery_reads_only_the_recorded_turn() {
+    let workspace = fixture();
+    assert_eq!(
+        codex::recover(&workspace, "native-thread", "finished").unwrap(),
+        "after"
+    );
+    assert!(codex::recover(&workspace, "native-thread", "missing").is_err());
+}

@@ -290,3 +290,33 @@ pub(crate) fn inspect(workspace: &Path, native: &str) -> Result<(Vec<Value>, Val
     }
     Ok((messages, settings(&reply)?))
 }
+
+pub(crate) fn recover(workspace: &Path, id: &str, turn: &str) -> Result<String, String> {
+    let read = Server::open(workspace)
+        .and_then(|mut server| {
+            server.call(2, "thread/read", json!({"threadId":id,"includeTurns":true}))
+        })
+        .map_err(|_| RECOVER)?;
+    let thread = &read["thread"];
+    check_thread(workspace, id, thread).map_err(|_| RECOVER)?;
+    let record = thread["turns"]
+        .as_array()
+        .ok_or(RECOVER)?
+        .iter()
+        .find(|item| item["id"] == turn)
+        .ok_or(RECOVER)?;
+    match record["status"].as_str() {
+        Some("completed") => record["items"]
+            .as_array()
+            .ok_or(RECOVER)?
+            .iter()
+            .rev()
+            .find(|item| item["type"] == "agentMessage" && item["phase"] != "commentary")
+            .and_then(|item| item["text"].as_str())
+            .map(str::to_owned)
+            .ok_or_else(|| RECOVER.into()),
+        Some("failed") => Err("codex_failed".into()),
+        Some("interrupted") => Err("codex_cancelled".into()),
+        _ => Err(RECOVER.into()),
+    }
+}
