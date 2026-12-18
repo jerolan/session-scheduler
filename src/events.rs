@@ -23,6 +23,8 @@ pub(super) enum TurnEvent {
     #[default]
     Completed,
     RecoveryRequired,
+    QuestionAsked,
+    QuestionResolved,
 }
 
 impl TurnEvent {
@@ -30,11 +32,23 @@ impl TurnEvent {
         match self {
             Self::Completed => "turn.completed",
             Self::RecoveryRequired => "turn.recovery_required",
+            Self::QuestionAsked => "question.asked",
+            Self::QuestionResolved => "question.resolved",
         }
     }
 
     fn catalog_entry(self, description: &str) -> Value {
-        json!({"name":self.name(),"description":description,"delivery":["webhook"],"inputSchema":{"type":"object","properties":{},"additionalProperties":false},"payloadSchema":{"type":"object","properties":{"session_id":{"type":"string"},"turn_id":{"type":"string"},"reason":{"type":"string"}},"required":["session_id","turn_id","reason"],"additionalProperties":false}})
+        let detail = match self {
+            Self::QuestionAsked | Self::QuestionResolved => "request_id",
+            _ => "reason",
+        };
+        json!({
+            "name": self.name(), "description": description, "delivery": ["webhook"],
+            "inputSchema": {"type":"object","properties":{"session_id":{"type":"string","pattern":"^[a-zA-Z0-9_-]{1,128}$"}},"additionalProperties":false},
+            "payloadSchema": {"type":"object","properties":{
+                "session_id":{"type":"string"},"turn_id":{"type":"string"},(detail):{"type":"string"}
+            },"required":["session_id","turn_id",detail],"additionalProperties":false}
+        })
     }
 }
 
@@ -57,6 +71,10 @@ struct Subscription {
     verified_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     grant: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
+    delivered_questions: HashSet<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -68,20 +86,25 @@ struct PendingEvent {
     timestamp: String,
     session_id: String,
     turn_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    request_id: Option<String>,
 }
 
 impl PendingEvent {
     fn body(&self) -> Value {
+        let mut data = json!({"session_id":self.session_id,"turn_id":self.turn_id});
+        if let Some(request) = &self.request_id {
+            data["request_id"] = json!(request);
+        } else {
+            data["reason"] = json!(self.reason);
+        }
         json!({
             "eventId": self.event_id,
             "name": self.event.name(),
             "timestamp": self.timestamp,
-            "data": {
-                "session_id": self.session_id,
-                "turn_id": self.turn_id,
-                "reason": self.reason,
-            },
+            "data": data,
             "cursor": null,
         })
     }
@@ -103,6 +126,18 @@ pub struct Events {
     pub(crate) last_delivery: Mutex<Option<&'static str>>,
     subscriptions: Mutex<Vec<Subscription>>,
     pending: Mutex<PendingEvents>,
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+}
+
+fn allowed(session: &str) -> bool {
+    !crate::access::scoped() || crate::access::allows_session(session)
 }
 
 fn invalid() -> Value {
@@ -321,9 +356,9 @@ impl Events {
         }
         Ok(())
     }
-    fn id(&self, url: &str, event: TurnEvent) -> String {
+    fn id(&self, url: &str, event: TurnEvent, args: &str) -> String {
         let mut h = Sha256::new();
-        for part in [&self.account[..], url, event.name(), "{}"] {
+        for part in [&self.account[..], url, event.name(), args] {
             h.update((part.len() as u64).to_be_bytes());
             h.update(part.as_bytes());
         }
@@ -410,6 +445,8 @@ impl Events {
             "events/list" => Some(Ok(json!({"events":[
                 TurnEvent::Completed.catalog_entry("A delegated turn reached a confirmed terminal outcome."),
                 TurnEvent::RecoveryRequired.catalog_entry("A delegated turn still has an unknown outcome after automatic recovery."),
+                TurnEvent::QuestionAsked.catalog_entry("An agent requested user input."),
+                TurnEvent::QuestionResolved.catalog_entry("An agent question was resolved."),
             ]}))),
             "events/subscribe" | "events/unsubscribe" => Some(self.change(method, params)),
             _ => None,
@@ -419,11 +456,24 @@ impl Events {
         let event = match p.get("name").and_then(Value::as_str) {
             Some("turn.completed") => TurnEvent::Completed,
             Some("turn.recovery_required") => TurnEvent::RecoveryRequired,
+            Some("question.asked") => TurnEvent::QuestionAsked,
+            Some("question.resolved") => TurnEvent::QuestionResolved,
             _ => return Err(invalid()),
         };
-        if p.get("arguments") != Some(&json!({}))
-            || p.pointer("/delivery/mode").and_then(Value::as_str) != Some("webhook")
-        {
+        let args = p["arguments"].as_object().ok_or_else(invalid)?;
+        let session_id = match args.len() {
+            0 => None,
+            1 => Some(
+                args.get("session_id")
+                    .and_then(Value::as_str)
+                    .filter(|id| valid_id(id) && (method == "events/unsubscribe" || allowed(id)))
+                    .ok_or_else(invalid)?
+                    .to_owned(),
+            ),
+            _ => return Err(invalid()),
+        };
+        let canonical = p["arguments"].to_string();
+        if p.pointer("/delivery/mode").and_then(Value::as_str) != Some("webhook") {
             return Err(invalid());
         }
         let url = p
@@ -447,8 +497,8 @@ impl Events {
         };
         // A new authorization must never inherit an older grant's pending events.
         let id = match &grant {
-            Some(key) => self.id(&format!("{url}#{key}"), event),
-            None => self.id(url, event),
+            Some(key) => self.id(&format!("{url}#{key}"), event, &canonical),
+            None => self.id(url, event, &canonical),
         };
         if method == "events/unsubscribe" {
             let mut lock = self.subscriptions.lock().map_err(|_| invalid())?;
@@ -487,6 +537,8 @@ impl Events {
             old_secret_until: None,
             verified_at: None,
             grant,
+            session_id,
+            delivered_questions: HashSet::new(),
         };
         let mut lock = self.subscriptions.lock().map_err(|_| invalid())?;
         let cached = lock
@@ -533,6 +585,7 @@ impl Events {
         sub.expires = expires;
         let mut next = lock.clone();
         if let Some(old) = next.iter().find(|s| s.id == id && s.expires > Utc::now()) {
+            sub.delivered_questions = old.delivered_questions.clone();
             if old.secret != sub.secret {
                 sub.old_secret = Some(old.secret.clone());
                 sub.old_secret_until = Some(Utc::now() + ChronoDuration::seconds(ROTATION_SECONDS));
@@ -575,16 +628,8 @@ impl Events {
         reason: &str,
         publish: impl FnOnce() + Send + 'static,
     ) -> io::Result<()> {
-        if session_id.is_empty()
-            || turn_id.is_empty()
-            || session_id.len() > 128
-            || turn_id.len() > 128
-            || !session_id
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-            || !turn_id
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        if !valid_id(session_id)
+            || !valid_id(turn_id)
             || !matches!(
                 (event, reason),
                 (
@@ -604,6 +649,43 @@ impl Events {
             ));
         }
 
+        self.enqueue(event, session_id, turn_id, reason, None, publish)
+    }
+
+    pub fn queue_question(
+        &self,
+        session: &str,
+        turn: &str,
+        request: &str,
+        resolved: bool,
+    ) -> io::Result<()> {
+        if ![session, turn, request].into_iter().all(valid_id) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid question event",
+            ));
+        }
+        let event = if resolved {
+            TurnEvent::QuestionResolved
+        } else {
+            TurnEvent::QuestionAsked
+        };
+        self.enqueue(event, session, turn, "", Some(request), || {})
+    }
+
+    fn enqueue(
+        &self,
+        event: TurnEvent,
+        session_id: &str,
+        turn_id: &str,
+        reason: &str,
+        request: Option<&str>,
+        publish: impl FnOnce() + Send + 'static,
+    ) -> io::Result<()> {
+        if !allowed(session_id) {
+            publish();
+            return Ok(());
+        }
         let subscriptions = self
             .subscriptions
             .lock()
@@ -611,15 +693,29 @@ impl Events {
         let now = Utc::now();
         let events = subscriptions
             .iter()
-            .filter(|sub| sub.event == event && sub.expires > now)
-            .map(|sub| PendingEvent {
-                event,
-                subscription_id: sub.id.clone(),
-                event_id: format!("evt_{}", Uuid::new_v4()),
-                timestamp: now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-                session_id: session_id.to_owned(),
-                turn_id: turn_id.to_owned(),
-                reason: reason.to_owned(),
+            .filter(|sub| {
+                sub.event == event
+                    && sub.expires > now
+                    && sub.session_id.as_deref().is_none_or(|id| id == session_id)
+            })
+            .filter_map(|sub| {
+                let event_id = format!(
+                    "evt_{:x}",
+                    Sha256::digest(json!([sub.id, session_id, turn_id, request]).to_string())
+                );
+                if sub.delivered_questions.contains(&event_id) {
+                    return None;
+                }
+                Some(PendingEvent {
+                    event,
+                    subscription_id: sub.id.clone(),
+                    event_id,
+                    request_id: request.map(str::to_owned),
+                    timestamp: now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                    session_id: session_id.to_owned(),
+                    turn_id: turn_id.to_owned(),
+                    reason: reason.to_owned(),
+                })
             })
             .collect::<Vec<_>>();
         drop(subscriptions);
@@ -632,7 +728,15 @@ impl Events {
             .pending
             .lock()
             .map_err(|_| io::Error::other("pending events lock poisoned"))?;
-        pending.entries.extend(events);
+        for entry in events {
+            if !pending
+                .entries
+                .iter()
+                .any(|other| other.event_id == entry.event_id)
+            {
+                pending.entries.push(entry);
+            }
+        }
         pending.publish_after_sync.push(Box::new(publish));
         self.sync_pending(&mut pending)
     }
@@ -710,6 +814,10 @@ impl Events {
                 .find(|sub| sub.id == event.subscription_id && sub.expires > Utc::now())
                 .cloned();
             if let Some(sub) = current {
+                if sub.delivered_questions.contains(&event.event_id) {
+                    finished.insert(event.event_id);
+                    continue;
+                }
                 if !self.permits_delivery(&sub) {
                     *self.last_delivery.lock().unwrap() = Some("authorization_required");
                     continue;
@@ -725,12 +833,35 @@ impl Events {
                 {
                     continue;
                 }
+                if sub.event != event.event
+                    || sub
+                        .session_id
+                        .as_ref()
+                        .is_some_and(|id| *id != event.session_id)
+                    || !allowed(&event.session_id)
+                {
+                    *self.last_delivery.lock().unwrap() = Some("authorization_required");
+                    continue;
+                }
                 let result = self.send(&sub, &event.event_id, &event.body());
                 *self.last_delivery.lock().unwrap() = Some(match &result {
                     Ok(_) => "callback_accepted",
                     Err("transient" | "timeout") => "retrying",
                     Err(_) => "failed",
                 });
+                if result.is_ok() && event.request_id.is_some() {
+                    // Persist before deleting the pending copy so a restart can reconcile both.
+                    let mut lock = self
+                        .subscriptions
+                        .lock()
+                        .map_err(|_| io::Error::other("subscription lock poisoned"))?;
+                    let mut next = lock.clone();
+                    if let Some(current) = next.iter_mut().find(|s| s.id == sub.id) {
+                        current.delivered_questions.insert(event.event_id.clone());
+                        self.persist(&next)?;
+                        *lock = next;
+                    }
+                }
                 if matches!(result, Err("transient" | "timeout")) {
                     continue;
                 }
@@ -755,6 +886,122 @@ impl Events {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn question_webhooks_survive_restart_and_respect_session_filters() {
+        use std::{process::Command, sync::mpsc, thread};
+        use tiny_http::{Response, Server};
+        if env::var_os("QUESTION_WEBHOOK_CHILD").is_none() {
+            let dir = env::temp_dir().join(Uuid::new_v4().to_string());
+            let status = Command::new(env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "events::tests::question_webhooks_survive_restart_and_respect_session_filters",
+                ])
+                .env_clear()
+                .env("QUESTION_WEBHOOK_CHILD", "1")
+                .env("SESSION_SCHEDULER_STATE_DIR", &dir)
+                .env("SESSION_SCHEDULER_ACCOUNT", "test")
+                .env("SESSION_SCHEDULER_TEST_LOOPBACK_CALLBACK", "1")
+                .status()
+                .unwrap();
+            let _ = std::fs::remove_dir_all(dir);
+            assert!(status.success());
+            return;
+        }
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/callback", server.server_addr());
+        env::set_var("SESSION_SCHEDULER_CALLBACK_URL", &url);
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            for mut request in server.incoming_requests() {
+                let body: Value = serde_json::from_reader(request.as_reader()).unwrap();
+                if body["type"] != "verification" {
+                    tx.send(body.clone()).unwrap();
+                }
+                request
+                    .respond(Response::from_string(
+                        json!({"challenge":body["challenge"]}).to_string(),
+                    ))
+                    .unwrap();
+            }
+        });
+        let events = Events::from_env().unwrap();
+        let subscribe = |name: &str, session: &str| {
+            let params = json!({
+                "name":name,"arguments":{"session_id":session},
+                "delivery":{"mode":"webhook","url":url,"secret":format!("whsec_{}",STANDARD.encode([7;32]))}
+            });
+            events.dispatch("events/subscribe", &params).unwrap()
+        };
+        assert!(subscribe("question.asked", "").is_err());
+        assert_ne!(
+            subscribe("question.asked", "one").unwrap()["id"],
+            subscribe("question.asked", "two").unwrap()["id"]
+        );
+        subscribe("question.resolved", "one").unwrap();
+        events
+            .queue_question("one", "turn", "request", false)
+            .unwrap();
+        drop(events);
+        let events = Events::from_env().unwrap();
+        events
+            .queue_question("one", "turn", "request", false)
+            .unwrap();
+        events
+            .queue_question("one", "turn", "request", true)
+            .unwrap();
+        events
+            .queue_question("other", "turn", "request", true)
+            .unwrap();
+        events.deliver_pending().unwrap();
+        let asked = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let resolved = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(asked["name"], "question.asked");
+        assert_eq!(resolved["name"], "question.resolved");
+        assert_ne!(asked["eventId"], resolved["eventId"]);
+        assert_eq!(
+            asked["data"],
+            json!({"session_id":"one","turn_id":"turn","request_id":"request"})
+        );
+        assert_eq!(resolved["data"], asked["data"]);
+        drop(events);
+        let events = Events::from_env().unwrap();
+        events
+            .queue_question("one", "turn", "request", true)
+            .unwrap();
+        events.deliver_pending().unwrap();
+        assert!(rx.try_recv().is_err());
+
+        let workspace = PathBuf::from(env::var_os("SESSION_SCHEDULER_STATE_DIR").unwrap())
+            .canonicalize()
+            .unwrap();
+        let policy = workspace.join("test-access.json");
+        env::set_var("SESSION_SCHEDULER_ACCESS_FILE", &policy);
+        crate::access::index(&json!({"session_id":"one","workspace":workspace}));
+        std::fs::write(&policy, json!({"workspaces":[workspace]}).to_string()).unwrap();
+        events
+            .queue_question("two", "turn", "out_of_scope", false)
+            .unwrap();
+        events
+            .queue_question("one", "turn", "in_scope", false)
+            .unwrap();
+        events.deliver_pending().unwrap();
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap()["data"]["request_id"],
+            "in_scope"
+        );
+        events
+            .queue_question("one", "turn", "pending", false)
+            .unwrap();
+        std::fs::write(
+            &policy,
+            json!({"workspaces":[workspace],"revoked":true}).to_string(),
+        )
+        .unwrap();
+        events.deliver_pending().unwrap();
+        assert!(rx.try_recv().is_err());
+    }
 
     #[test]
     fn trusted_callback_host_allows_subscription_paths_on_https() {
