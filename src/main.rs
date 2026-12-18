@@ -1468,6 +1468,10 @@ impl State {
                     });
                 }
                 if access::scoped() {
+                    catalog["tools"].as_array_mut().unwrap().push(json!({
+                        "name":"confirm_event","description":"After receiving an automatic event in Dot, acknowledge its exact eventId and session_id. Never infer receipt from tool output.",
+                        "inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"event_id":{"type":"string"}},"required":["session_id","event_id"],"additionalProperties":false}
+                    }));
                     catalog["tools"][0]["inputSchema"]["properties"]["agent"]["enum"] =
                         json!(["codex", "opencode", "claude"]);
                     catalog["tools"].as_array_mut().unwrap().push(json!({
@@ -1511,6 +1515,10 @@ impl State {
                         .is_some_and(|r| r["native_adapter"] == true)
                 });
                 match name {
+                    "confirm_event"=>{
+                        let confirmed=self.events.as_ref().is_some_and(|e|e.confirm(args,request["params"]["_schedulerGrant"].as_str()));
+                        result(json!({"confirmed":confirmed}),!confirmed)
+                    }
                     "answer_question"=>self.answer_question(args),
                     "follow_up" if native_session=>{let (response,job)=self.native_turn(args,true);launch=job;response}
                     "cancel_turn"|"reconnect_session"|"reconcile_session"|"archive_session" if native_session=>result(json!({"status":"operation_unavailable"}),true),
@@ -1529,7 +1537,7 @@ impl State {
                         .and_then(|id| sessions.lock().unwrap().get(id).cloned())
                     {
                         Some(mut s) => {
-                            if let Some(row)=s.as_object_mut(){row.remove("requests");row.remove("native_settings");}
+                            if let Some(row)=s.as_object_mut(){row.remove("requests"); row.remove("question_event_pending");row.remove("native_settings");}
                             result(s, false)
                         },
                         None => result(json!("Session not found"), true),

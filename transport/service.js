@@ -132,7 +132,8 @@ export async function start({directory,mode,port,key,guardPort}, config, vault, 
       await accessEntry(id).setPassword(token)
       grants.set(id,token)
     }
-    if (['events/subscribe','events/unsubscribe'].includes(request.method)) {
+    if (['events/subscribe','events/unsubscribe'].includes(request.method) ||
+        (request.method==='tools/call' && request.params?.name==='confirm_event')) {
       request.params = {...request.params,_schedulerGrant:grant(claims)}
     }
     const headers = {authorization:'Bearer '+key,'content-type':'application/json'}

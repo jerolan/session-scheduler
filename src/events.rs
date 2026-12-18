@@ -75,6 +75,10 @@ struct Subscription {
     session_id: Option<String>,
     #[serde(default, skip_serializing_if = "HashSet::is_empty")]
     delivered_questions: HashSet<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    accepted: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    confirmed: Option<(DateTime<Utc>, String)>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -443,6 +447,46 @@ impl Events {
         }
         Ok(serde_json::from_slice(&bytes).unwrap_or(Value::Null))
     }
+    // Dot must echo an event ID observed on this grant. A callback HTTP status
+    // alone never advances the confirmation displayed in the local reader.
+    pub fn confirm(&self, args: &Value, grant: Option<&str>) -> bool {
+        let (Some(session), Some(event)) = (args["session_id"].as_str(), args["event_id"].as_str())
+        else {
+            return false;
+        };
+        if !crate::access::scoped()
+            || !allowed(session)
+            || (self.delivery_port.is_some() && grant.is_none())
+        {
+            return false;
+        }
+        let mut lock = self.subscriptions.lock().unwrap();
+        let mut next = lock.clone();
+        let Some(sub) = next.iter_mut().find(|sub| {
+            sub.grant.as_deref() == grant
+                && sub.expires > Utc::now()
+                && sub.accepted.iter().any(|(s, e)| s == session && e == event)
+        }) else {
+            return false;
+        };
+        sub.accepted.retain(|(_, e)| e != event);
+        sub.confirmed = Some((Utc::now(), event.to_owned()));
+        if self.persist(&next).is_err() {
+            return false;
+        }
+        *lock = next;
+        true
+    }
+    pub fn confirmed(&self) -> Option<String> {
+        self.subscriptions
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|s| s.confirmed.as_ref())
+            .max_by_key(|c| c.0)
+            .map(|c| c.1.clone())
+    }
+
     pub fn dispatch(&self, method: &str, params: &Value) -> Option<Result<Value, Value>> {
         match method {
             "events/list" => Some(Ok(json!({"events":[
@@ -542,6 +586,8 @@ impl Events {
             grant,
             session_id,
             delivered_questions: HashSet::new(),
+            accepted: vec![],
+            confirmed: None,
         };
         let mut lock = self.subscriptions.lock().map_err(|_| invalid())?;
         let cached = lock
@@ -589,6 +635,8 @@ impl Events {
         let mut next = lock.clone();
         if let Some(old) = next.iter().find(|s| s.id == id && s.expires > Utc::now()) {
             sub.delivered_questions = old.delivered_questions.clone();
+            sub.accepted = old.accepted.clone();
+            sub.confirmed = old.confirmed.clone();
             if old.secret != sub.secret {
                 sub.old_secret = Some(old.secret.clone());
                 sub.old_secret_until = Some(Utc::now() + ChronoDuration::seconds(ROTATION_SECONDS));
@@ -857,7 +905,7 @@ impl Events {
                     Err("transient" | "timeout") => "retrying",
                     Err(_) => "failed",
                 });
-                if result.is_ok() && event.request_id.is_some() {
+                if result.is_ok() && (event.request_id.is_some() || crate::access::scoped()) {
                     // Persist before deleting the pending copy so a restart can reconcile both.
                     let mut lock = self
                         .subscriptions
@@ -865,7 +913,17 @@ impl Events {
                         .map_err(|_| io::Error::other("subscription lock poisoned"))?;
                     let mut next = lock.clone();
                     if let Some(current) = next.iter_mut().find(|s| s.id == sub.id) {
-                        current.delivered_questions.insert(event.event_id.clone());
+                        if event.request_id.is_some() {
+                            current.delivered_questions.insert(event.event_id.clone());
+                        }
+                        if crate::access::scoped() {
+                            current
+                                .accepted
+                                .push((event.session_id.clone(), event.event_id.clone()));
+                            if current.accepted.len() > 32 {
+                                current.accepted.remove(0);
+                            }
+                        }
                         self.persist(&next)?;
                         *lock = next;
                     }

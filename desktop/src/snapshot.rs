@@ -18,6 +18,7 @@ pub struct Session {
 pub struct Snapshot {
     pub sessions: Vec<Session>,
     delivery: Option<String>,
+    confirmed_event: Option<String>,
     access: Option<Access>,
 }
 
@@ -154,7 +155,10 @@ impl Snapshot {
             }
             .into(),
         );
-        lines.push("Último aviso confirmado en Dot · sin constancia".into());
+        lines.push(format!(
+            "Último aviso confirmado en Dot · {}",
+            self.confirmed_event.as_deref().unwrap_or("sin constancia")
+        ));
         lines
     }
 }

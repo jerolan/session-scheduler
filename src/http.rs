@@ -74,6 +74,9 @@ fn start_local_reader(
                 let mut snapshot = json!({"sessions":rows});
                 if crate::access::scoped() {
                     snapshot["access"] = crate::access::snapshot();
+                    if let Some(id) = events.confirmed() {
+                        snapshot["confirmed_event"] = json!(id);
+                    }
                 }
                 if let Some(status) = *events.last_delivery.lock().unwrap() {
                     snapshot["delivery"] = json!(status);
