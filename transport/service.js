@@ -1,6 +1,5 @@
 import { createHmac, createHash, timingSafeEqual } from 'node:crypto'
 import { createServer } from 'node:http'
-import { create } from '@opentunnel/client'
 import { identityStore } from './profile.js'
 import { authorized, ingress } from './ingress.js'
 
@@ -45,7 +44,7 @@ export async function oauth(config, vault) {
   }
 }
 
-export async function start({directory,mode,port,key,guardPort}, config, vault, report) {
+export async function start({directory,mode,port,key,guardPort}, config, vault, report, create) {
   if (!config || !['open','secure'].includes(mode)) throw Error()
   const secure = mode === 'secure'
   let client
@@ -130,7 +129,13 @@ export async function start({directory,mode,port,key,guardPort}, config, vault, 
       routes:{'@':'127.0.0.1:'+local},onRouteConflict:'fail',
       onEvent:event=>{if (['connected','reconnecting','disconnected'].includes(event.type)) report(event.type)}
     })
-    await connection.closed
-    process.exit(1)
+    const closed = connection.closed.finally(()=>{
+      gateway.close()
+      guard.close()
+    })
+    return {closed,close:async()=>{
+      await connection.close()
+      await closed
+    }}
   }
 }
