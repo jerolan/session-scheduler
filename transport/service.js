@@ -39,10 +39,12 @@ export async function start({directory,mode,port,key,guardPort}, config, vault, 
   const secure = mode === 'secure'
   let client
   let introspect
+  let secureBearer
   if (secure) {
     if (![config.port,config.readyPort].every(p=>Number.isInteger(p) && p>0 && p<=65535)) throw Error()
     config = {port:config.port, readyPort:config.readyPort, resource:'secure',subject:'secure',clientId:'secure'}
     const bearer = await vault('secure').getPassword()
+    secureBearer = bearer
     if (!bearer || bearer.length < 32) throw Error()
     const expected = Buffer.from(digest(bearer))
     introspect = async token => ({
@@ -59,10 +61,10 @@ export async function start({directory,mode,port,key,guardPort}, config, vault, 
     report('url '+config.resource)
   }
 
-  const grant = claims => digest(JSON.stringify([mode,config.issuer,config.subject,config.clientId,claims.grant_id]))
-  let current
+  const grant = claims => digest(JSON.stringify([mode,config.resource,config.issuer,config.subject,config.clientId,claims.grant_id]))
+  const grants = new Map()
   const guard = createServer(async (req,res)=>{
-    if (req.method !== 'POST' || req.url !== '/permit' || !current || Number(req.headers['content-length']) > 1024) {
+    if (req.method !== 'POST' || req.url !== '/permit' || Number(req.headers['content-length']) > 1024) {
       res.writeHead(403).end()
       return
     }
@@ -72,8 +74,12 @@ export async function start({directory,mode,port,key,guardPort}, config, vault, 
         body+=chunk
         if (body.length > 1024) throw Error()
       }
-      const claims = await introspect(current)
-      if (!authorized(claims, config) || grant(claims) !== JSON.parse(body).grant) {
+      const id = JSON.parse(body).grant
+      if (!/^[a-f0-9]{64}$/.test(id)) throw Error()
+      const credential = secureBearer ?? grants.get(id) ?? await vault('access-'+id).getPassword()
+      if (!credential) throw Error()
+      const claims = await introspect(credential)
+      if (!authorized(claims, config) || grant(claims) !== id) {
         report('denied')
         res.writeHead(403).end()
         return
@@ -83,7 +89,11 @@ export async function start({directory,mode,port,key,guardPort}, config, vault, 
   })
   await listen(guard,guardPort)
   const gateway = ingress(config, introspect, async (request,version,claims,token)=>{
-    current=token
+    const id = grant(claims)
+    if (!secure && grants.get(id) !== token) {
+      await vault('access-'+id).setPassword(token)
+      grants.set(id,token)
+    }
     if (['events/subscribe','events/unsubscribe'].includes(request.method)) {
       request.params = {...request.params,_schedulerGrant:grant(claims)}
     }

@@ -63,7 +63,7 @@ impl Transport {
             self.tunnel = "Configura connection.json en el perfil y vuelve a conectar.";
             return;
         }
-        if self.launch().is_err() {
+        if fs::write(self.directory.join("route"), mode).is_err() || self.launch().is_err() {
             self.stop();
             self.tunnel = "Revisa el paquete del transporte y los permisos del perfil.";
         }
@@ -106,12 +106,8 @@ impl Transport {
         if let Some(events) = &self.events {
             for event in events.try_iter() {
                 match event.as_str() {
-                    "connected" => {
-                        self.tunnel = "Enlazado";
-                        if fs::write(self.directory.join("route"), self.mode).is_err() {
-                            self.tunnel = "Enlazado · no se pudo guardar la selección";
-                        }
-                    }
+                    "connected" => self.tunnel = "Enlazado",
+                    "unsubscribed" => self.subscription = "Suscripción retirada",
                     "disconnected" | "reconnecting" => self.tunnel = "Revisa la conexión del túnel",
                     "denied" => self.access = "Acceso rechazado · vuelve a enlazar la app",
                     "accepted" => self.access = "Solicitud MCP autorizada",

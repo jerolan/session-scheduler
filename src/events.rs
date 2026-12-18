@@ -714,6 +714,17 @@ impl Events {
                     *self.last_delivery.lock().unwrap() = Some("authorization_required");
                     continue;
                 }
+                // The grant check can outlive an unsubscribe, renewal or key rotation.
+                if sub.grant.is_some()
+                    && !self
+                        .subscriptions
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|current| current == &sub && current.expires > Utc::now())
+                {
+                    continue;
+                }
                 let result = self.send(&sub, &event.event_id, &event.body());
                 *self.last_delivery.lock().unwrap() = Some(match &result {
                     Ok(_) => "callback_accepted",

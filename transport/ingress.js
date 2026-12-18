@@ -13,7 +13,7 @@ export function authorized(claims, config) {
 
 export function ingress(config, introspect, forward, report = () => {}) {
   const metadata = '/.well-known/oauth-protected-resource/mcp'
-  return createServer(async (req, res) => {
+  return createServer({requestTimeout:15000,headersTimeout:10000}, async (req, res) => {
     const reply = (code, body = '') => {
       res.writeHead(code, {'content-type': 'application/json', 'cache-control': 'no-store'})
       res.end(body)
@@ -30,6 +30,13 @@ export function ingress(config, introspect, forward, report = () => {}) {
     if (req.method !== 'POST') return reply(405)
     try {
       const token = /^Bearer ([A-Za-z0-9._~+/-]+=*)$/i.exec(req.headers.authorization)?.[1]
+      const chunks = []
+      let size = 0
+      for await (const part of req) {
+        size += part.length
+        if (size > 1048576) return reply(413)
+        chunks.push(part)
+      }
       const claims = token && await introspect(token)
       if (!authorized(claims, config)) {
         report('denied')
@@ -38,13 +45,6 @@ export function ingress(config, introspect, forward, report = () => {}) {
         return reply(401)
       }
       if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') return reply(415)
-      const chunks = []
-      let size = 0
-      for await (const part of req) {
-        size += part.length
-        if (size > 1048576) return reply(413)
-        chunks.push(part)
-      }
       let request
       try { request = JSON.parse(Buffer.concat(chunks).toString()) } catch { return reply(400) }
       if (request?.jsonrpc !== '2.0' || typeof request.method !== 'string') return reply(400)
@@ -52,6 +52,7 @@ export function ingress(config, introspect, forward, report = () => {}) {
       const body = await response.text()
       if (response.ok) {
         report('accepted')
+        if (request.method === 'events/unsubscribe' && JSON.parse(body)?.result) report('unsubscribed')
         if (request.method === 'events/subscribe') {
           report(JSON.parse(body)?.result?.id ? 'subscribed' : 'subscription_failed')
         }
