@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod local;
+mod transport;
 
 use local::{Local, Session};
 use rune::{AppSpec, Cx, El, col, row, text};
@@ -45,10 +46,17 @@ impl State {
                 }
             }
         }
-        self.rows = self.server.as_ref().unwrap().list();
+        self.rows = self.server.as_mut().unwrap().list();
         if self.rows.is_err() {
             self.pane = Pane::Doctor;
         }
+    }
+
+    fn connect(&mut self, mode: &'static str) {
+        if let Some(server) = self.server.as_mut() {
+            server.transport.connect(mode);
+        }
+        self.refresh();
     }
 
     fn show(&mut self, pane: Pane) {
@@ -171,6 +179,45 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                     "Lectura autenticada · {} sesiones en el registro",
                     rows.len()
                 )));
+            let server = state.server.as_ref().unwrap();
+            let transport = &server.transport;
+            content = content
+                .child(
+                    row()
+                        .gap(8.0)
+                        .child(button(
+                            "open",
+                            "Conectar OpenTunnel",
+                            transport.mode == "open",
+                            |s| s.connect("open"),
+                        ))
+                        .child(button(
+                            "secure",
+                            "Usar Secure MCP Tunnel",
+                            transport.mode == "secure",
+                            |s| s.connect("secure"),
+                        )),
+                )
+                .child(label(format!("Túnel · {}", transport.tunnel)));
+            if let Some(url) = &transport.resource {
+                content = content
+                    .child(muted(
+                        "Registra esta URL en ChatGPT con OAuth y habilita la app en Dot.",
+                    ))
+                    .child(label(url));
+            }
+            content = content
+                .child(label(format!("Acceso · {}", transport.access)))
+                .child(label(format!("Suscripción · {}", transport.subscription)))
+                .child(label(match server.delivery.as_deref() {
+                    Some("callback_accepted") => {
+                        "Último callback aceptado · confirma el aviso en Dot"
+                    }
+                    Some("retrying") => "Entrega pendiente de reintento",
+                    Some("failed") => "Falló la entrega · revisa el callback",
+                    Some("authorization_required") => "Entrega en espera · valida la autorización",
+                    _ => "Entrega en Dot pendiente de comprobar",
+                }));
         }
         Ok(rows) => {
             const PAGE: usize = 4;

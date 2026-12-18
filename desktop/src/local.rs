@@ -21,6 +21,7 @@ pub struct Session {
 #[derive(Deserialize)]
 struct Snapshot {
     sessions: Vec<Session>,
+    delivery: Option<String>,
 }
 
 pub struct Local {
@@ -29,10 +30,13 @@ pub struct Local {
     reader: String,
     http: ureq::Agent,
     _lock: File,
+    pub transport: crate::transport::Transport,
+    pub delivery: Option<String>,
 }
 
 impl Drop for Local {
     fn drop(&mut self) {
+        self.transport.stop();
         drop(self.child.stdin.take());
         let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline {
@@ -87,6 +91,10 @@ impl Local {
         let mcp = reserve()?;
         let read = reserve()?;
         let read_port = read.local_addr().map_err(|_| permissions)?.port();
+        let guard = reserve()?;
+        let guard_port = guard.local_addr().map_err(|_| permissions)?.port();
+        let mcp_port = mcp.local_addr().map_err(|_| permissions)?.port();
+        let mcp_key = key()?;
         let reader = key()?;
         let mut command = Command::new(binary);
         for name in env::vars_os().map(|(name, _)| name) {
@@ -99,14 +107,13 @@ impl Local {
             }
         }
         command
+            .env("SESSION_SCHEDULER_HTTP_PORT", mcp_port.to_string())
+            .env("SESSION_SCHEDULER_BEARER_TOKEN", &mcp_key)
+            .env("SESSION_SCHEDULER_DELIVERY_PORT", guard_port.to_string())
             .env(
-                "SESSION_SCHEDULER_HTTP_PORT",
-                mcp.local_addr()
-                    .map_err(|_| permissions)?
-                    .port()
-                    .to_string(),
+                "SESSION_SCHEDULER_CALLBACK_HOST",
+                "connectors.api.openai.com",
             )
-            .env("SESSION_SCHEDULER_BEARER_TOKEN", key()?)
             .env("SESSION_SCHEDULER_LOCAL_READ_TOKEN", &reader)
             .env("SESSION_SCHEDULER_LOCAL_READ_PORT", read_port.to_string())
             .env("SESSION_SCHEDULER_STATE_DIR", root.join("state"))
@@ -125,7 +132,7 @@ impl Local {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x08000000);
         }
-        drop((read, mcp));
+        drop((read, mcp, guard));
         let child = command.spawn().map_err(
             |_| "Comprueba que el ejecutable session-scheduler esté junto a la aplicación.",
         )?;
@@ -142,6 +149,8 @@ impl Local {
             reader,
             http,
             _lock: lock,
+            transport: crate::transport::Transport::new(root, mcp_port, guard_port, mcp_key),
+            delivery: None,
         };
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
@@ -160,7 +169,8 @@ impl Local {
         matches!(self.child.try_wait(), Ok(None))
     }
 
-    pub fn list(&self) -> Result<Vec<Session>, &'static str> {
+    pub fn list(&mut self) -> Result<Vec<Session>, &'static str> {
+        self.transport.refresh();
         let mut response = self
             .http
             .get(&self.endpoint)
@@ -168,7 +178,10 @@ impl Local {
             .call()
             .map_err(|_| "El servicio dejó de responder. Vuelve a intentarlo.")?;
         serde_json::from_reader::<_, Snapshot>(response.body_mut().as_reader())
-            .map(|snapshot| snapshot.sessions)
+            .map(|snapshot| {
+                self.delivery = snapshot.delivery;
+                snapshot.sessions
+            })
             .map_err(|_| "Revisa que ambos ejecutables tengan la misma versión.")
     }
 }
