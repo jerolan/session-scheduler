@@ -1,1 +1,1 @@
-{"name":"scheduler-codex-adapter","private":true,"dependencies":{"@agentclientprotocol/codex-acp":"2.2.2"}}
+{"name":"scheduler-codex-adapter","private":true,"dependencies":{"@agentclientprotocol/codex-acp":"2.2.2"},"overrides":{"@agentclientprotocol/codex-acp":{"@openai/codex":"0.179.0"}}}

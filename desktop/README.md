@@ -115,6 +115,12 @@ Para probar usa `pwsh -NoProfile -File tests/windows_install.ps1 -Installer targ
 
 Para comprobar el historial con un turno real, usa un perfil de Codex ya autenticado y una consola sin `CODEX_PATH` ni adaptadores alternativos. Desde la carpeta instalada de ensayo ejecuta `.\node.exe "$tests\windows_codex_accept.mjs" --real-codex` con ambos archivos `windows_view` junto al script. Consume un turno de Codex. El script inicia el core instalado en loopback con un workspace nuevo, verifica el desenlace, abre Historial en Rune y vuelve a consultar el identificador nativo al reiniciar. No abre túneles. Conserva la evidencia con identificadores solo en el perfil de ensayo.
 
+### Comprobar el CLI incluido sin iniciar sesión
+
+El adaptador ACP 2.2.2 declara `@openai/codex ^0.160.1`. El paquete fija 0.179.0 mediante una excepción de npm limitada a esa dependencia. El [mínimo para GPT-6.3 Astra con inicio de sesión de ChatGPT](https://help.openai.com/en/articles/20001354-choosing-a-model-in-chatgpt) es 0.177.1. El adaptador usa el CLI incluido salvo que se indique otro ejecutable mediante `CODEX_PATH`. La versión de Codex Desktop se gestiona por separado.
+
+El empaquetado de Windows ejecuta `tests/packaged_codex.mjs`. Para verificar una instalación, ejecuta `& "$bin\node.exe" tests/packaged_codex.mjs "$bin"` desde el repositorio con la ruta absoluta de instalación en `$bin`. La prueba usa un perfil vacío, comprueba el proveedor de un hilo efímero y exige que ACP solicite autenticación. No envía prompts ni verifica la disponibilidad de modelos o niveles de esfuerzo en una cuenta.
+
 ## Preparar la aceptación aislada en Windows
 
 Antes del alta, contrasta el emisor con el [perfil OAuth y su ensayo local](../tests/oidc-provider/README.md). El ensayo no provisiona el emisor de producción.

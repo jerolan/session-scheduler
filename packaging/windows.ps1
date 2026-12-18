@@ -14,8 +14,8 @@ try {
     npm.cmd ci --prefix "$stage/transport" --ignore-scripts --omit=dev
     npm.cmd ci --prefix "$stage/adapter" --ignore-scripts --include=optional
     if ($LASTEXITCODE -ne 0) { throw "Adapter installation failed" }
-    & "$stage/node.exe" "$stage/adapter/node_modules/@openai/codex/bin/codex.js" --version
-    if ($LASTEXITCODE -ne 0) { throw "Bundled Codex CLI failed" }
+    & "$stage/node.exe" "$PSScriptRoot/../tests/packaged_codex.mjs" "$stage"
+    if ($LASTEXITCODE -ne 0) { throw "Bundled Codex CLI or ACP setup failed" }
     # NSIS resolves wildcards relative to the script directory and expects Windows separators.
     $stage = (Resolve-Path -LiteralPath $stage).ProviderPath
     $output = Join-Path (Split-Path $stage) 'SessionSchedulerSetup.exe'
