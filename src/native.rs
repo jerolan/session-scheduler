@@ -1,0 +1,197 @@
+use super::*;
+
+pub(super) fn available(agent: &str) -> bool {
+    match agent {
+        "opencode" => v2::configured(),
+        _ => false,
+    }
+}
+
+fn denied(reason: &str) -> (Value, Option<Launch>) {
+    (result(json!({"status":reason}), true), None)
+}
+
+impl State {
+    pub(super) fn native_turn(&self, args: &Value, follow: bool) -> (Value, Option<Launch>) {
+        let Some(prompt) = args["prompt"].as_str().filter(|s| !s.trim().is_empty()) else {
+            return denied("invalid_prompt");
+        };
+        let trust = self.workspace_trust.lock().unwrap();
+        let mut sessions = self.sessions.lock().unwrap();
+        let previous = if follow {
+            let Some(record) = args["session_id"].as_str().and_then(|id| sessions.get(id)) else {
+                return denied("session_unavailable");
+            };
+            Some(record.clone())
+        } else {
+            None
+        };
+        let agent = previous.as_ref().unwrap_or(args)["agent"]
+            .as_str()
+            .unwrap_or("codex");
+        if !available(agent) {
+            return denied("adapter_unavailable");
+        }
+        let Some(workspace) = resolve_workspace(previous.as_ref().unwrap_or(args)) else {
+            return denied("invalid_workspace");
+        };
+        if !self.is_workspace_trusted(&trust.decisions, &workspace)
+            || (access::scoped() && !access::allows_workspace(&access::policy(), &workspace))
+        {
+            return denied("workspace_not_trusted");
+        }
+        let request = args["request_id"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 128);
+        if args.get("request_id").is_some() && request.is_none() {
+            return denied("invalid_request");
+        }
+        if let Some(key) = request {
+            for record in sessions.values() {
+                if let Some(entry) = record["requests"].get(key) {
+                    if record["workspace"] != json!(workspace)
+                        || record["agent"] != agent
+                        || entry["prompt"] != prompt
+                        || entry["follow"] != follow
+                        || (follow && record["session_id"] != args["session_id"])
+                    {
+                        return denied("request_conflict");
+                    }
+                    return (
+                        result(
+                            json!({"session_id":record["session_id"],"turn_id":entry["turn_id"]}),
+                            false,
+                        ),
+                        None,
+                    );
+                }
+            }
+        }
+        let mut row = if let Some(old) = &previous {
+            if old["native_adapter"] != true
+                || old["archived"] == true
+                || old["workspace"] != json!(workspace)
+                || !matches!(old["status"].as_str(), Some("completed" | "idle"))
+                || !old["native_session_id"].is_string()
+            {
+                return denied("session_unavailable");
+            }
+            old.clone()
+        } else {
+            json!({"session_id":Uuid::new_v4(),"agent":agent,"workspace":workspace,"messages":[],"requests":{},"native_adapter":true,"archived":false,"capabilities":{"continue":true,"answer":false,"attach":false}})
+        };
+        let id = row["session_id"].as_str().unwrap().to_owned();
+        let tid = Uuid::new_v4().to_string();
+        if let Some(key) = request {
+            row["requests"][key] = json!({"turn_id":tid,"prompt":prompt,"follow":follow})
+        }
+        for key in [
+            "native_cursor",
+            "native_message_id",
+            "native_run_id",
+            "question",
+            "stop_reason",
+        ] {
+            row[key] = Value::Null;
+        }
+        row["turn_id"] = json!(tid);
+        row["status"] = json!("running");
+        row["restart_blocked"] = json!(false);
+        row["result"] = json!("");
+        row["messages"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"author":"Dot","text":prompt,"turn_id":tid}));
+        sessions.insert(id.clone(), row);
+        let job = Launch {
+            action: Some(Action::Native),
+            sessions: self.sessions.clone(),
+            id: id.clone(),
+            turn_id: tid.clone(),
+            previous,
+            events: self.events.clone(),
+            cancel_writers: self.cancel_writers.clone(),
+        };
+        (
+            result(json!({"session_id":id,"turn_id":tid}), false),
+            Some(job),
+        )
+    }
+}
+
+pub(super) fn execute(
+    sessions: Sessions,
+    events: Option<Arc<events::Events>>,
+    id: String,
+    tid: String,
+    recover: bool,
+) {
+    let Some(row) = sessions.lock().unwrap().get(&id).cloned() else {
+        return;
+    };
+    let workspace = Path::new(row["workspace"].as_str().unwrap());
+    let native = row["native_session_id"].as_str();
+    let prompt = row["messages"]
+        .as_array()
+        .and_then(|a| a.last())
+        .and_then(|v| v["text"].as_str())
+        .unwrap_or_default();
+    let emit = |patch: Value| {
+        let mut records = sessions.lock().unwrap();
+        let Some(r) = records.get_mut(&id) else {
+            return false;
+        };
+        if r["turn_id"] != tid {
+            return false;
+        }
+        for key in [
+            "native_session_id",
+            "native_run_id",
+            "native_cursor",
+            "native_message_id",
+        ] {
+            if let Some(v) = patch.get(key) {
+                r[key] = v.clone()
+            }
+        }
+        true
+    };
+    let outcome = match row["agent"].as_str() {
+        Some("opencode") if recover => native
+            .ok_or_else(|| "opencode_recovery_required".to_owned())
+            .and_then(|n| v2::resume(workspace, n, &tid, emit)),
+        Some("opencode") => v2::run(workspace, native, prompt, &tid, emit),
+        _ => Err("adapter_unavailable".into()),
+    };
+    let (status, reason) = match outcome {
+        Ok(text) => {
+            update(&sessions, &id, |r| {
+                r["result"] = json!(text);
+                r["messages"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"author":"Agent","text":text,"turn_id":tid}));
+                r["restart_blocked"] = json!(false);
+            });
+            ("completed", "end_turn")
+        }
+        Err(e) if e.ends_with("recovery_required") => {
+            update(&sessions, &id, |r| {
+                r["status"] = json!("recovering");
+                r["restart_blocked"] = json!(true)
+            });
+            return require_recovery(&sessions, events.as_deref(), &id, &tid);
+        }
+        Err(e) if e.ends_with("cancelled") => ("cancelled", "cancelled"),
+        Err(_) => ("failed", "failed"),
+    };
+    finish_turn(
+        &sessions,
+        events.as_deref(),
+        &id,
+        &tid,
+        status,
+        Some(reason),
+        reason,
+    )
+}

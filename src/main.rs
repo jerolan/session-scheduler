@@ -2,9 +2,11 @@ mod access;
 mod acp;
 mod events;
 mod http;
+mod native;
 mod opencode_owner;
 mod session_registry;
 mod state_files;
+mod v2;
 use acp::{AcpJob, Start};
 use events::TurnEvent;
 use serde::{Deserialize, Serialize};
@@ -289,6 +291,7 @@ struct Launch {
     cancel_writers: CancelWriters,
 }
 enum Action {
+    Native,
     Start {
         workspace: PathBuf,
         start: Start,
@@ -323,6 +326,17 @@ impl Drop for Launch {
 }
 fn launch(mut job: Launch) {
     match job.action.take().unwrap() {
+        Action::Native => {
+            thread::spawn(move || {
+                native::execute(
+                    job.sessions.clone(),
+                    job.events.clone(),
+                    job.id.clone(),
+                    job.turn_id.clone(),
+                    false,
+                )
+            });
+        }
         Action::Start {
             workspace,
             start,
@@ -814,6 +828,9 @@ impl State {
         let Some(workspace) = resolve_workspace(args) else {
             return (result(json!({"status":"invalid_workspace"}), true), None);
         };
+        if native::available(args["agent"].as_str().unwrap_or("codex")) {
+            return self.native_turn(args, false);
+        }
         let (kind, executable) = match args.get("agent") {
             None => (AgentKind::Codex, &self.codex_command),
             Some(agent) if agent == "codex" => (AgentKind::Codex, &self.codex_command),
@@ -1414,6 +1431,11 @@ impl State {
                         )
                     });
                 }
+                for tool in catalog["tools"].as_array_mut().unwrap() {
+                    if matches!(tool["name"].as_str(), Some("delegate" | "follow_up")) {
+                        tool["inputSchema"]["properties"]["request_id"] = json!({"type":"string","description":"Stable key for retries of a native turn"});
+                    }
+                }
                 if access::scoped() {
                     catalog["tools"][0]["description"] =
                         json!("Start a turn in a locally authorized workspace.");
@@ -1437,7 +1459,16 @@ impl State {
                         None,
                     );
                 }
+                let native_session = args["session_id"].as_str().is_some_and(|id| {
+                    sessions
+                        .lock()
+                        .unwrap()
+                        .get(id)
+                        .is_some_and(|r| r["native_adapter"] == true)
+                });
                 match name {
+                    "follow_up" if native_session=>{let (response,job)=self.native_turn(args,true);launch=job;response}
+                    "cancel_turn"|"reconnect_session"|"reconcile_session"|"archive_session" if native_session=>result(json!({"status":"operation_unavailable"}),true),
                     "list_sessions" => result(
                         json!(sessions
                             .lock()

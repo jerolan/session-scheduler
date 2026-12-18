@@ -127,13 +127,18 @@ fn load_records(
             record["status"] = json!("pending_confirmation");
         }
         record["restart_blocked"] = json!(active || unresolved);
-        record["history"] = json!([]);
-        record["result"] = json!("");
+        if record["native_adapter"] != true {
+            record["history"] = json!([]);
+            record["result"] = json!("");
+        }
         records.insert(id, record);
     }
     Ok(records)
 }
 fn registry_metadata(record: &Value) -> Value {
+    if record["native_adapter"] == true {
+        return record.clone();
+    }
     json!({
         "session_id": record["session_id"], "turn_id": record["turn_id"],
         "workspace": record["workspace"], "agent": record["agent"],
