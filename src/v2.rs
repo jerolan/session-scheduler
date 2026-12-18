@@ -12,7 +12,7 @@ use url::Url;
 const RECOVER: &str = "opencode_recovery_required";
 const INVALID: &str = "opencode_unavailable";
 const CANCELLED: &str = "opencode_cancelled";
-struct Api {
+pub(crate) struct Api {
     base: Url,
     password: String,
     client: Client,
@@ -37,7 +37,7 @@ pub(crate) fn configured() -> bool {
 }
 
 impl Api {
-    fn new() -> Result<Self, String> {
+    pub(crate) fn new() -> Result<Self, String> {
         let (base, password) = settings().ok_or(INVALID)?;
         let client = Client::builder()
             .no_proxy()
@@ -52,7 +52,7 @@ impl Api {
         })
     }
 
-    fn request(
+    pub(crate) fn request(
         &self,
         path: &str,
         body: Option<Value>,
@@ -81,13 +81,13 @@ impl Api {
         Ok(response)
     }
 
-    fn data(&self, path: &str, body: Option<Value>) -> Result<Value, String> {
+    pub(crate) fn data(&self, path: &str, body: Option<Value>) -> Result<Value, String> {
         let mut v: Value = serde_json::from_reader(self.request(path, body)?.take(4 * 1024 * 1024))
             .map_err(|_| RECOVER)?;
         Ok(v["data"].take())
     }
 
-    fn session(
+    pub(crate) fn session(
         &self,
         workspace: &Path,
         native: Option<&str>,
@@ -144,18 +144,19 @@ pub(crate) fn run(
     if ack["sessionID"] != session || ack["id"] != message || ack["type"] != "user" {
         return Err(RECOVER.into());
     }
-    api.follow(&session, &message, emit)
+    api.follow(&session, &message, &Value::Null, emit)
 }
 
 pub(crate) fn resume(
     workspace: &Path,
     native: &str,
     turn_id: &str,
+    question: &Value,
     emit: impl FnMut(Value) -> bool,
 ) -> Result<String, String> {
     let api = Api::new()?;
     let session = api.session(workspace, Some(native), turn_id)?;
-    api.follow(&session, &format!("msg_{turn_id}"), emit)
+    api.follow(&session, &format!("msg_{turn_id}"), question, emit)
 }
 
 impl Api {
@@ -163,8 +164,10 @@ impl Api {
         &self,
         session: &str,
         message: &str,
+        question: &Value,
         mut emit: impl FnMut(Value) -> bool,
     ) -> Result<String, String> {
+        let mut pending = question.clone();
         let mut cursor = None;
         let mut run = Value::Null;
         let mut delivered = false;
@@ -224,7 +227,16 @@ impl Api {
                 if !delivered {
                     continue;
                 }
-                // Native forms can be reconciled here before persisting this cursor.
+                if pending["status"] == "pending"
+                    && matches!(
+                        kind,
+                        "session.execution.succeeded"
+                            | "session.execution.failed"
+                            | "session.execution.interrupted"
+                    )
+                {
+                    crate::forms::reconcile(self, session, &mut pending, &mut emit)?;
+                }
                 if !emit(
                     json!({"native_cursor":seq,"native_run_id":run,"native_session_id":session,"native_message_id":message}),
                 ) {
@@ -236,6 +248,9 @@ impl Api {
                     "session.execution.interrupted" => return Err(CANCELLED.into()),
                     _ => {}
                 }
+            }
+            if delivered {
+                crate::forms::reconcile(self, session, &mut pending, &mut emit)?;
             }
             std::thread::sleep(Duration::from_millis(500));
         }

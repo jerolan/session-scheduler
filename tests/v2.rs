@@ -1,3 +1,6 @@
+#[allow(dead_code)] // Reply handling is exercised through MCP in forms.py.
+#[path = "../src/forms.rs"]
+mod forms;
 #[path = "../src/v2.rs"]
 mod v2;
 
@@ -88,7 +91,7 @@ fn follows_only_the_submitted_message_and_replays_without_resending() {
     assert_eq!(patches.last().unwrap()["native_cursor"], 4);
     assert_eq!(patches.last().unwrap()["native_run_id"], "evt_1");
     assert_eq!(
-        v2::resume(&workspace, native, turn, |_| true).unwrap(),
+        v2::resume(&workspace, native, turn, &Value::Null, |_| true).unwrap(),
         "world"
     );
     assert_eq!(
