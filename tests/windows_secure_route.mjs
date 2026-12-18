@@ -50,7 +50,7 @@ try {
     assert.equal((await once(child,'exit'))[0],0)
     assert.equal(await readFile(join(directory,'route'),'utf8'),'secure')
     const view=await readFile(tree,'utf8')
-    assert.ok(view.includes('Configura OpenTunnel'))
+    assert.match(view, /connection\.json.*open.*issuer HTTPS.*clientId.*subject.*introspectionClient/)
     assert.ok(view.includes('Túnel · Enlazado'))
     assert.ok(view.includes('Acceso rechazado · revisa el bearer de Secure MCP Tunnel'))
     assert.ok(view.includes('Suscripción · Pendiente'))
