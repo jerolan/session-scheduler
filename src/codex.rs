@@ -1,0 +1,291 @@
+//! Native Codex app-server. A disconnected turn is never replayed.
+use serde_json::{json, Value};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::mpsc::{self, Receiver},
+    time::{Duration, Instant},
+};
+const UNAVAILABLE: &str = "codex_unavailable";
+const RECOVER: &str = "codex_recovery_required";
+fn executable() -> Option<PathBuf> {
+    std::env::var_os("SESSION_SCHEDULER_CODEX_COMMAND")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute() && p.is_file())
+}
+pub(crate) fn configured() -> bool {
+    executable().is_some()
+}
+struct Server {
+    child: Child,
+    input: Receiver<Value>,
+}
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+impl Server {
+    fn open(workspace: &Path) -> Result<Self, String> {
+        let mut command = Command::new(executable().ok_or(UNAVAILABLE)?);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        for (key, _) in std::env::vars_os() {
+            let name = key.to_string_lossy().to_ascii_uppercase();
+            if name.starts_with("SESSION_SCHEDULER_")
+                || name.starts_with("CONTROL_PLANE_")
+                || name == "OPENAI_ADMIN_KEY"
+            {
+                command.env_remove(key);
+            }
+        }
+        let mut child = command
+            .arg("app-server")
+            .current_dir(workspace)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| UNAVAILABLE)?;
+        let mut stream = BufReader::new(child.stdout.take().unwrap());
+        let (tx, input) = mpsc::sync_channel(16);
+        std::thread::spawn(move || loop {
+            let mut line = String::new();
+            if (&mut stream)
+                .take(16 * 1024 * 1024)
+                .read_line(&mut line)
+                .is_err()
+                || !line.ends_with('\n')
+            {
+                break;
+            }
+            let Ok(msg) = serde_json::from_str(&line) else {
+                break;
+            };
+            if tx.send(msg).is_err() {
+                break;
+            }
+        });
+        let mut server = Self { child, input };
+        server.call(
+            1,
+            "initialize",
+            json!({"clientInfo":{"name":"session-scheduler","version":env!("CARGO_PKG_VERSION")}}),
+        )?;
+        server.send(json!({"method":"initialized","params":{}}))?;
+        Ok(server)
+    }
+    fn send(&mut self, msg: Value) -> Result<(), String> {
+        writeln!(self.child.stdin.as_mut().unwrap(), "{msg}").map_err(|_| RECOVER.into())
+    }
+    fn next(&self, deadline: Instant) -> Result<Value, String> {
+        let msg = self
+            .input
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|_| RECOVER)?;
+        // Never turn a native approval or input request into a synthetic response.
+        if msg["method"].is_string() && !msg["id"].is_null() {
+            return Err(if msg["method"] == "item/tool/requestUserInput" {
+                "codex_question_unavailable"
+            } else {
+                "codex_approval_unavailable"
+            }
+            .into());
+        }
+        Ok(msg)
+    }
+    fn call(&mut self, id: u32, method: &str, params: Value) -> Result<Value, String> {
+        self.send(json!({"id":id,"method":method,"params":params}))?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let mut msg = self.next(deadline)?;
+            if msg["id"] == id {
+                return if msg["result"].is_object() {
+                    Ok(msg["result"].take())
+                } else {
+                    Err(UNAVAILABLE.into())
+                };
+            }
+        }
+    }
+    fn follow(&self, thread: &str, turn: &str) -> Result<String, String> {
+        let deadline = Instant::now() + Duration::from_secs(3600);
+        let mut answer = None;
+        loop {
+            let event = self.next(deadline)?;
+            let p = &event["params"];
+            if p["threadId"] != thread {
+                continue;
+            }
+            match event["method"].as_str() {
+                Some("item/completed")
+                    if p["turnId"] == turn
+                        && p["item"]["type"] == "agentMessage"
+                        && p["item"]["phase"] != "commentary" =>
+                {
+                    answer = p["item"]["text"].as_str().map(str::to_owned);
+                }
+                Some("turn/completed") if p["turn"]["id"] == turn => {
+                    return match p["turn"]["status"].as_str() {
+                        Some("completed") => answer.ok_or_else(|| UNAVAILABLE.into()),
+                        Some("interrupted") => Err("codex_cancelled".into()),
+                        Some("failed") => Err("codex_failed".into()),
+                        _ => Err(RECOVER.into()),
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+fn settings(reply: &Value) -> Result<Value, String> {
+    if !reply["model"].is_string()
+        || !reply["modelProvider"].is_string()
+        || !reply["sandbox"]["type"].is_string()
+        || reply["approvalPolicy"].is_null()
+    {
+        return Err(UNAVAILABLE.into());
+    }
+    let mut snapshot = json!({});
+    for key in [
+        "model",
+        "modelProvider",
+        "sandbox",
+        "approvalPolicy",
+        "approvalsReviewer",
+        "reasoningEffort",
+        "serviceTier",
+        "disabledPluginIds",
+        "activePermissionProfile",
+    ] {
+        snapshot[key] = reply[key].clone();
+    }
+    Ok(snapshot)
+}
+pub(crate) fn run(
+    workspace: &Path,
+    native: Option<&str>,
+    prompt: &str,
+    _turn_id: &str,
+    expected: &Value,
+    mut emit: impl FnMut(Value) -> bool,
+) -> Result<String, String> {
+    let mut server = Server::open(workspace)?;
+    let cwd = workspace.to_str().ok_or(UNAVAILABLE)?;
+    #[cfg(windows)]
+    let cwd = cwd.strip_prefix(r"\\?\").unwrap_or(cwd);
+    let reply = match native {
+        Some(id) => server.resume(workspace, id)?.0,
+        None => server.call(2, "thread/start", json!({"cwd":cwd}))?,
+    };
+    check_workspace(workspace, &reply["cwd"])?;
+    check_workspace(workspace, &reply["thread"]["cwd"])?;
+    let thread = reply["thread"]["id"].as_str().ok_or(UNAVAILABLE)?;
+    let snapshot = settings(&reply)?;
+    if native.is_some() && expected != &snapshot {
+        return Err("codex_settings_changed".into());
+    }
+    if !emit(json!({"native_session_id":thread,"native_settings":snapshot})) {
+        return Err("codex_cancelled".into());
+    }
+    let started = server.call(
+        4,
+        "turn/start",
+        json!({"threadId":thread,"input":[{"type":"text","text":prompt}]}),
+    )?;
+    let turn = started["turn"]["id"].as_str().ok_or(RECOVER)?;
+    if !emit(json!({"native_run_id":turn})) {
+        return Err(RECOVER.into());
+    }
+    server.follow(thread, turn)
+}
+
+fn check_workspace(workspace: &Path, cwd: &Value) -> Result<(), String> {
+    let path = Path::new(cwd.as_str().ok_or(UNAVAILABLE)?);
+    if !path.is_absolute()
+        || path.canonicalize().map_err(|_| UNAVAILABLE)?
+            != workspace.canonicalize().map_err(|_| UNAVAILABLE)?
+    {
+        return Err(UNAVAILABLE.into());
+    }
+    Ok(())
+}
+
+fn check_thread(workspace: &Path, id: &str, thread: &Value) -> Result<(), String> {
+    check_workspace(workspace, &thread["cwd"])?;
+    if thread["id"] != id
+        || thread["ephemeral"] == true
+        || !matches!(
+            thread["status"]["type"].as_str(),
+            Some("idle" | "notLoaded")
+        )
+        || thread["turns"]
+            .as_array()
+            .ok_or(UNAVAILABLE)?
+            .iter()
+            .any(|t| {
+                !matches!(
+                    t["status"].as_str(),
+                    Some("completed" | "interrupted" | "failed")
+                )
+            })
+    {
+        return Err(UNAVAILABLE.into());
+    }
+    Ok(())
+}
+
+impl Server {
+    fn resume(&mut self, workspace: &Path, id: &str) -> Result<(Value, Value), String> {
+        let read = self.call(2, "thread/read", json!({"threadId":id,"includeTurns":true}))?;
+        let before = &read["thread"];
+        check_thread(workspace, id, before)?;
+        let reply = self.call(3, "thread/resume", json!({"threadId":id}))?;
+        check_thread(workspace, id, &reply["thread"])?;
+        check_workspace(workspace, &reply["cwd"])?;
+        if !before["model"].is_string()
+            || before["model"] != reply["model"]
+            || before["modelProvider"] != reply["modelProvider"]
+        {
+            return Err("codex_settings_changed".into());
+        }
+        Ok((reply, read))
+    }
+}
+
+pub(crate) fn inspect(workspace: &Path, native: &str) -> Result<(Vec<Value>, Value), String> {
+    let (reply, read) = Server::open(workspace)?.resume(workspace, native)?;
+    let mut messages = vec![];
+    for turn in read["thread"]["turns"].as_array().ok_or(UNAVAILABLE)? {
+        if turn["itemsView"].is_string() && turn["itemsView"] != "full" {
+            return Err(UNAVAILABLE.into());
+        }
+        for item in turn["items"].as_array().ok_or(UNAVAILABLE)? {
+            match item["type"].as_str() {
+                Some("userMessage") => {
+                    let text = item["content"]
+                        .as_array()
+                        .ok_or(UNAVAILABLE)?
+                        .iter()
+                        .filter(|v| v["type"] == "text")
+                        .filter_map(|v| v["text"].as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    if !text.is_empty() {
+                        messages.push(json!({"author":"User","text":text}));
+                    }
+                }
+                Some("agentMessage") if item["text"].is_string() => {
+                    messages.push(json!({"author":"Agent","text":item["text"]}))
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok((messages, settings(&reply)?))
+}
