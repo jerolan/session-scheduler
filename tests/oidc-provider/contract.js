@@ -1,15 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { generateKeyPairSync, randomBytes, createHash } from 'node:crypto'
-import { execFileSync } from 'node:child_process'
-import { createServer } from 'node:https'
+import { randomBytes, createHash } from 'node:crypto'
+import { execFileSync, fork } from 'node:child_process'
 import { setDefaultCACertificates } from 'node:tls'
 import { once } from 'node:events'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { Provider, errors } from 'oidc-provider'
 import { oauth } from '../../transport/service.js'
 import { ingress } from '../../transport/ingress.js'
 
@@ -38,16 +36,45 @@ function certificate() {
   }
 }
 
-test('Rune accepts renewed access for the same grant and rejects it immediately after refresh revocation', async t => {
-  const server = createServer(certificate())
-  const issuer = 'https://' + await listen(t, server)
-  const config = {issuer, resource: issuer + '/mcp', subject:'fixture', clientId:'consumer', introspectionClient:'scheduler'}
-  const secret = random()
-  configure(server, config, secret)
+test('Rune accepts renewal after issuer restart and rejects revoked access across restart', {timeout:30000}, async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'rune-issuer-'))
+  let child
+  async function stop() {
+    if (!child || child.exitCode !== null || child.signalCode) return
+    const done = once(child, 'exit')
+    child.kill()
+    await done
+  }
+  t.after(async () => {
+    await stop()
+    rmSync(dir, {recursive:true, maxRetries:3})
+  })
+
+  const tls = certificate()
+  async function start(port = 0) {
+    child = fork(new URL('./issuer.js', import.meta.url), [join(dir, 'issuer.sqlite')], {serialization:'advanced'})
+    const ready = once(child, 'message')
+    const exited = once(child, 'exit').then(() => { throw Error('issuer exited before ready') })
+    child.send({tls, port, callback, fixtureBrowser})
+    const [profile] = await Promise.race([ready, exited])
+    t.diagnostic('loopback issuer PID ' + child.pid + ' at ' + profile.config.issuer)
+    return profile
+  }
+  const {config, secret} = await start()
+  const {issuer} = config
+  async function restart() {
+    await stop()
+    const restored = await start(Number(new URL(issuer).port))
+    assert.deepEqual(restored.config, config)
+    assert.ok(restored.secret === secret, 'introspection credentials changed')
+  }
   const reports = []
   const inspect = await oauth(config, {getPassword:async () => secret}, status => reports.push(status))
   assert.deepEqual(reports, ['callback_stable'])
   const metadata = await (await fetch(issuer + '/.well-known/oauth-authorization-server')).json()
+  const signingKeys = async () => (await fetch(metadata.jwks_uri)).json()
+  const originalKeys = await signingKeys()
+  assert.ok(originalKeys.keys.length)
   const params = {client_id:config.clientId, redirect_uri:callback, scope:'mcp',
     resource:config.resource, response_type:'code'}
   const verifier = random()
@@ -81,6 +108,9 @@ test('Rune accepts renewed access for the same grant and rejects it immediately 
   }
   assert.equal(await read(tokens.access_token), 200)
   const initial = await inspect(tokens.access_token)
+  await restart()
+  assert.deepEqual(await signingKeys(), originalKeys)
+  assert.equal(await read(tokens.access_token), 200)
   await delay(initial.exp * 1000 - Date.now() + 100)
   assert.equal(await read(tokens.access_token), 401)
   const refresh = refresh_token => post(metadata.token_endpoint, {
@@ -98,67 +128,13 @@ test('Rune accepts renewed access for the same grant and rejects it immediately 
   })
   assert.equal(revoke.status, 200)
   assert.equal(await read(next.access_token), 401)
+  await restart()
+  assert.equal(await read(next.access_token), 401)
   assert.ok(Date.now() < active.exp * 1000, 'access denied before natural expiry')
   const denied = await refresh(next.refresh_token)
   assert.equal(denied.status, 400)
   assert.equal((await denied.json()).error, 'invalid_grant')
 })
-
-function configure(server, config, secret) {
-  const {issuer, resource, clientId, introspectionClient} = config
-  const {privateKey} = generateKeyPairSync('rsa', {modulusLength:2048})
-  const methods = new Map()
-  const provider = new Provider(issuer, {
-    jwks:{keys:[privateKey.export({format:'jwk'})]},
-    clients:[
-      {client_id:clientId, redirect_uris:[callback], grant_types:['authorization_code','refresh_token'],
-        token_endpoint_auth_method:'none'},
-      {client_id:introspectionClient, client_secret:secret, token_endpoint_auth_method:'client_secret_basic',
-        redirect_uris:[], grant_types:[], response_types:[]},
-    ],
-    cookies:{keys:[random()]},
-    pkce:{required:() => true},
-    issueRefreshToken:() => true,
-    // Preserve verified PKCE provenance across refreshes of this grant only.
-    extraTokenClaims(ctx, token) {
-      const code = ctx.oidc.entities.AuthorizationCode
-      if (code) {
-        if (code.grantId !== token.grantId || code.codeChallengeMethod !== 'S256') throw Error('invalid PKCE')
-        methods.set(token.grantId, code.codeChallengeMethod)
-      }
-      const method = methods.get(token.grantId)
-      if (!method) throw Error('missing grant provenance')
-      return {grant_id:token.grantId, code_challenge_method:method}
-    },
-    interactions:{url:(_, interaction) => '/fixture/' + interaction.uid},
-    findAccount:async (_, accountId) => ({accountId, claims:async () => ({sub:accountId})}),
-    features:{
-      devInteractions:{enabled:false},
-      resourceIndicators:{
-        enabled:true,
-        getResourceServerInfo(_, indicator) {
-          if (indicator !== resource) throw new errors.InvalidTarget()
-          return {scope:'mcp', audience:resource, accessTokenTTL:3}
-        },
-      },
-      introspection:{enabled:true, allowedPolicy:(_, client, token) =>
-        client.clientId === introspectionClient && token.clientId === clientId && token.kind === 'AccessToken'},
-      revocation:{enabled:true, allowedPolicy:(_, client, token) => token.clientId === client.clientId},
-    },
-  })
-  const handle = provider.callback()
-  server.on('request', async (req, res) => {
-    if (!req.url.startsWith('/fixture/')) return handle(req, res)
-    // A synthetic login is available only to this test process.
-    if (req.headers['x-fixture'] !== fixtureBrowser) return res.writeHead(403).end()
-    await provider.interactionDetails(req, res)
-    const grant = new provider.Grant({accountId:config.subject, clientId})
-    grant.addResourceScope(resource, 'mcp')
-    await provider.interactionFinished(req, res, {
-      login:{accountId:config.subject}, consent:{grantId:await grant.save()},
-    })
-  })
-}
 
 // Follow only the fixture's own redirects. Never contact ChatGPT.
 async function authorize(metadata, params) {

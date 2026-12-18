@@ -9,6 +9,10 @@ npm test --prefix tests/oidc-provider
 
 El emisor escucha en HTTPS en loopback. El proceso de prueba confía en su certificado temporal e intercepta la redirección antes de visitar ChatGPT. El cliente simula a ChatGPT y la respuesta del core es ficticia. El ensayo usa el descubrimiento y el ingreso MCP de Rune. No instala un proveedor predeterminado ni aprovisiona un servicio. Para operar hacen falta identidad y consentimiento reales, almacenamiento persistente de autorizaciones, gestión de claves y un dominio HTTPS estable.
 
+La prueba inicia tres procesos del emisor en la misma URL. Tras el primer reinicio compara las claves públicas y comprueba que el acceso sigue activo. Espera al vencimiento, exige un 401 y renueva con el mismo `grant_id` sin otro login. Revoca el token de renovación y exige un 401 inmediato y otro tras el segundo reinicio, ambos antes del vencimiento natural. El último canje debe fallar con `invalid_grant`.
+
+Cada ejecución crea una base SQLite en una carpeta temporal privada del usuario y la elimina al terminar. Contiene las autorizaciones, la procedencia de PKCE y las claves de ensayo sin cifrar. El proceso padre conserva el certificado TLS temporal. Usa solo datos sintéticos y no publiques este emisor. La prueba no reinicia Rune ni verifica entregas en Dot.
+
 ## Perfil de interoperabilidad
 
 1. Registra previamente un cliente público para ChatGPT con método de token `none`. Su identificador va en `open.clientId`. Permite solo `https://chatgpt.com/connector_platform_oauth_redirect`, anuncia `authorization_response_iss_parameter_supported: true` y devuelve el mismo `iss` incluso al denegar. La [guía de ChatGPT](https://developers.openai.com/plugins/build/auth) también admite registro dinámico (DCR) y documentos de metadatos del cliente (CIMD). El ensayo no los usa. Con cualquiera de ellos fija en Rune el identificador efectivo antes de admitir lecturas.
