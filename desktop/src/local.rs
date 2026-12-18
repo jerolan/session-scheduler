@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use crate::snapshot::Snapshot;
 use std::{
     env,
     fs::{self, File},
@@ -8,22 +8,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Deserialize)]
-pub struct Session {
-    pub session_id: String,
-    pub agent: String,
-    pub workspace: String,
-    pub status: String,
-    pub archived: bool,
-    pub stop_reason: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Snapshot {
-    sessions: Vec<Session>,
-    delivery: Option<String>,
-}
-
 pub struct Local {
     child: Child,
     endpoint: String,
@@ -31,7 +15,6 @@ pub struct Local {
     http: ureq::Agent,
     _lock: File,
     pub transport: crate::transport::Transport,
-    pub delivery: Option<String>,
 }
 
 impl Drop for Local {
@@ -121,6 +104,7 @@ impl Local {
             )
             .env("SESSION_SCHEDULER_LOCAL_READ_TOKEN", &reader)
             .env("SESSION_SCHEDULER_LOCAL_READ_PORT", read_port.to_string())
+            .env("SESSION_SCHEDULER_ACCESS_FILE", root.join("access.json"))
             .env("SESSION_SCHEDULER_STATE_DIR", root.join("state"))
             .env("SESSION_SCHEDULER_ACCOUNT", "desktop")
             .env("SESSION_SCHEDULER_PARENT_PIPE", "1")
@@ -130,7 +114,14 @@ impl Local {
         if adapter.is_file() {
             command.env("SESSION_SCHEDULER_ACP_COMMAND", &adapter);
         }
-        for agent in ["ACP_COMMAND", "OPENCODE_COMMAND"] {
+        for agent in [
+            "ACP_COMMAND",
+            "OPENCODE_COMMAND",
+            "V2_URL",
+            "V2_PASSWORD",
+            "CLAUDE_COMMAND",
+            "CODEX_COMMAND",
+        ] {
             if let Some(path) = env::var_os(format!("SCHEDULER_DESKTOP_{agent}")) {
                 command.env(format!("SESSION_SCHEDULER_{agent}"), path);
             }
@@ -158,7 +149,6 @@ impl Local {
             http,
             _lock: lock,
             transport: crate::transport::Transport::new(root, mcp_port, guard_port, mcp_key),
-            delivery: None,
         };
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
@@ -177,7 +167,7 @@ impl Local {
         matches!(self.child.try_wait(), Ok(None))
     }
 
-    pub fn list(&mut self) -> Result<Vec<Session>, &'static str> {
+    pub fn list(&mut self) -> Result<Snapshot, &'static str> {
         self.transport.refresh();
         let mut response = self
             .http
@@ -186,10 +176,6 @@ impl Local {
             .call()
             .map_err(|_| "El servicio dejó de responder. Vuelve a intentarlo.")?;
         serde_json::from_reader::<_, Snapshot>(response.body_mut().as_reader())
-            .map(|snapshot| {
-                self.delivery = snapshot.delivery;
-                snapshot.sessions
-            })
             .map_err(|_| "Revisa que ambos ejecutables tengan la misma versión.")
     }
 }

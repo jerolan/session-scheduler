@@ -1,10 +1,12 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod local;
+mod snapshot;
 mod transport;
 
-use local::{Local, Session};
-use rune::{AppSpec, Cx, El, col, row, text};
+use local::Local;
+use rune::{AppSpec, Cx, El, ScrollSpec, col, row, text};
+use snapshot::Snapshot;
 use std::path::Path;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -17,7 +19,7 @@ enum Pane {
 struct State {
     pane: Pane,
     server: Option<Local>,
-    rows: Result<Vec<Session>, &'static str>,
+    rows: Result<Snapshot, &'static str>,
     page: usize,
 }
 
@@ -26,7 +28,7 @@ impl State {
         let mut state = Self {
             pane: Pane::Sessions,
             server: None,
-            rows: Ok(vec![]),
+            rows: Err("Iniciando el servicio local"),
             page: 0,
         };
         state.refresh();
@@ -111,13 +113,17 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                 .color(k.c.text_base),
         )
         .child(
-            text(if online { "Local · En línea" } else { "Sin conexión" })
-                .font(k.ty.ui)
-                .color(if online {
-                    k.c.success.fg
-                } else {
-                    k.c.warning.fg
-                }),
+            text(if online {
+                "Local · En línea"
+            } else {
+                "Sin conexión"
+            })
+            .font(k.ty.ui)
+            .color(if online {
+                k.c.success.fg
+            } else {
+                k.c.warning.fg
+            }),
         )
         .child(button(
             "sessions",
@@ -145,6 +151,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
     let mut content = col()
         .grow(1.0)
         .h_full()
+        .scroll(ScrollSpec::default())
         .padding(24.0)
         .gap(12.0)
         .fill(k.c.surface_raised)
@@ -171,13 +178,13 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                 .child(label("Servicio local no disponible"))
                 .child(muted(*message))
         }
-        Ok(rows) if state.pane == Pane::Doctor => {
+        Ok(snapshot) if state.pane == Pane::Doctor => {
             content = content
                 .child(label("Scheduler local"))
                 .child(text("Operativo").font(k.ty.ui_medium).color(k.c.success.fg))
                 .child(muted(format!(
                     "Lectura autenticada · {} sesiones en el registro",
-                    rows.len()
+                    snapshot.sessions.len()
                 )));
             let server = state.server.as_ref().unwrap();
             let transport = &server.transport;
@@ -212,23 +219,15 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
             }
             content = content
                 .child(label(format!("MCP · {}", transport.access)))
-                .child(label(format!("Suscripción · {}", transport.subscription)))
-                .child(muted(
-                    "Última entrega del Scheduler local · puede pertenecer a otra ruta",
-                ))
-                .child(label(match server.delivery.as_deref() {
-                    Some("callback_accepted") => {
-                        "Último callback aceptado · confirma el aviso en Dot"
-                    }
-                    Some("retrying") => "Entrega pendiente de reintento",
-                    Some("failed") => "Falló la entrega · revisa el callback",
-                    Some("authorization_required") => "Entrega en espera · valida la autorización",
-                    _ => "Entrega en Dot pendiente de comprobar",
-                }));
+                .child(label(format!("Suscripción · {}", transport.subscription)));
+            for line in snapshot.doctor() {
+                content = content.child(label(line).w_full().wrap());
+            }
         }
-        Ok(rows) => {
+        Ok(snapshot) => {
             const PAGE: usize = 4;
-            let visible: Vec<_> = rows
+            let visible: Vec<_> = snapshot
+                .sessions
                 .iter()
                 .filter(|s| state.pane == Pane::History || !s.archived)
                 .collect();
@@ -250,17 +249,19 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                     .as_ref()
                     .map(|s| format!(" · {s}"))
                     .unwrap_or_default();
-                content = content.child(
-                    col()
-                        .w_full()
-                        .padding(12.0)
-                        .gap(5.0)
-                        .radius(8.0)
-                        .fill(k.c.surface_base)
-                        .child(label(format!("{}  /  {project}{archived}", session.agent)))
-                        .child(muted(&session.session_id))
-                        .child(label(format!("{}{outcome}", session.status))),
-                );
+                let mut card = col()
+                    .w_full()
+                    .padding(12.0)
+                    .gap(5.0)
+                    .radius(8.0)
+                    .fill(k.c.surface_base)
+                    .child(label(format!("{}  /  {project}{archived}", session.agent)))
+                    .child(muted(&session.session_id))
+                    .child(label(format!("{}{outcome}", session.status)));
+                for line in session.conversation() {
+                    card = card.child(label(line).w_full().wrap());
+                }
+                content = content.child(card);
             }
             let mut controls = row().gap(12.0);
             if state.page > 0 {
