@@ -1,6 +1,8 @@
 mod access;
 mod acp;
+mod claude;
 mod events;
+mod forms;
 mod http;
 mod native;
 mod opencode_owner;
@@ -1431,6 +1433,14 @@ impl State {
                         )
                     });
                 }
+                if access::scoped() {
+                    catalog["tools"][0]["inputSchema"]["properties"]["agent"]["enum"] =
+                        json!(["codex", "opencode", "claude"]);
+                    catalog["tools"].as_array_mut().unwrap().push(json!({
+                        "name":"answer_question","description":"Answer a pending native form using its field keys. Cannot approve tools.",
+                        "inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"turn_id":{"type":"string"},"request_id":{"type":"string"},"answer":{"type":"object"}},"required":["session_id","request_id","answer"],"additionalProperties":false}
+                    }));
+                }
                 for tool in catalog["tools"].as_array_mut().unwrap() {
                     if matches!(tool["name"].as_str(), Some("delegate" | "follow_up")) {
                         tool["inputSchema"]["properties"]["request_id"] = json!({"type":"string","description":"Stable key for retries of a native turn"});
@@ -1467,6 +1477,7 @@ impl State {
                         .is_some_and(|r| r["native_adapter"] == true)
                 });
                 match name {
+                    "answer_question"=>self.answer_question(args),
                     "follow_up" if native_session=>{let (response,job)=self.native_turn(args,true);launch=job;response}
                     "cancel_turn"|"reconnect_session"|"reconcile_session"|"archive_session" if native_session=>result(json!({"status":"operation_unavailable"}),true),
                     "list_sessions" => result(
@@ -1483,7 +1494,10 @@ impl State {
                         .as_str()
                         .and_then(|id| sessions.lock().unwrap().get(id).cloned())
                     {
-                        Some(s) => result(s, false),
+                        Some(mut s) => {
+                            if let Some(row)=s.as_object_mut(){row.remove("requests");row.remove("native_settings");}
+                            result(s, false)
+                        },
                         None => result(json!("Session not found"), true),
                     },
                     "approve_workspace" if self.events.is_some() => self.approve_workspace(args),

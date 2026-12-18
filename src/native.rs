@@ -3,6 +3,7 @@ use super::*;
 pub(super) fn available(agent: &str) -> bool {
     match agent {
         "opencode" => v2::configured(),
+        "claude" => claude::configured(),
         _ => false,
     }
 }
@@ -78,7 +79,7 @@ impl State {
             }
             old.clone()
         } else {
-            json!({"session_id":Uuid::new_v4(),"agent":agent,"workspace":workspace,"messages":[],"requests":{},"native_adapter":true,"archived":false,"capabilities":{"continue":true,"answer":false,"attach":false}})
+            json!({"session_id":Uuid::new_v4(),"agent":agent,"workspace":workspace,"messages":[],"requests":{},"native_adapter":true,"archived":false,"capabilities":{"continue":true,"answer":agent=="opencode","attach":false}})
         };
         let id = row["session_id"].as_str().unwrap().to_owned();
         let tid = Uuid::new_v4().to_string();
@@ -137,6 +138,10 @@ pub(super) fn execute(
         .and_then(|v| v["text"].as_str())
         .unwrap_or_default();
     let emit = |patch: Value| {
+        if let Some(q) = patch.get("question") {
+            let _gate = FORM_GATE.lock().unwrap();
+            return question_update(&sessions, events.as_deref(), &id, &tid, q);
+        }
         let mut records = sessions.lock().unwrap();
         let Some(r) = records.get_mut(&id) else {
             return false;
@@ -159,7 +164,8 @@ pub(super) fn execute(
     let outcome = match row["agent"].as_str() {
         Some("opencode") if recover => native
             .ok_or_else(|| "opencode_recovery_required".to_owned())
-            .and_then(|n| v2::resume(workspace, n, &tid, emit)),
+            .and_then(|n| v2::resume(workspace, n, &tid, &row["question"], emit)),
+        Some("claude") if !recover => claude::run(workspace, native, prompt, &tid, emit),
         Some("opencode") => v2::run(workspace, native, prompt, &tid, emit),
         _ => Err("adapter_unavailable".into()),
     };
@@ -194,4 +200,67 @@ pub(super) fn execute(
         Some(reason),
         reason,
     )
+}
+
+// Serialize the native reply with form reconciliation. Never hold the registry
+// while making an HTTP request or while acquiring the durable event queue.
+static FORM_GATE: Mutex<()> = Mutex::new(());
+
+fn question_update(
+    sessions: &Sessions,
+    events: Option<&events::Events>,
+    id: &str,
+    tid: &str,
+    q: &Value,
+) -> bool {
+    let Some(request) = q["id"].as_str() else {
+        return false;
+    };
+    let resolved = q["status"] != "pending";
+    {
+        let mut rows = sessions.lock().unwrap();
+        let Some(row) = rows.get_mut(id) else {
+            return false;
+        };
+        if row["turn_id"] != tid {
+            return false;
+        }
+        let previous = &row["question"];
+        if previous["id"] == request && previous["status"] != "pending" {
+            return true;
+        }
+        row["question"] = q.clone();
+    }
+    events.is_none_or(|e| e.queue_question(id, tid, request, resolved).is_ok())
+}
+
+impl State {
+    pub(super) fn answer_question(&self, args: &Value) -> Value {
+        let _gate = FORM_GATE.lock().unwrap();
+        let id = args["session_id"].as_str().unwrap_or_default();
+        let Some(row) = self.sessions.lock().unwrap().get(id).cloned() else {
+            return result(json!("Session not found"), true);
+        };
+        if row["agent"] != "opencode"
+            || row["native_adapter"] != true
+            || !access::scoped()
+            || !access::permits("answer_question", args)
+            || row["question"]["id"] != args["request_id"]
+            || !args["request_id"].is_string()
+            || !args["answer"].is_object()
+            || args.get("turn_id").is_some_and(|t| t != &row["turn_id"])
+        {
+            return result(json!({"status":"question_unavailable"}), true);
+        }
+        if row["question"]["status"] != "pending" {
+            return result(json!({"status":"already_resolved"}), true);
+        }
+        let tid = row["turn_id"].as_str().unwrap_or_default();
+        match forms::answer(&row, args) {
+            Ok(q) if question_update(&self.sessions, self.events.as_deref(), id, tid, &q) => {
+                result(q, false)
+            }
+            _ => result(json!({"status":"answer_not_confirmed"}), true),
+        }
+    }
 }
