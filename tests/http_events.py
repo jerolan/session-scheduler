@@ -447,6 +447,31 @@ for line in sys.stdin:
             finally:
                 process.kill()
 
+    def test_desktop_server_stops_when_its_owner_disappears(self):
+        with tempfile.TemporaryDirectory() as root, socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            port = sock.getsockname()[1]
+            sock.close()
+            env = dict(PATH=os.defpath, SESSION_SCHEDULER_HTTP_PORT=str(port),
+                       SESSION_SCHEDULER_BEARER_TOKEN='owner-test',
+                       SESSION_SCHEDULER_ACCOUNT='test-account',
+                       SESSION_SCHEDULER_STATE_DIR=root,
+                       SESSION_SCHEDULER_PARENT_PIPE='1')
+            with subprocess.Popen([BIN], stdin=subprocess.PIPE, env=env) as process:
+                try:
+                    for _ in range(100):
+                        try:
+                            with socket.create_connection(('127.0.0.1', port), timeout=1):
+                                break
+                        except OSError:
+                            time.sleep(.02)
+                    else:
+                        self.fail('server unavailable')
+                    process.stdin.close()
+                    self.assertEqual(process.wait(timeout=3), 0)
+                finally:
+                    process.kill()
+
     def test_desktop_reads_only_session_metadata_including_archived_outcomes(self):
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0))

@@ -1,0 +1,60 @@
+# Exercise the installed pair, with a fresh profile or a pre-seeded trial profile.
+param(
+    [Parameter(Mandatory)][string]$DesktopExe,
+    [Parameter(Mandatory)][string]$EvidenceDir,
+    [string]$ExpectedSession,
+    [string]$ExpectedOutcome
+)
+$ErrorActionPreference = 'Stop'
+$DesktopExe = (Resolve-Path -LiteralPath $DesktopExe).Path
+$root = [IO.Directory]::CreateDirectory($EvidenceDir).FullName
+$env:SCHEDULER_DESKTOP_PROFILE = Join-Path $root 'profile'
+function Save-RuneView([string]$Scene, [string]$Executable = $DesktopExe) {
+    $tree = Join-Path $root "$Scene.json"
+    $png = Join-Path $root "$Scene.png"
+    $arguments = @('--tree', $tree, '--snap', $png)
+    if ($Scene -eq 'history') { $arguments += @('--scene', 'history') }
+    elseif ($Scene -ne 'sessions') { $arguments += @('--scene', 'doctor') }
+    $start = [Diagnostics.ProcessStartInfo]::new($Executable)
+    $start.UseShellExecute = $false
+    foreach ($arg in $arguments) { $start.ArgumentList.Add($arg) }
+    $process = [Diagnostics.Process]::Start($start)
+    if (!$process.WaitForExit(30000)) {
+        $process.Kill($true)
+        throw "Rune timed out in $Scene"
+    }
+    if ($process.ExitCode -ne 0 -or !(Test-Path -LiteralPath $png)) { throw "Failed rendering $Scene" }
+    Get-Content -Raw -LiteralPath $tree
+}
+$view = Save-RuneView sessions
+if (!$view.Contains('Sesiones') -or !$view.Contains('En línea')) { throw 'Scheduler unavailable' }
+foreach ($expected in @($ExpectedSession, $ExpectedOutcome)) {
+    if ($expected -and !$view.Contains($expected)) { throw 'Missing trial metadata' }
+}
+$history = Save-RuneView history
+if (!$history.Contains('Historial') -or ($ExpectedSession -and !$history.Contains($ExpectedSession))) {
+    throw 'Missing history after restart'
+}
+$first = Start-Process -FilePath $DesktopExe -WindowStyle Hidden -PassThru
+try {
+    $core = Join-Path (Split-Path $DesktopExe) 'session-scheduler.exe'
+    $deadline = [DateTime]::UtcNow.AddSeconds(20)
+    do {
+        Start-Sleep -Milliseconds 200
+        $servers = @(Get-Process -Name session-scheduler -ErrorAction SilentlyContinue | Where-Object Path -eq $core)
+    } until ($servers.Count -or [DateTime]::UtcNow -gt $deadline)
+    if ($servers.Count -ne 1) { throw 'Expected one trial server' }
+    $duplicate = Save-RuneView duplicate
+    if (!$duplicate.Contains('primera ventana') -or $servers[0].HasExited) { throw 'Duplicate launch failed' }
+} finally {
+    if (!$first.HasExited) { $first.Kill(); $first.WaitForExit() }
+}
+if (!$servers[0].WaitForExit(5000)) { throw 'Orphaned trial server' }
+$doctor = Save-RuneView doctor
+if (!$doctor.Contains('Operativo')) { throw 'Local read failed after restart' }
+$missing = [IO.Directory]::CreateDirectory((Join-Path $root 'missing-core')).FullName
+$copy = Join-Path $missing 'scheduler-desktop.exe'
+Copy-Item -LiteralPath $DesktopExe -Destination $copy
+$failure = Save-RuneView failure $copy
+if (!$failure.Contains('Reintentar') -or $failure.Contains('Operativo')) { throw 'Missing recovery action' }
+Write-Output 'PASS: Rune sessions, restart and missing core diagnostics'

@@ -19,7 +19,10 @@ fn response(status: u16, body: String) -> Response<std::io::Cursor<Vec<u8>>> {
     r.add_header(Header::from_bytes("Content-Type", "application/json").unwrap());
     r
 }
-fn start_local_reader(state: Arc<State>, mcp_token: &str) -> io::Result<()> {
+fn start_local_reader(
+    sessions: crate::session_registry::Sessions,
+    mcp_token: &str,
+) -> io::Result<()> {
     let port = env::var_os("SESSION_SCHEDULER_LOCAL_READ_PORT");
     let token = env::var_os("SESSION_SCHEDULER_LOCAL_READ_TOKEN");
     if port.is_none() && token.is_none() {
@@ -49,8 +52,7 @@ fn start_local_reader(state: Arc<State>, mcp_token: &str) -> io::Result<()> {
             } else if request.method() != &Method::Get {
                 response(405, String::new())
             } else {
-                let rows: Vec<_> = state
-                    .sessions
+                let rows: Vec<_> = sessions
                     .lock()
                     .unwrap()
                     .values()
@@ -85,7 +87,15 @@ pub fn serve() -> io::Result<()> {
     let events = Arc::new(Events::from_env()?);
     let state = Arc::new(State::new(Some(events.clone()))?);
     let server = Server::http(("127.0.0.1", port)).map_err(io::Error::other)?;
-    start_local_reader(state.clone(), &token)?;
+    start_local_reader(state.sessions.clone(), &token)?;
+    let server = Arc::new(server);
+    if env::var("SESSION_SCHEDULER_PARENT_PIPE").as_deref() == Ok("1") {
+        let listener = server.clone();
+        thread::spawn(move || {
+            let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+            listener.unblock();
+        });
+    }
     let worker_events = events.clone();
     thread::spawn(move || loop {
         if let Err(error) = worker_events.cleanup() {
