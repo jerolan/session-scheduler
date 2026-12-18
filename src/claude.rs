@@ -95,6 +95,9 @@ pub(crate) fn run(
     }
     let out = child.wait_with_output().map_err(|_| RECOVER)?;
     let result: Value = serde_json::from_slice(&out.stdout).map_err(|_| RECOVER)?;
+    if result["type"] == "result" && result["session_id"] == id && result["is_error"] == true {
+        return Err("claude_failed".into());
+    }
     if !out.status.success()
         || result["type"] != "result"
         || result["session_id"] != id

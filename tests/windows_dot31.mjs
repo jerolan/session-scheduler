@@ -10,7 +10,11 @@ import {tmpdir} from 'node:os'
 import {join,resolve} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
 
-const [scheduler,opencode]=process.argv.slice(2).map(p=>resolve(p))
+const [binary,provider,command]=process.argv.slice(2)
+const scheduler=resolve(binary)
+const cli=['codex','claude'].includes(provider)?provider:null
+const opencode=provider && !cli?resolve(provider):null
+const fixture=!provider
 const root=await mkdtemp(join(tmpdir(),'scheduler31-'))
 const workspace=join(root,'trial')
 await mkdir(workspace)
@@ -43,6 +47,13 @@ const receiver=await listen(async(req,res)=>{
 const callback='http://127.0.0.1:'+receiver.address().port+'/hook'
 const isolated={SystemRoot:process.env.SystemRoot,PATH:process.env.PATH,COMSPEC:process.env.COMSPEC}
 for(const k of ['HOME','USERPROFILE','LOCALAPPDATA','APPDATA','XDG_CONFIG_HOME','XDG_DATA_HOME','XDG_STATE_HOME','XDG_CACHE_HOME','TEMP','TMP'])isolated[k]=root
+if(cli){
+  isolated['SESSION_SCHEDULER_'+cli.toUpperCase()+'_COMMAND']=resolve(command)
+  isolated.CODEX_HOME=join(root,'codex')
+  isolated.CLAUDE_CONFIG_DIR=join(root,'claude')
+  await mkdir(isolated.CODEX_HOME)
+  await mkdir(isolated.CLAUDE_CONFIG_DIR)
+}
 const opts={cwd:workspace,windowsHide:true,stdio:'ignore'}
 let native,core,session,message,answered=false,replies=0,prompts=0
 const port=await free(), apiPort=await free(), localPort=await free()
@@ -104,13 +115,13 @@ try{
   if(opencode){
     native=spawn(opencode,['serve','--hostname','127.0.0.1','--port',String(apiPort)],{...opts,env:{...isolated,OPENCODE_SERVER_PASSWORD:password}})
     await until(()=>fetch(url+'/api/session').then(r=>r.status===401).catch(()=>false))
-  }else{
+  }else if(fixture){
     native=createServer(fake).listen(apiPort,'127.0.0.1')
     await once(native,'listening')
   }
   await writeFile(access,JSON.stringify({workspaces:[workspace]}))
   await start()
-  const args={workspace,agent:'opencode',prompt:'Reply OK only. Do not use tools.',request_id:'trial'}
+  const args={workspace,agent:cli??'opencode',prompt:'Reply OK only. Do not use tools.',request_id:'trial'}
   await call('delegate',args,true)
   await writeFile(access,JSON.stringify({workspaces:[workspace],start:true,continue:true,answer:true}))
   await call('delegate',{...args,workspace:root},true)
@@ -118,7 +129,7 @@ try{
     await rpc('events/subscribe',{name,arguments:{},delivery:{mode:'webhook',url:callback,secret:'whsec_'+key.toString('base64')}})
   }
   const ids=await call('delegate',args)
-  if(!opencode){
+  if(fixture){
     await until(()=>events.some(e=>e.name==='question.asked'))
     await stop(core)
     await start()
@@ -134,7 +145,7 @@ try{
     assert.equal(e.data.session_id,ids.session_id)
     assert.equal(e.data.turn_id,ids.turn_id)
   }
-  if(!opencode){
+  if(fixture){
     assert.deepEqual(events.map(e=>e.name),['question.asked','question.resolved','turn.completed'])
     assert.equal(replies,1)
     assert.equal(prompts,1)
@@ -154,7 +165,7 @@ try{
   assert.equal((await confirmed.json()).confirmed_event,event_id)
   await writeFile(access,JSON.stringify({revoked:true}))
   await call('inspect_session',ids,true)
-  console.log(JSON.stringify({root,source:opencode?'OpenCode isolated':'fixture',...ids,native:row.native_session_id,run:row.native_run_id,status:row.status,events:events.map(e=>[e.name,e.eventId])}))
+  console.log(JSON.stringify({root,source:cli??(opencode?'OpenCode isolated':'fixture'),reason:row.unavailable_reason,...ids,native:row.native_session_id,run:row.native_run_id,status:row.status,events:events.map(e=>[e.name,e.eventId])}))
 }finally{
   await stop(core)
   if(opencode)await stop(native)

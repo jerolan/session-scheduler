@@ -34,6 +34,10 @@ fn main() {
             );
             return;
         }
+        "signed out" => {
+            println!(r#"{{"type":"result","subtype":"success","is_error":true,"session_id":"{id}"}}"#);
+            std::process::exit(1);
+        }
         "wrong session" => {
             println!(
                 r#"{{"type":"result","subtype":"success","is_error":false,"session_id":"other","result":"private"}}"#

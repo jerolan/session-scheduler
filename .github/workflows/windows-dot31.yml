@@ -42,6 +42,9 @@ jobs:
           makensis.exe /VERSION
           ./packaging/windows.ps1
           rustc --edition=2021 tests/acp_fixture_windows.rs -o target/acp_fixture_windows.exe
+      - name: Exercise signed events and restart with an isolated native fixture
+        shell: pwsh
+        run: node tests/windows_dot31.mjs target/release/session-scheduler.exe
       - name: Record source and payload hashes
         shell: pwsh
         working-directory: target

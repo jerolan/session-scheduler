@@ -48,6 +48,17 @@ fn starts_and_resumes_only_the_named_native_session() {
         .unwrap_err(),
         "claude_question_unavailable"
     );
+    assert_eq!(
+        claude::run(
+            &dir,
+            Some(&native),
+            "signed out",
+            &Uuid::new_v4().to_string(),
+            |_| true
+        )
+        .unwrap_err(),
+        "claude_failed"
+    );
     for prompt in ["wrong session", "process failure"] {
         assert_eq!(
             claude::run(

@@ -2,7 +2,7 @@
 
 Abre Session Scheduler. La ventana supervisa el servidor de su perfil. **Sesiones** consulta las sesiones activas y sin archivar. **Historial** incluye las archivadas y el último estado y desenlace que conserva el registro. **Actualizar** vuelve a consultar el servicio. Cerrar la ventana propietaria detiene el servidor. Finaliza los turnos en curso antes de cerrar.
 
-El perfil predeterminado está en `%LOCALAPPDATA%\Session Scheduler` o `~/Library/Application Support/Session Scheduler`. Para ensayos usa una carpeta nueva con `SCHEDULER_DESKTOP_PROFILE`. El servicio crea el subdirectorio privado `state`. La ventana usa exclusivamente `GET /sessions` en un puerto de loopback independiente de MCP. El paquete incluye Codex CLI. Inicia sesión en Codex en el mismo perfil antes de delegar. Se admiten adaptadores instalados mediante `SCHEDULER_DESKTOP_ACP_COMMAND` y `SCHEDULER_DESKTOP_OPENCODE_COMMAND`. La autorización de workspaces se realiza por MCP.
+El perfil predeterminado está en `%LOCALAPPDATA%\Session Scheduler` o `~/Library/Application Support/Session Scheduler`. Para ensayos usa una carpeta nueva con `SCHEDULER_DESKTOP_PROFILE`. El servicio crea el subdirectorio privado `state`. La ventana usa exclusivamente `GET /sessions` en un puerto de loopback independiente de MCP. El paquete incluye Codex CLI. Inicia sesión en Codex en el mismo perfil antes de delegar. Se admiten adaptadores instalados mediante `SCHEDULER_DESKTOP_ACP_COMMAND` y `SCHEDULER_DESKTOP_OPENCODE_COMMAND`. Configura los workspaces y permisos de Dot en [access.json](../docs/dot-windows.md).
 
 ## Preparación de una conexión
 
@@ -81,7 +81,7 @@ $tests = '..\restart-test'
 
 Ambas pruebas crean perfiles temporales y eliminan sus entradas del almacén de Windows al terminar. Las pruebas usan PowerShell 7 y UI Automation para leer la ventana del proceso de ensayo. El paquete release ignora los argumentos de depuración de Rune. Los archivos JSON guardan los textos de la interfaz.
 
-- Secure usa readiness simulado y MCP en loopback. Crea y archiva un turno ficticio por MCP. Tras cerrar y abrir Rune comprueba el acceso autenticado, los identificadores, el estado, el desenlace y la fila de Historial. El registro conserva metadatos. Los mensajes y el resultado textual solo viven en memoria.
+- Secure usa readiness simulado y MCP en loopback. Crea y archiva un turno ficticio por MCP. Tras cerrar y abrir Rune comprueba el acceso autenticado, los identificadores, el estado, el desenlace y la fila de Historial. En este ensayo ACP el registro conserva metadatos. Los mensajes y el resultado textual solo viven en memoria.
 - OpenTunnel usa una copia temporal de los binarios con un sustituto local del SDK y del descubrimiento OAuth. Solo selecciona la ruta la primera vez. En el segundo arranque comprueba el desafío 401 local, la misma URL ficticia en Diagnóstico y la conservación de la identidad cifrada. No abre un túnel público.
 
 ## Aceptación coordinada con Dot
@@ -98,7 +98,7 @@ El operador prepara el paquete y el perfil aislado de Windows descritos abajo. A
 
 **Antes de aceptar el reemplazo en Windows**, si vas a reutilizar Secure MCP Tunnel, instala un cliente compatible fuera de `%LOCALAPPDATA%\SessionSchedulerLocal`. Comprueba con el operador que podrá conectarse al túnel ya provisionado con su credencial de control independiente y el destino y readiness indicados arriba. El instalador elimina el cliente antiguo y los scripts de arranque. Cancela si falta esa preparación. Una vez retirado el cliente anterior, inicia el cliente externo con esa configuración, selecciona Secure MCP Tunnel y comprueba readiness y una lectura MCP autenticada. La aplicación no inicia el cliente externo.
 
-En un checkout limpio con Rust, Node 22 o superior y npm, usa `packaging/windows.ps1` con NSIS o `packaging/macos.sh` con las herramientas de Xcode. Los artefactos son `target/SessionSchedulerSetup.exe` y `target/SessionScheduler.pkg`. En Windows, el primer arranque del instalador pide confirmación antes de retirar una instalación reconocida en `%LOCALAPPDATA%\SessionSchedulerLocal`. Cierra primero Scheduler y Secure Tunnel. Se retiran ambos ejecutables (tunnel-client v0.0.21), los scripts Start-SessionScheduler y Get-DesktopMcpHeaders, el registro SQLite, las suscripciones, los eventos pendientes y la lista de proyectos de confianza. No hay copia ni migración. Los archivos desconocidos y las bases locales de OpenCode se conservan. Si ya existe scheduler-desktop.exe en el destino se omite la sustitución.
+En un checkout limpio con Rust, Node 22 o superior y npm, usa `packaging/windows.ps1` con NSIS o `packaging/macos.sh` con las herramientas de Xcode. Los artefactos son `target/SessionSchedulerSetup.exe` y `target/SessionScheduler.pkg`. En Windows el instalador conserva la instalación previa, sus sesiones y el cliente Secure Tunnel en SessionSchedulerLocal. El nuevo perfil permanece separado.
 
 El modo silencioso se reserva a pruebas en `%TEMP%\<ensayo>\app`. Solo busca la instalación anterior dentro de esa misma carpeta de ensayo.
 
