@@ -12,6 +12,9 @@ try {
     Copy-Item -LiteralPath 'transport/main.js','transport/ingress.js','transport/profile.js','transport/service.js','transport/package.json','transport/package-lock.json' -Destination "$stage/transport"
     Copy-Item -LiteralPath 'packaging/adapter/package.json','packaging/adapter/package-lock.json' -Destination "$stage/adapter"
     npm.cmd ci --prefix "$stage/transport" --ignore-scripts --omit=dev
-    npm.cmd ci --prefix "$stage/adapter" --ignore-scripts --omit=optional
+    npm.cmd ci --prefix "$stage/adapter" --ignore-scripts --include=optional
+    if ($LASTEXITCODE -ne 0) { throw "Adapter installation failed" }
+    & "$stage/node.exe" "$stage/adapter/node_modules/@openai/codex/bin/codex.js" --version
+    if ($LASTEXITCODE -ne 0) { throw "Bundled Codex CLI failed" }
     makensis.exe packaging/windows.nsi
 } finally { Pop-Location }
