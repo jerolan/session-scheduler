@@ -397,7 +397,7 @@ for line in sys.stdin:
                 self.assertEqual(call('delegate', {'workspace':str(configured), 'prompt':'hello'})[1]['status'], 'approval_required')
 
     @contextmanager
-    def workspace_mcp(self, state, configured, adapter=FIXTURE):
+    def workspace_mcp(self, state, configured, adapter=FIXTURE, read_port=None):
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0))
             port = sock.getsockname()[1]
@@ -408,6 +408,11 @@ for line in sys.stdin:
                    SESSION_SCHEDULER_WORKSPACES=str(configured),
                    SESSION_SCHEDULER_ACP_COMMAND=str(adapter),
                    SESSION_SCHEDULER_OPENCODE_COMMAND=str(adapter))
+
+        if read_port:
+            env.update(SESSION_SCHEDULER_LOCAL_READ_PORT=str(read_port),
+                       SESSION_SCHEDULER_LOCAL_READ_TOKEN='reader')
+            self.mcp_port = port
 
         def rpc(method, params, authenticated=True):
             headers = {'Content-Type': 'application/json'}
@@ -441,6 +446,40 @@ for line in sys.stdin:
                 yield rpc, call
             finally:
                 process.kill()
+
+    def test_desktop_reads_only_session_metadata_including_archived_outcomes(self):
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            port = sock.getsockname()[1]
+
+        def request(path='/sessions', token='reader', method='GET', destination=port):
+            conn = http.client.HTTPConnection('127.0.0.1', destination, timeout=3)
+            try:
+                conn.request(method, path, headers={'Authorization': 'Bearer ' + token})
+                response = conn.getresponse()
+                return response.status, response.read()
+            finally:
+                conn.close()
+
+        with tempfile.TemporaryDirectory() as root:
+            with self.workspace_mcp(root, root, read_port=port) as (_, call):
+                self.assertEqual(request(token='test-token')[0], 401)
+                self.assertEqual(request(method='POST')[0], 405)
+                self.assertEqual(request('/mcp')[0], 404)
+                self.assertEqual(request(token='test-token', destination=self.mcp_port)[0], 404)
+                self.assertEqual(request('/mcp', destination=self.mcp_port)[0], 401)
+                self.assertEqual(json.loads(request()[1]), {'sessions': []})
+                error, ids = call('delegate', {'workspace': root, 'prompt': 'hello'})
+                self.assertFalse(error, ids)
+                self.workspace_session(call, ids, 'completed')
+                expected = dict(session_id=ids['session_id'], turn_id=ids['turn_id'],
+                                workspace=root, agent='codex', status='completed',
+                                archived=False, stop_reason='end_turn')
+                self.assertEqual(json.loads(request()[1]), {'sessions': [expected]})
+                self.assertFalse(call('archive_session', ids)[0])
+                self.assertEqual(call('list_sessions', {}), (False, []))
+            with self.workspace_mcp(root, root, read_port=port):
+                self.assertEqual(json.loads(request()[1]), {'sessions': [dict(expected, archived=True)]})
 
     def workspace_session(self, call, ids, status):
         deadline = time.monotonic() + 5

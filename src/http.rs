@@ -19,6 +19,59 @@ fn response(status: u16, body: String) -> Response<std::io::Cursor<Vec<u8>>> {
     r.add_header(Header::from_bytes("Content-Type", "application/json").unwrap());
     r
 }
+fn start_local_reader(state: Arc<State>, mcp_token: &str) -> io::Result<()> {
+    let port = env::var_os("SESSION_SCHEDULER_LOCAL_READ_PORT");
+    let token = env::var_os("SESSION_SCHEDULER_LOCAL_READ_TOKEN");
+    if port.is_none() && token.is_none() {
+        return Ok(());
+    }
+    let port = port
+        .and_then(|s| s.to_str()?.parse::<u16>().ok())
+        .filter(|port| *port != 0)
+        .ok_or_else(|| io::Error::other("invalid local reader port"))?;
+    let token = token
+        .and_then(|s| s.into_string().ok())
+        .filter(|s| !s.is_empty() && s != mcp_token && s.bytes().all(|b| b.is_ascii_graphic()))
+        .ok_or_else(|| io::Error::other("local reader requires a separate credential"))?;
+    let server = Server::http(("127.0.0.1", port)).map_err(io::Error::other)?;
+    let expected = format!("Bearer {token}");
+    thread::spawn(move || {
+        for request in server.incoming_requests() {
+            let authorized = request.headers().iter().any(|h| {
+                h.field.equiv("Authorization") && equal(h.value.as_bytes(), expected.as_bytes())
+            });
+            let reply = if !authorized {
+                response(401, String::new())
+            } else if request.headers().iter().any(|h| h.field.equiv("Origin")) {
+                response(403, String::new())
+            } else if request.url() != "/sessions" {
+                response(404, String::new())
+            } else if request.method() != &Method::Get {
+                response(405, String::new())
+            } else {
+                let rows: Vec<_> = state
+                    .sessions
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .map(|s| {
+                        json!({
+                            "session_id": s["session_id"], "turn_id": s["turn_id"],
+                            "workspace": s["workspace"], "agent": s["agent"],
+                            "status": s["status"], "stop_reason": s["stop_reason"],
+                            "archived": s["archived"] == true,
+                        })
+                    })
+                    .collect();
+                response(200, json!({"sessions": rows}).to_string())
+                    .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap())
+            };
+            let _ = request.respond(reply);
+        }
+    });
+    Ok(())
+}
+
 pub fn serve() -> io::Result<()> {
     let port: u16 = env::var("SESSION_SCHEDULER_HTTP_PORT")
         .ok()
@@ -32,6 +85,7 @@ pub fn serve() -> io::Result<()> {
     let events = Arc::new(Events::from_env()?);
     let state = Arc::new(State::new(Some(events.clone()))?);
     let server = Server::http(("127.0.0.1", port)).map_err(io::Error::other)?;
+    start_local_reader(state.clone(), &token)?;
     let worker_events = events.clone();
     thread::spawn(move || loop {
         if let Err(error) = worker_events.cleanup() {
