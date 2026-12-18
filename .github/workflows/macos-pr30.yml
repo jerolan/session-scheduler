@@ -65,7 +65,9 @@ jobs:
           fi
       - name: Record package digest
         working-directory: target
-        run: shasum -a 256 SessionScheduler.pkg | tee SessionScheduler.pkg.sha256 >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          git rev-parse HEAD > revision.txt
+          shasum -a 256 SessionScheduler.pkg | tee SessionScheduler.pkg.sha256 >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: SessionScheduler-macos-arm64
