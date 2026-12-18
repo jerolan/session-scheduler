@@ -1,3 +1,4 @@
+mod access;
 mod acp;
 mod events;
 mod http;
@@ -454,6 +455,9 @@ impl State {
         let executable =
             |name| env::var_os(name).and_then(|p| PathBuf::from(p).canonicalize().ok());
         let sessions = Arc::new(SessionRegistry::new(events.is_some())?);
+        for record in sessions.lock().unwrap().values() {
+            access::index(record);
+        }
         if let Some(events) = &events {
             for (id, turn_id, reason) in events.persisted_completions() {
                 let mut records = sessions.lock().unwrap();
@@ -501,7 +505,8 @@ impl State {
     fn is_workspace_trusted(&self, decisions: &WorkspaceDecisions, workspace: &Path) -> bool {
         (self.events.is_none() || self.trust_store.is_some())
             && !decisions.revoked.contains(workspace)
-            && (decisions.approved.contains(workspace)
+            && ((access::scoped() && access::allows_workspace(&access::policy(), workspace))
+                || decisions.approved.contains(workspace)
                 || self.configured.iter().any(|path| path == workspace))
     }
 
@@ -1324,6 +1329,15 @@ impl State {
             return (None, None);
         };
         let method = request["method"].as_str().unwrap_or("");
+        if access::scoped() && method.starts_with("events/") && access::policy()["revoked"] == true
+        {
+            return (
+                Some(
+                    json!({"jsonrpc":"2.0","id":id,"error":{"code":-32001,"message":"Access revoked"}}),
+                ),
+                None,
+            );
+        }
         if let Some(events) = &self.events {
             if let Some(response) = events.dispatch(method, &request["params"]) {
                 return (
@@ -1400,17 +1414,36 @@ impl State {
                         )
                     });
                 }
+                if access::scoped() {
+                    catalog["tools"][0]["description"] =
+                        json!("Start a turn in a locally authorized workspace.");
+                    catalog["tools"].as_array_mut().unwrap().retain(|t| {
+                        !matches!(
+                            t["name"].as_str(),
+                            Some("approve_workspace" | "revoke_workspace")
+                        )
+                    });
+                }
                 catalog
             }
             "tools/call" => {
                 let args = &request["params"]["arguments"];
-                match request["params"]["name"].as_str().unwrap_or("") {
+                let name = request["params"]["name"].as_str().unwrap_or("");
+                if !access::permits(name, args) {
+                    return (
+                        Some(
+                            json!({"jsonrpc":"2.0","id":id,"result":result(json!({"status":"access_denied"}),true)}),
+                        ),
+                        None,
+                    );
+                }
+                match name {
                     "list_sessions" => result(
                         json!(sessions
                             .lock()
                             .unwrap()
                             .values()
-                            .filter(|s| s["archived"] != true)
+                            .filter(|s| s["archived"] != true && access::allows_session(s["session_id"].as_str().unwrap_or_default()))
                             .map(|s| json!({"session_id":s["session_id"],"turn_id":s["turn_id"],"workspace":s["workspace"],"status":s["status"]}))
                             .collect::<Vec<_>>()),
                         false,

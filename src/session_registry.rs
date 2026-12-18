@@ -39,6 +39,7 @@ impl SessionGuard<'_> {
     }
     pub(crate) fn insert(&mut self, id: String, record: Value) -> Option<Value> {
         self.remember(&id);
+        crate::access::index(&record);
         self.records.insert(id, record)
     }
     pub(crate) fn remove(&mut self, id: &str) -> Option<Value> {

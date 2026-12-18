@@ -58,15 +58,23 @@ fn start_local_reader(
                     .unwrap()
                     .values()
                     .map(|s| {
-                        json!({
+                        let mut row=json!({
                             "session_id": s["session_id"], "turn_id": s["turn_id"],
                             "workspace": s["workspace"], "agent": s["agent"],
                             "status": s["status"], "stop_reason": s["stop_reason"],
                             "archived": s["archived"] == true,
-                        })
+                        });
+                        if crate::access::scoped(){
+                            row["messages"]=s["messages"].as_array().cloned().map(Value::Array).unwrap_or_else(||Value::Array(s["history"].as_array().into_iter().flatten().map(|m|json!({"author":if m["role"]=="agent" {"Agent"}else{"User"},"text":m["text"]})).collect()));
+                            for key in ["question","capabilities"]{if s[key].is_object(){row[key]=s[key].clone();}}
+                        }
+                        row
                     })
                     .collect();
                 let mut snapshot = json!({"sessions":rows});
+                if crate::access::scoped() {
+                    snapshot["access"] = crate::access::snapshot();
+                }
                 if let Some(status) = *events.last_delivery.lock().unwrap() {
                     snapshot["delivery"] = json!(status);
                 }

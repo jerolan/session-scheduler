@@ -8,7 +8,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join, resolve, toNamespacedPath } from 'node:path'
+import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
 if (process.platform !== 'win32') throw Error('Requires Windows')
@@ -26,6 +26,7 @@ const port = reservation.address().port
 await new Promise(resolve=>reservation.close(resolve))
 await writeFile(join(directory,'connection.json'),JSON.stringify({secure:{port,readyPort:ready.address().port}}))
 
+await writeFile(join(directory,'access.json'),JSON.stringify({workspaces:[]}))
 const env = {...process.env,SCHEDULER_DESKTOP_PROFILE:directory}
 const fixture = process.argv.indexOf('--fixture')
 if (fixture !== -1) {
@@ -53,10 +54,8 @@ async function archiveTrial() {
   const workspace = join(directory,'Orchard')
   await mkdir(workspace)
   const prompt = 'Remember blue plum'
-  const request = await tool('delegate',{workspace,prompt})
-  assert.equal(request.status,'approval_required')
-  assert.equal(request.workspace,toNamespacedPath(workspace))
-  const ids = await tool('approve_workspace',{attempt_id:request.attempt_id})
+  await writeFile(join(directory,'access.json'),JSON.stringify({workspaces:[workspace],start:true,archive:true}))
+  const ids = await tool('delegate',{workspace,prompt})
   assert.ok(ids.session_id && ids.turn_id)
   const deadline = Date.now()+15000
   while (true) {

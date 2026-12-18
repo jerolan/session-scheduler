@@ -397,7 +397,7 @@ for line in sys.stdin:
                 self.assertEqual(call('delegate', {'workspace':str(configured), 'prompt':'hello'})[1]['status'], 'approval_required')
 
     @contextmanager
-    def workspace_mcp(self, state, configured, adapter=FIXTURE, read_port=None):
+    def workspace_mcp(self, state, configured, adapter=FIXTURE, read_port=None, extra=None):
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0))
             port = sock.getsockname()[1]
@@ -409,6 +409,7 @@ for line in sys.stdin:
                    SESSION_SCHEDULER_ACP_COMMAND=str(adapter),
                    SESSION_SCHEDULER_OPENCODE_COMMAND=str(adapter))
 
+        env.update(extra or {})
         if read_port:
             env.update(SESSION_SCHEDULER_LOCAL_READ_PORT=str(read_port),
                        SESSION_SCHEDULER_LOCAL_READ_TOKEN='reader')
