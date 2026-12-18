@@ -55,6 +55,13 @@ test('issuer discovery requires S256 and refresh, and every access token require
     assert.equal(String(url),metadata.introspection_endpoint)
     return Response.json(responses.get(options.body.get('token')) ?? {active:false})
   })
+  for (const [flag,expected] of [[true,'callback_stable'],[false,'callback_specific'],['true','callback_specific']]) {
+    metadata.authorization_response_iss_parameter_supported=flag
+    const reports=[]
+    await oauth(config,vault,event=>reports.push(event))
+    assert.deepEqual(reports,[expected])
+  }
+  delete metadata.authorization_response_iss_parameter_supported
   const introspect=await oauth(config,vault)
   responses.set('first',grant)
   assert.equal((await introspect('first')).active,false)

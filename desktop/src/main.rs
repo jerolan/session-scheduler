@@ -207,7 +207,8 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                     .child(muted(
                         "Registra esta URL en ChatGPT con OAuth y habilita la app en Dot.",
                     ))
-                    .child(label(url));
+                    .child(label(url))
+                    .child(muted(transport.registration));
             }
             content = content
                 .child(label(format!("MCP · {}", transport.access)))

@@ -12,6 +12,7 @@ pub struct Transport {
     pub tunnel: &'static str,
     pub access: &'static str,
     pub subscription: &'static str,
+    pub registration: &'static str,
     pub resource: Option<String>,
     directory: PathBuf,
     port: u16,
@@ -33,6 +34,7 @@ impl Transport {
             tunnel: "Pendiente de configuración",
             access: "Pendiente",
             subscription: "Pendiente",
+            registration: "",
             resource: None,
             process: None,
             events: None,
@@ -97,6 +99,7 @@ impl Transport {
         self.mode = mode;
         self.access = "Pendiente";
         self.subscription = "Pendiente";
+        self.registration = "";
         self.resource = None;
         if self.launch().is_err() {
             self.stop();
@@ -147,6 +150,13 @@ impl Transport {
                             _ => "Guarda el secreto de introspección en el llavero Session Scheduler. Usa --entry open.",
                         });
                     }
+                    "callback_specific" => {
+                        self.registration = "OAuth · Registra en el emisor la URI de retorno específica de ChatGPT."
+                    }
+                    "callback_stable" => {
+                        self.registration = "OAuth · Registra la URI estable de ChatGPT y comprueba que el emisor devuelve iss."
+                    }
+                    "oauth_challenge" => self.access = "OAuth solicitado · pendiente de autorización",
                     "connected" => self.tunnel = "Enlazado",
                     "unsubscribed" => self.subscription = "Suscripción retirada",
                     "disconnected" | "reconnecting" => self.tunnel = "Revisa la conexión del túnel",
@@ -217,6 +227,24 @@ mod tests {
             transport.refresh();
             assert!(transport.notice.unwrap().contains(credential));
         }
+    }
+
+    #[test]
+    fn doctor_distinguishes_oauth_discovery_from_a_rejected_grant() {
+        let mut transport = test_transport();
+        transport.mode = "open";
+        let (tx, rx) = mpsc::channel();
+        transport.events = Some(rx);
+        for (event, expected) in [("callback_specific", "específica"), ("callback_stable", "iss")] {
+            tx.send(event.into()).unwrap();
+            tx.send("oauth_challenge".into()).unwrap();
+            transport.refresh();
+            assert!(transport.registration.contains(expected));
+            assert!(transport.access.contains("OAuth"));
+        }
+        tx.send("denied".into()).unwrap();
+        transport.refresh();
+        assert!(transport.access.contains("rechazado"));
     }
 
     #[test]

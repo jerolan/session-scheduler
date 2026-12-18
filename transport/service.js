@@ -43,6 +43,9 @@ export async function oauth(config, vault, report = ()=>{}) {
     if (name === 'introspection_endpoint' && endpoint.origin !== issuer.origin) throw Error()
   }
   if (!config.subject || !config.clientId || !config.introspectionClient) throw Error()
+  // ChatGPT selects its redirect from the issuer's advertised capabilities.
+  report(metadata.authorization_response_iss_parameter_supported === true ?
+    'callback_stable' : 'callback_specific')
   const basic = Buffer.from(config.introspectionClient+':'+secret).toString('base64')
   return async token => {
     const result = await fetch(metadata.introspection_endpoint,{

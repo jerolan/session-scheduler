@@ -132,7 +132,7 @@ test('OpenTunnel route discovers, subscribes and receives a signed completion fr
   const launch = ()=>start({mode:'open',directory,key,port,guardPort},{...config},vault,
     status=>reports.push(status),create)
   service = await launch()
-  assert.deepEqual(reports,['url '+resource,'connected'])
+  assert.deepEqual(reports,['callback_specific','url '+resource,'connected'])
   assert.equal((await fetch(base+'/doctor')).status,404)
   const info = await fetch(base+'/.well-known/oauth-protected-resource/mcp')
   assert.equal((await info.json()).resource,resource)

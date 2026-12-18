@@ -39,7 +39,7 @@ export function ingress(config, introspect, forward, report = () => {}) {
       }
       const claims = token && await introspect(token)
       if (!authorized(claims, config)) {
-        report('denied')
+        report(config.issuer && !req.headers.authorization ? 'oauth_challenge' : 'denied')
         res.setHeader('www-authenticate', config.issuer ?
           'Bearer resource_metadata="' + new URL(metadata, config.resource) + '", scope="mcp"' +
             (token ? ', error="invalid_token"' : '') : 'Bearer')
