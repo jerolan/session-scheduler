@@ -3,7 +3,7 @@
 El ensayo usa [oidc-provider de panva](https://github.com/panva/node-oidc-provider) 9.16.1 como biblioteca de servidor. Desde la raíz, con Node 24 y OpenSSL en el PATH, ejecuta
 
 ```sh
-npm ci --prefix tests/oidc-provider
+npm ci --ignore-scripts --prefix tests/oidc-provider
 npm test --prefix tests/oidc-provider
 ```
 
