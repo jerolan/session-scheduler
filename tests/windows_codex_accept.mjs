@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { access, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:net'
+import { createConnection, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -99,7 +99,13 @@ async function withCore(action) {
     } finally {
       clearTimeout(timer)
     }
-    await assert.rejects(call('wrong', 'events/list'), error => error.cause?.code === 'ECONNREFUSED')
+    // A pooled HTTP socket can reset on shutdown. Verify the listener with a new connection.
+    const probe = createConnection({host:'127.0.0.1', port})
+    try {
+      await assert.rejects(once(probe, 'connect', {signal:AbortSignal.timeout(3000)}), {code:'ECONNREFUSED'})
+    } finally {
+      probe.destroy()
+    }
   }
 }
 
