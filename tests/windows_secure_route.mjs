@@ -16,7 +16,8 @@ const directory = await mkdtemp(join(tmpdir(),'rune-secure-test-'))
 const profile = createHash('sha256').update(directory).digest('hex')
 const entry = new AsyncEntry('Session Scheduler',profile+'-secure')
 const bearer = randomBytes(32).toString('hex')
-const ready = createServer((req,res)=>res.writeHead(req.url==='/readyz'?200:404).end()).listen(0,'127.0.0.1')
+let readyStatus = 200
+const ready = createServer((req,res)=>res.writeHead(req.url==='/readyz'?readyStatus:404).end()).listen(0,'127.0.0.1')
 await once(ready,'listening')
 const reservation = createServer().listen(0,'127.0.0.1')
 await once(reservation,'listening')
@@ -76,22 +77,29 @@ assert.equal(await entry.getPassword(),null)
 await entry.setPassword(bearer)
 try {
   if (process.argv.includes('--doctor')) {
+    async function doctor(name, actions) {
+      const script = join(directory,name+'-actions.json')
+      const tree = join(directory,name+'.json')
+      await writeFile(script,JSON.stringify([...actions,{type:'click',key:'refresh',t:3.0}]))
+      child=spawn(resolve('scheduler-desktop.exe'),[
+        '--realtime','--scene','doctor','--script',script,'--tree',tree,'--snap',join(directory,name+'.png')
+      ],{env,windowsHide:true,timeout:30000})
+      assert.equal((await once(child,'exit'))[0],0)
+      assert.equal(await readFile(join(directory,'route'),'utf8'),'secure')
+      return readFile(tree,'utf8')
+    }
+    readyStatus = 503
+    const offline = await doctor('disconnected',[{type:'click',key:'secure',t:0.1}])
+    assert.ok(offline.includes('Túnel · Revisa la conexión del túnel'))
+    assert.ok(offline.includes('MCP · Pendiente'))
+    assert.ok(!offline.includes('Solicitud MCP autorizada'))
+    console.log('PASS: Doctor reports disconnected Secure tunnel and pending access on 503',directory)
+
+    readyStatus = 200
     ready.once('request', async () => {
       assert.equal((await call('wrong')).status,401)
     })
-    const script = join(directory,'actions.json')
-    const tree = join(directory,'doctor.json')
-    await writeFile(script,JSON.stringify([
-      {type:'click',key:'secure',t:0.1},
-      {type:'click',key:'open',t:0.5},
-      {type:'click',key:'refresh',t:3.0}
-    ]))
-    child=spawn(resolve('scheduler-desktop.exe'),[
-      '--realtime','--scene','doctor','--script',script,'--tree',tree,'--snap',join(directory,'doctor.png')
-    ],{env,windowsHide:true,timeout:30000})
-    assert.equal((await once(child,'exit'))[0],0)
-    assert.equal(await readFile(join(directory,'route'),'utf8'),'secure')
-    const view=await readFile(tree,'utf8')
+    const view = await doctor('doctor',[{type:'click',key:'open',t:0.5}])
     assert.match(view, /connection\.json.*open.*issuer HTTPS.*clientId.*subject.*introspectionClient/)
     assert.ok(view.includes('Túnel · Enlazado'))
     assert.ok(view.includes('Acceso rechazado · revisa el bearer de Secure MCP Tunnel'))
