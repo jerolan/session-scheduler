@@ -111,7 +111,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                 .color(k.c.text_base),
         )
         .child(
-            text(if online { "En línea" } else { "Sin conexión" })
+            text(if online { "Local · En línea" } else { "Sin conexión" })
                 .font(k.ty.ui)
                 .color(if online {
                     k.c.success.fg
@@ -199,6 +199,9 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                         )),
                 )
                 .child(label(format!("Túnel · {}", transport.tunnel)));
+            if let Some(notice) = transport.notice {
+                content = content.child(muted(notice));
+            }
             if let Some(url) = &transport.resource {
                 content = content
                     .child(muted(
@@ -207,8 +210,11 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                     .child(label(url));
             }
             content = content
-                .child(label(format!("Acceso · {}", transport.access)))
+                .child(label(format!("MCP · {}", transport.access)))
                 .child(label(format!("Suscripción · {}", transport.subscription)))
+                .child(muted(
+                    "Última entrega del Scheduler local · puede pertenecer a otra ruta",
+                ))
                 .child(label(match server.delivery.as_deref() {
                     Some("callback_accepted") => {
                         "Último callback aceptado · confirma el aviso en Dot"

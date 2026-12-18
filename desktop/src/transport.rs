@@ -8,6 +8,7 @@ use std::{
 
 pub struct Transport {
     pub mode: &'static str,
+    pub notice: Option<&'static str>,
     pub tunnel: &'static str,
     pub access: &'static str,
     pub subscription: &'static str,
@@ -27,7 +28,8 @@ impl Transport {
             port,
             guard,
             key,
-            mode: "open",
+            mode: "",
+            notice: None,
             tunnel: "Pendiente de configuración",
             access: "Pendiente",
             subscription: "Pendiente",
@@ -54,16 +56,49 @@ impl Transport {
     }
 
     pub fn connect(&mut self, mode: &'static str) {
+        let settings = fs::read(self.directory.join("connection.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+        let config = settings.as_ref().and_then(|settings| settings.get(mode));
+        let configured = config.is_some_and(|route| match mode {
+            "secure" => {
+                ["port", "readyPort"]
+                    .iter()
+                    .all(|field| matches!(route[field].as_u64(), Some(1..=65535)))
+                    && route["port"] != route["readyPort"]
+            }
+            "open" => {
+                ["issuer", "clientId", "subject", "introspectionClient"]
+                    .iter()
+                    .all(|field| {
+                        route[field]
+                            .as_str()
+                            .is_some_and(|value| !value.trim().is_empty())
+                    })
+                    && route["issuer"]
+                        .as_str()
+                        .is_some_and(|url| url.starts_with("https://"))
+            }
+            _ => false,
+        });
+        if !configured {
+            self.notice = Some(match mode {
+                "secure" => "Configura Secure MCP Tunnel en connection.json (port y readyPort).",
+                _ => "Configura OpenTunnel en connection.json (emisor HTTPS y clientes OAuth).",
+            });
+            return;
+        }
+        if fs::write(self.directory.join("route"), mode).is_err() {
+            self.notice = Some("No se guardó la ruta. Revisa los permisos del perfil.");
+            return;
+        }
+        self.notice = None;
         self.stop();
         self.mode = mode;
         self.access = "Pendiente";
         self.subscription = "Pendiente";
         self.resource = None;
-        if !self.directory.join("connection.json").is_file() {
-            self.tunnel = "Configura connection.json en el perfil y vuelve a conectar.";
-            return;
-        }
-        if fs::write(self.directory.join("route"), mode).is_err() || self.launch().is_err() {
+        if self.launch().is_err() {
             self.stop();
             self.tunnel = "Revisa el paquete del transporte y los permisos del perfil.";
         }
@@ -109,6 +144,9 @@ impl Transport {
                     "connected" => self.tunnel = "Enlazado",
                     "unsubscribed" => self.subscription = "Suscripción retirada",
                     "disconnected" | "reconnecting" => self.tunnel = "Revisa la conexión del túnel",
+                    "denied" if self.mode == "secure" => {
+                        self.access = "Acceso rechazado · revisa el bearer de Secure MCP Tunnel"
+                    }
                     "denied" => self.access = "Acceso rechazado · vuelve a enlazar la app",
                     "accepted" => self.access = "Solicitud MCP autorizada",
                     "core_rejected" => self.access = "Solicitud rechazada por el Scheduler",
@@ -132,6 +170,8 @@ impl Transport {
             self.stop();
             self.tunnel = "Revisa la configuración, las credenciales y el cliente del túnel.";
             self.access = "Sin conexión";
+            self.resource = None;
+            self.subscription = "Sin comprobar";
         }
     }
 }
