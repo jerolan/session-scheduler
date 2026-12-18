@@ -859,7 +859,11 @@ for line in sys.stdin:
                 status, data=post({'jsonrpc':'2.0','id':2,'method':'events/list','params':{}})
                 self.assertEqual(status, 200)
                 events=json.loads(data)['result']['events']
-                self.assertEqual([event['name'] for event in events], ['turn.completed', 'turn.recovery_required'])
+                self.assertEqual([event['name'] for event in events], ['turn.completed', 'turn.recovery_required', 'question.asked', 'question.resolved'])
+                for event in events:
+                    self.assertIn('session_id', event['inputSchema']['properties'])
+                for event in events[2:]:
+                    self.assertEqual(set(event['payloadSchema']['required']), {'session_id','turn_id','request_id'})
                 self.assertEqual(events[0]['delivery'], ['webhook'])
                 self.assertEqual(set(events[0]['payloadSchema']['required']), {'session_id','turn_id','reason'})
                 self.assertEqual(post({'jsonrpc':'2.0','method':'notifications/initialized'})[0],202)
