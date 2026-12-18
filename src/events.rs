@@ -343,6 +343,9 @@ impl Events {
             .map_err(|_| io::Error::other("subscription lock poisoned"))?;
         let now = Utc::now();
         let mut next = lock.clone();
+        if crate::access::scoped() && crate::access::policy()["revoked"] == true {
+            next.clear();
+        }
         next.retain(|s| s.expires > now);
         for sub in &mut next {
             if sub.old_secret_until.is_none_or(|until| until <= now) {
@@ -818,6 +821,10 @@ impl Events {
                     finished.insert(event.event_id);
                     continue;
                 }
+                if !allowed(&event.session_id) {
+                    finished.insert(event.event_id);
+                    continue;
+                }
                 if !self.permits_delivery(&sub) {
                     *self.last_delivery.lock().unwrap() = Some("authorization_required");
                     continue;
@@ -840,6 +847,7 @@ impl Events {
                         .is_some_and(|id| *id != event.session_id)
                     || !allowed(&event.session_id)
                 {
+                    finished.insert(event.event_id);
                     *self.last_delivery.lock().unwrap() = Some("authorization_required");
                     continue;
                 }

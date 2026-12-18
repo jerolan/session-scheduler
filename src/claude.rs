@@ -49,6 +49,12 @@ pub(crate) fn run(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
+    for (key, _) in std::env::vars_os() {
+        let name = key.to_string_lossy().to_ascii_uppercase();
+        if name.starts_with("SESSION_SCHEDULER_") || name.starts_with("SCHEDULER_DESKTOP_") {
+            cmd.env_remove(key);
+        }
+    }
     cmd.current_dir(workspace)
         .args([
             "-p",

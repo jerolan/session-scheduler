@@ -18,6 +18,7 @@ pub(super) fn remove_scheduler_credentials(command: &mut Command) {
     for (key, _) in env::vars_os() {
         let name = key.to_string_lossy().to_ascii_uppercase();
         if name.starts_with("SESSION_SCHEDULER_")
+            || name.starts_with("SCHEDULER_DESKTOP_")
             || name.starts_with("CONTROL_PLANE_")
             || name == "OPENAI_ADMIN_KEY"
         {

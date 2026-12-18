@@ -4,6 +4,7 @@ pub(super) fn available(agent: &str) -> bool {
     match agent {
         "opencode" => v2::configured(),
         "claude" => claude::configured(),
+        "codex" => codex::configured(),
         _ => false,
     }
 }
@@ -79,7 +80,7 @@ impl State {
             }
             old.clone()
         } else {
-            json!({"session_id":Uuid::new_v4(),"agent":agent,"workspace":workspace,"messages":[],"requests":{},"native_adapter":true,"archived":false,"capabilities":{"continue":true,"answer":agent=="opencode","attach":false}})
+            json!({"session_id":Uuid::new_v4(),"agent":agent,"workspace":workspace,"messages":[],"requests":{},"native_adapter":true,"archived":false,"capabilities":{"continue":true,"answer":agent=="opencode","attach":agent=="codex"}})
         };
         let id = row["session_id"].as_str().unwrap().to_owned();
         let tid = Uuid::new_v4().to_string();
@@ -150,6 +151,7 @@ pub(super) fn execute(
             return false;
         }
         for key in [
+            "native_settings",
             "native_session_id",
             "native_run_id",
             "native_cursor",
@@ -165,6 +167,14 @@ pub(super) fn execute(
         Some("opencode") if recover => native
             .ok_or_else(|| "opencode_recovery_required".to_owned())
             .and_then(|n| v2::resume(workspace, n, &tid, &row["question"], emit)),
+        Some("codex") if !recover => codex::run(
+            workspace,
+            native,
+            prompt,
+            &tid,
+            &row["native_settings"],
+            emit,
+        ),
         Some("claude") if !recover => claude::run(workspace, native, prompt, &tid, emit),
         Some("opencode") => v2::run(workspace, native, prompt, &tid, emit),
         _ => Err("adapter_unavailable".into()),
@@ -197,7 +207,13 @@ pub(super) fn execute(
             return require_recovery(&sessions, events.as_deref(), &id, &tid);
         }
         Err(e) if e.ends_with("cancelled") => ("cancelled", "cancelled"),
-        Err(_) => ("failed", "failed"),
+        Err(error) => {
+            update(&sessions, &id, |r| {
+                r["unavailable_reason"] = json!(error);
+                r["capabilities"]["continue"] = json!(false)
+            });
+            ("failed", "failed")
+        }
     };
     finish_turn(
         &sessions,

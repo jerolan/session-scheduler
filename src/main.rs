@@ -1,6 +1,7 @@
 mod access;
 mod acp;
 mod claude;
+mod codex;
 mod events;
 mod forms;
 mod http;
@@ -578,6 +579,39 @@ impl State {
             );
         }
 
+        if agent == "codex" && codex::configured() {
+            let existing = || {
+                self.sessions
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .find(|r| {
+                        r["agent"] == agent
+                            && (r["native_session_id"] == native_id
+                                || r["acp_session_id"] == native_id)
+                    })
+                    .cloned()
+            };
+            if let Some(r) = existing() {
+                if r["workspace"] != json!(workspace) || r["native_adapter"] != true {
+                    return result(json!({"status":"attach_unavailable"}), true);
+                }
+                return result(
+                    json!({"session_id":r["session_id"],"status":r["status"]}),
+                    false,
+                );
+            }
+            let Ok((messages, settings)) = codex::inspect(&workspace, native_id) else {
+                return result(json!({"status":"attach_unavailable"}), true);
+            };
+            if !access::permits("import_session", args) {
+                return result(json!({"status":"access_denied"}), true);
+            }
+            let id = Uuid::new_v4().to_string();
+            let record = json!({"session_id":id,"agent":"codex","workspace":workspace,"native_adapter":true,"native_session_id":native_id,"native_settings":settings,"status":"idle","archived":false,"messages":messages,"requests":{},"capabilities":{"continue":true,"answer":false,"attach":true}});
+            self.sessions.lock().unwrap().insert(id.clone(), record);
+            return result(json!({"session_id":id,"status":"idle"}), false);
+        }
         let workspace_json = json!(workspace);
         let references_native = |record: &&Value| {
             record["agent"] == agent
