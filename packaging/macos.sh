@@ -13,7 +13,8 @@ cp "$(command -v node)" "$bin/node"
 cp transport/main.js transport/service.js transport/profile.js transport/ingress.js transport/package*.json "$bin/transport/"
 cp packaging/adapter/package*.json "$bin/adapter/"
 npm ci --prefix "$bin/transport" --ignore-scripts --omit=dev
-npm ci --prefix "$bin/adapter" --ignore-scripts --omit=optional
+npm ci --prefix "$bin/adapter" --ignore-scripts --include=optional
+"$bin/node" "$bin/adapter/node_modules/@openai/codex/bin/codex.js" --version
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
