@@ -13,6 +13,21 @@ La prueba inicia tres procesos del emisor en la misma URL. Tras el primer reinic
 
 Cada ejecución crea una base SQLite en una carpeta temporal privada del usuario y la elimina al terminar. Contiene las autorizaciones, la procedencia de PKCE y las claves de ensayo sin cifrar. El proceso padre conserva el certificado TLS temporal. Usa solo datos sintéticos y no publiques este emisor. La prueba no reinicia Rune ni verifica entregas en Dot.
 
+## Comprobar una instalación de Windows
+
+Después de instalar las dependencias del ensayo, indica la ruta absoluta de una instalación aislada que incluya `--check-open`. Usa PowerShell desde la raíz del repositorio y ajusta la ruta del ejemplo.
+
+```powershell
+$env:RUNE_TEST_INSTALL = 'C:\ensayo\app'
+try {
+  & "$env:RUNE_TEST_INSTALL\node.exe" --test tests/oidc-provider/contract.js
+} finally {
+  Remove-Item Env:RUNE_TEST_INSTALL
+}
+```
+
+Este modo carga el transporte y el llavero del paquete. Crea un perfil temporal, obtiene su cuenta mediante `--entry open` y comprueba que `--check-open` devuelve `credential_required`. Guarda el secreto de ensayo en esa cuenta y exige `callback_stable` antes y después de cada reinicio del emisor. La introspección usa la misma entrada, que se elimina al terminar. Solo los subprocesos de la CLI reciben `NODE_EXTRA_CA_CERTS` con el certificado temporal. El ensayo mantiene cerrado el túnel público.
+
 ## Perfil de interoperabilidad
 
 1. Registra previamente un cliente público para ChatGPT con método de token `none`. Su identificador va en `open.clientId`. Permite solo `https://chatgpt.com/connector_platform_oauth_redirect`, anuncia `authorization_response_iss_parameter_supported: true` y devuelve el mismo `iss` incluso al denegar. La [guía de ChatGPT](https://developers.openai.com/plugins/build/auth) también admite registro dinámico (DCR) y documentos de metadatos del cliente (CIMD). El ensayo no los usa. Con cualquiera de ellos fija en Rune el identificador efectivo antes de admitir lecturas.

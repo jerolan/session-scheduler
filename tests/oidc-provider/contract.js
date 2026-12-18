@@ -6,10 +6,18 @@ import { setDefaultCACertificates } from 'node:tls'
 import { once } from 'node:events'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { isAbsolute, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { oauth } from '../../transport/service.js'
-import { ingress } from '../../transport/ingress.js'
+import { provision } from './installed.js'
+
+const app = process.env.RUNE_TEST_INSTALL
+if (app && (process.platform !== 'win32' || !isAbsolute(app))) {
+  throw Error('RUNE_TEST_INSTALL requires an absolute Windows installation path')
+}
+const transport = app ? pathToFileURL(join(app, 'transport', 'main.js')) : new URL('../../transport/', import.meta.url)
+const {oauth} = await import(new URL('./service.js', transport))
+const {ingress} = await import(new URL('./ingress.js', transport))
 
 const callback = 'https://chatgpt.com/connector_platform_oauth_redirect'
 const random = () => randomBytes(32).toString('base64url')
@@ -62,14 +70,17 @@ test('Rune accepts renewal after issuer restart and rejects revoked access acros
   }
   const {config, secret} = await start()
   const {issuer} = config
+  const installed = app && await provision(t, app, dir, tls.cert, config, secret)
   async function restart() {
     await stop()
     const restored = await start(Number(new URL(issuer).port))
     assert.deepEqual(restored.config, config)
     assert.ok(restored.secret === secret, 'introspection credentials changed')
+    if (installed) installed.check()
   }
   const reports = []
-  const inspect = await oauth(config, {getPassword:async () => secret}, status => reports.push(status))
+  const vault = installed ? installed.vault : {getPassword:async () => secret}
+  const inspect = await oauth(config, vault, status => reports.push(status))
   assert.deepEqual(reports, ['callback_stable'])
   const metadata = await (await fetch(issuer + '/.well-known/oauth-authorization-server')).json()
   const signingKeys = async () => (await fetch(metadata.jwks_uri)).json()
