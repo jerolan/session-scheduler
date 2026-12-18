@@ -22,6 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
@@ -71,6 +72,7 @@ jobs:
           path: |
             target/SessionScheduler.pkg
             target/SessionScheduler.pkg.sha256
+            target/revision.txt
           if-no-files-found: error
           retention-days: 3
           compression-level: 0

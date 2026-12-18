@@ -1,0 +1,63 @@
+name: Windows x64 package for PR 30
+on:
+  pull_request:
+    types: [synchronize]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rune-23-windows
+  cancel-in-progress: true
+
+jobs:
+  windows-package:
+    if: >-
+      github.event.pull_request.number == 30 &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'integration/rune-23'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.22.0
+          architecture: x64
+          package-manager-cache: false
+      - name: Build unsigned release from locked dependencies
+        shell: pwsh
+        env:
+          RUSTUP_TOOLCHAIN: 1.99.1-x86_64-pc-windows-msvc
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
+          rustc -Vv
+          if ((node -p process.arch) -ne 'x64') { throw 'Expected x64 Node' }
+          choco install nsis --version=3.11 -y --no-progress
+          $env:Path = "${env:ProgramFiles(x86)}\NSIS;$env:Path"
+          makensis.exe /VERSION
+          ./packaging/windows.ps1
+      - name: Record source and payload hashes
+        shell: pwsh
+        working-directory: target
+        run: |
+          git rev-parse HEAD | Set-Content revision.txt -Encoding ascii
+          $files = 'SessionSchedulerSetup.exe','package/session-scheduler.exe','package/scheduler-desktop.exe','package/node.exe'
+          $files | ForEach-Object {
+            "$((Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant())  $_"
+          } | Tee-Object -FilePath SHA256SUMS >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SessionScheduler-windows-x64
+          path: |
+            target/SessionSchedulerSetup.exe
+            target/SHA256SUMS
+            target/revision.txt
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
