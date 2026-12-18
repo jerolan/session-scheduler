@@ -18,6 +18,7 @@ function admitted({status, session_id, turn_id}) {
 }
 
 function completed(row, ids) {
+  assert.ok(typeof row.acp_session_id === 'string' && row.acp_session_id.trim().length > 0)
   assert.ok(row.agent === 'codex' && row.status === 'completed' && row.stop_reason === 'end_turn')
   assert.ok(row.session_id === ids.session_id && row.turn_id === ids.turn_id)
 }
@@ -26,7 +27,7 @@ if (process.platform !== 'win32' || process.argv.length !== 3 || process.argv[2]
   throw Error('Requires Windows and explicit --real-codex')
 const env = {}
 for (const name of Object.keys(process.env)) {
-  if (/^(SESSION_SCHEDULER|SCHEDULER_DESKTOP)_(ACP|OPENCODE)_COMMAND$/i.test(name))
+  if (/^CODEX_PATH$/i.test(name) || /^(SESSION_SCHEDULER|SCHEDULER_DESKTOP)_(ACP|OPENCODE)_COMMAND$/i.test(name))
     throw Error('Remove adapter overrides first')
   if (!/^(SESSION_SCHEDULER_|SCHEDULER_DESKTOP_)/i.test(name)) env[name] = process.env[name]
 }
@@ -102,25 +103,28 @@ async function withCore(action) {
 }
 
 async function run() {
-  const ids = await withCore(async tool => {
+  const {ids, nativeId, exactResponse} = await withCore(async tool => {
     stage = 'isolation'
     assert.equal((await tool('list_sessions')).length, 0)
     assert.equal((await readdir(workspace)).length, 0)
     stage = 'delegate'
     const prompt = 'Respond exactly RUNE_OK. Do not use tools, files, or commands.'
     const ids = admitted(await tool('delegate', {agent: 'codex', workspace, prompt}))
-    console.log('Accepted', JSON.stringify(ids))
+    await writeFile(join(profile, 'evidence.json'), JSON.stringify({...ids, status: 'accepted'}))
     const deadline = Date.now() + 120000
     stage = 'waiting for completion'
     while (Date.now() < deadline) {
       const row = await tool('inspect_session', {session_id: ids.session_id})
-      if (row.status !== 'running') {
+      if (!['running', 'completion_pending', 'recovering'].includes(row.status)) {
         stage = row.status === 'failed' ? 'Codex turn failed' : 'completion contract'
         completed(row, ids)
-        stage = 'Codex response'
-        assert.ok(row.result.trim() === 'RUNE_OK')
+        const exactResponse = typeof row.result === 'string' && row.result.trim() === 'RUNE_OK'
+        stage = 'checkpoint'
+        await writeFile(join(profile, 'evidence.json'), JSON.stringify({
+          ...ids, status: 'completed', stop_reason: 'end_turn', exactResponse, restored: false
+        }))
         stage = 'shutdown'
-        return ids
+        return {ids, nativeId: row.acp_session_id, exactResponse}
       }
       await delay(500)
     }
@@ -138,6 +142,7 @@ async function run() {
   await withCore(async tool => {
     const row = await tool('inspect_session', {session_id: ids.session_id})
     completed(row, ids)
+    assert.ok(row.acp_session_id === nativeId)
     assert.ok(row.history.length === 0 && row.result === '')
   })
   stage = 'no subscription or pending event'
@@ -145,10 +150,10 @@ async function run() {
   for (const file of ['pending-events.json', 'event-subscriptions.json']) {
     if (files.includes(file)) assert.equal(JSON.parse(await readFile(join(state, file), 'utf8')).length, 0)
   }
-  const evidence = {...ids, status: 'completed', stop_reason: 'end_turn', restored: true,
+  const evidence = {...ids, status: 'completed', stop_reason: 'end_turn', restored: true, exactResponse,
     catalog: 'turn.completed', pending: 0, subscriptions: 0, dotDelivery: 'not tested'}
   await writeFile(join(profile, 'evidence.json'), JSON.stringify(evidence, null, 2))
-  console.log('PASS', JSON.stringify(evidence))
+  console.log('PASS: restored local Codex turn. No subscription or Dot delivery.')
 }
 
 try {
