@@ -15,10 +15,21 @@ export async function oauth(config, vault) {
   const issuer = new URL(config.issuer)
   if (issuer.protocol !== 'https:' || issuer.username || issuer.password || issuer.search || issuer.hash) throw Error()
   const metadataURL = new URL('/.well-known/oauth-authorization-server'+issuer.pathname.replace(/\/$/,''),issuer)
-  const metadata = await (await fetch(metadataURL,strict())).json()
-  if (metadata.issuer !== config.issuer || !metadata.code_challenge_methods_supported?.includes('S256') ||
-      !metadata.grant_types_supported?.includes('refresh_token') ||
-      new URL(metadata.introspection_endpoint).origin !== issuer.origin) throw Error()
+  const discovery = await fetch(metadataURL,strict())
+  if (!discovery.ok) throw Error()
+  const metadata = await discovery.json()
+  const supports = (values, value) => Array.isArray(values) && values.includes(value)
+  if (metadata.issuer !== config.issuer ||
+      !supports(metadata.code_challenge_methods_supported,'S256') ||
+      !supports(metadata.response_types_supported,'code') ||
+      !supports(metadata.grant_types_supported,'authorization_code') ||
+      !supports(metadata.grant_types_supported,'refresh_token')) throw Error()
+  for (const name of ['authorization_endpoint','token_endpoint','revocation_endpoint','introspection_endpoint']) {
+    const endpoint = new URL(metadata[name])
+    if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password || endpoint.hash) throw Error()
+    // Only introspection receives the scheduler's client secret.
+    if (name === 'introspection_endpoint' && endpoint.origin !== issuer.origin) throw Error()
+  }
   const secret = await vault.getPassword()
   if (!secret || !config.subject || !config.clientId || !config.introspectionClient) throw Error()
   const basic = Buffer.from(config.introspectionClient+':'+secret).toString('base64')
@@ -29,7 +40,7 @@ export async function oauth(config, vault) {
     })
     if (!result.ok) throw Error()
     const claims = await result.json()
-    if (claims.code_challenge_method !== 'S256' || !claims.grant_id) return {active:false}
+    if (claims.code_challenge_method !== 'S256' || typeof claims.grant_id !== 'string' || !claims.grant_id.trim()) return {active:false}
     return claims
   }
 }

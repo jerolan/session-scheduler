@@ -42,7 +42,9 @@ test('existing secure route separates readiness, bearer rejection and a successf
 test('issuer discovery requires S256 and refresh, and every access token requires PKCE evidence', async t=>{
   const {oauth} = await import('./service.js')
   const config = {issuer:'https://issuer.example',subject:'user',clientId:'chatgpt',introspectionClient:'scheduler'}
-  const metadata = {issuer:config.issuer,introspection_endpoint:config.issuer+'/introspect',
+  const metadata = {issuer:config.issuer,authorization_endpoint:config.issuer+'/authorize',
+    token_endpoint:config.issuer+'/token',revocation_endpoint:config.issuer+'/revoke',
+    response_types_supported:['code'],introspection_endpoint:config.issuer+'/introspect',
     code_challenge_methods_supported:['S256'], grant_types_supported:['authorization_code','refresh_token']}
   const vault={getPassword:async()=> 'fixture'}
   let grant={active:true,grant_id:'grant'}
@@ -59,12 +61,25 @@ test('issuer discovery requires S256 and refresh, and every access token require
   grant={...grant,code_challenge_method:'S256'}
   responses.set('first',grant)
   assert.equal((await introspect('first')).active,true)
+  responses.set('ambiguous',{...grant,grant_id:['grant']})
+  assert.equal((await introspect('ambiguous')).active,false)
   responses.delete('first')
   responses.set('renewed',grant)
   assert.equal((await introspect('first')).active,false)
   assert.equal((await introspect('renewed')).grant_id,'grant')
   responses.delete('renewed')
   assert.equal((await introspect('renewed')).active,false)
+  for (const invalid of [
+    {grant_types_supported:['refresh_token']}, {response_types_supported:['token']},
+    {revocation_endpoint:undefined}, {token_endpoint:'http://issuer.example/token'},
+    {authorization_endpoint:undefined}, {introspection_endpoint:'https://other.example/introspect'},
+    {code_challenge_methods_supported:'S256'}, {introspection_endpoint:'https://user@issuer.example/introspect'}
+  ]) {
+    const original={...metadata}
+    Object.assign(metadata,invalid)
+    await assert.rejects(oauth(config,vault))
+    Object.assign(metadata,original)
+  }
   metadata.code_challenge_methods_supported=['plain']
   await assert.rejects(oauth(config,vault))
 })
