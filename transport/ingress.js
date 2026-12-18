@@ -41,7 +41,8 @@ export function ingress(config, introspect, forward, report = () => {}) {
       if (!authorized(claims, config)) {
         report('denied')
         res.setHeader('www-authenticate', config.issuer ?
-          'Bearer resource_metadata="' + new URL(metadata, config.resource) + '", scope="mcp"' : 'Bearer')
+          'Bearer resource_metadata="' + new URL(metadata, config.resource) + '", scope="mcp"' +
+            (token ? ', error="invalid_token"' : '') : 'Bearer')
         return reply(401)
       }
       if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') return reply(415)
