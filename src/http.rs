@@ -101,6 +101,7 @@ pub fn serve() -> io::Result<()> {
     let state = Arc::new(State::new(Some(events.clone()))?);
     let server = Server::http(("127.0.0.1", port)).map_err(io::Error::other)?;
     start_local_reader(state.sessions.clone(), events.clone(), &token)?;
+    crate::native::restore(&state);
     let server = Arc::new(server);
     if env::var("SESSION_SCHEDULER_PARENT_PIPE").as_deref() == Ok("1") {
         let listener = server.clone();

@@ -173,6 +173,14 @@ pub(super) fn execute(
         Ok(text) => {
             update(&sessions, &id, |r| {
                 r["result"] = json!(text);
+                if r["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|m| m["turn_id"] == tid && m["author"] == "Agent")
+                {
+                    return;
+                }
                 r["messages"]
                     .as_array_mut()
                     .unwrap()
@@ -262,5 +270,46 @@ impl State {
             }
             _ => result(json!({"status":"answer_not_confirmed"}), true),
         }
+    }
+}
+
+pub(super) fn restore(state: &State) {
+    // Only resume observation of an identified native turn. Never replay a prompt.
+    if !v2::configured() {
+        return;
+    }
+    let rows: Vec<_> = state
+        .sessions
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|r| {
+            r["native_adapter"] == true
+                && r["agent"] == "opencode"
+                && r["native_session_id"].is_string()
+                && r["native_message_id"].is_string()
+                && matches!(
+                    r["status"].as_str(),
+                    Some("pending_confirmation" | "unknown")
+                )
+        })
+        .cloned()
+        .collect();
+    for row in rows {
+        let (Some(id), Some(tid)) = (row["session_id"].as_str(), row["turn_id"].as_str()) else {
+            continue;
+        };
+        if !access::allows_session(id)
+            || state
+                .session_workspace(&state.workspace_trust.lock().unwrap().decisions, &row)
+                .is_err()
+        {
+            continue;
+        }
+        let (id, tid) = (id.to_owned(), tid.to_owned());
+        let sessions = state.sessions.clone();
+        let events = state.events.clone();
+        update(&sessions, &id, |r| r["status"] = json!("recovering"));
+        thread::spawn(move || execute(sessions, events, id, tid, true));
     }
 }
