@@ -37,6 +37,21 @@ Provisiona la cuenta indicada en el servicio `Session Scheduler` del llavero med
 - **OpenTunnel** requiere un emisor HTTPS con discovery, código de autorización con PKCE S256 obligatorio, renovación y revocación. El endpoint de introspección del mismo origen debe aceptar Basic y devolver active, iss, sub, client_id, aud, exp, token_type Bearer, scope mcp, grant_id estable y code_challenge_method S256. Estos dos últimos campos son requisitos adicionales del proveedor. Comprueba su compatibilidad antes del alta. El recurso es la URL HTTPS completa de MCP. La entrega queda en espera si vence el acceso hasta que ChatGPT presente una credencial vigente de la misma autorización.
 - **Secure MCP Tunnel** usa el cliente ya provisionado por el operador. Configura su destino como `http://127.0.0.1:49211/mcp` y su puerto de readiness como 49212 o ajusta ambos números en el perfil de ensayo. El bearer de acceso a MCP debe tener al menos 32 caracteres. El cliente mantiene su propia credencial de control. Elige una ruta en Diagnóstico y pulsa Actualizar para observar sus comprobaciones.
 
+## URI de retorno de ChatGPT para OpenTunnel
+
+Para una conexión nueva, comprueba el modo anunciado por el emisor en **Diagnóstico**. En el proveedor OAuth registra exactamente la URI de retorno que indica ChatGPT para esa conexión. Evita comodines. La [guía de autenticación de OpenAI](https://developers.openai.com/plugins/build/auth) distingue dos modos.
+
+- **Estable**. Si el emisor permite solo `https://chatgpt.com/connector_platform_oauth_redirect`, debe publicar `authorization_response_iss_parameter_supported: true` y devolver `iss` en cada redirección de autorización, también al denegar el consentimiento. Verifica que su valor coincide exactamente con `issuer` en el descubrimiento y con el emisor anunciado por el recurso MCP. El campo `iss` en la introspección del token cumple otra función.
+- **Específica**. Sin ese anuncio, ChatGPT puede usar una URI propia de la conexión. Copia la URI exacta de la administración del servidor MCP al proveedor. Si el proveedor solo permite la estable, configura la identificación del emisor antes de dar de alta la app.
+
+Un `401` inicial sin credenciales abre el flujo OAuth. Diagnóstico distingue esa solicitud de un token rechazado. La indicación de URI se basa en los metadatos. El registro dinámico del cliente (DCR) y la respuesta de autorización ocurren entre ChatGPT y el emisor. Verifica en el proveedor que el registro se completa y que el `clientId` del perfil coincide con el cliente autorizado.
+
+### Evidencia de aceptación de #23
+
+En el ensayo aislado de Windows con Rune instalado se observaron tres solicitudes MCP con challenge 401 y tres lecturas correctas de cada documento de descubrimiento. El único `POST /register` terminó en `400 dcr.redirect`. El emisor de ensayo exigía una única URI estable sin anunciar identificación del emisor. La traza confirma el rechazo de la lista de URI y no conserva los valores enviados. El flujo terminó antes del consentimiento, sin suscripción ni entregas.
+
+La corrección del emisor descartable se probó solo en loopback. Con identificación anunciada se comprobó el mismo `iss` en la aprobación y en la denegación, manteniendo PKCE S256 y la comparación exacta de la URI. El emisor queda fuera del producto. Sigue pendiente confirmar en ChatGPT un registro exitoso con esa configuración y continuar la aceptación.
+
 ## Aceptación coordinada con Dot
 
 1. Con aprobación para abrir la ruta, elige OpenTunnel. Actualiza Diagnóstico y usa la URL indicada para registrar la app privada con OAuth. Habilita la app para Dot. Comprueba que ChatGPT puede llamar a list_sessions y descubrir turn.completed y que las rutas de diagnóstico devuelven 404.
