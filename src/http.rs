@@ -21,6 +21,7 @@ fn response(status: u16, body: String) -> Response<std::io::Cursor<Vec<u8>>> {
 }
 fn start_local_reader(
     sessions: crate::session_registry::Sessions,
+    events: Arc<Events>,
     mcp_token: &str,
 ) -> io::Result<()> {
     let port = env::var_os("SESSION_SCHEDULER_LOCAL_READ_PORT");
@@ -65,7 +66,11 @@ fn start_local_reader(
                         })
                     })
                     .collect();
-                response(200, json!({"sessions": rows}).to_string())
+                let mut snapshot = json!({"sessions":rows});
+                if let Some(status) = *events.last_delivery.lock().unwrap() {
+                    snapshot["delivery"] = json!(status);
+                }
+                response(200, snapshot.to_string())
                     .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap())
             };
             let _ = request.respond(reply);
@@ -87,7 +92,7 @@ pub fn serve() -> io::Result<()> {
     let events = Arc::new(Events::from_env()?);
     let state = Arc::new(State::new(Some(events.clone()))?);
     let server = Server::http(("127.0.0.1", port)).map_err(io::Error::other)?;
-    start_local_reader(state.sessions.clone(), &token)?;
+    start_local_reader(state.sessions.clone(), events.clone(), &token)?;
     let server = Arc::new(server);
     if env::var("SESSION_SCHEDULER_PARENT_PIPE").as_deref() == Ok("1") {
         let listener = server.clone();

@@ -871,7 +871,7 @@ for line in sys.stdin:
             finally:
                 p.kill(); p.wait(); conn.close()
     @contextmanager
-    def recovery_mcp(self):
+    def recovery_mcp(self, guard=None):
         with ExitStack() as cleanup:
             receiver = cleanup.enter_context(ThreadingHTTPServer(('127.0.0.1', 0), Receiver))
             receiver.messages = queue.Queue()
@@ -891,6 +891,8 @@ for line in sys.stdin:
                        SESSION_SCHEDULER_TEST_LOOPBACK_CALLBACK='1',
                        SESSION_SCHEDULER_WORKSPACES=state,
                        SESSION_SCHEDULER_ACP_COMMAND=FIXTURE)
+            if guard:
+                env['SESSION_SCHEDULER_DELIVERY_PORT'] = str(guard.server_port)
             scheduler = cleanup.enter_context(subprocess.Popen([BIN], env=env))
             cleanup.callback(scheduler.kill)
 
@@ -933,6 +935,7 @@ for line in sys.stdin:
             self.assertIn('reconnect_session', [tool['name'] for tool in rpc('tools/list', {})['tools']])
             for name in ('turn.completed', 'turn.recovery_required'):
                 subscriptions[name] = rpc('events/subscribe', {
+                    **({'_schedulerGrant': 'test-grant'} if guard else {}),
                     'name': name, 'arguments': {},
                     'delivery': {'mode': 'webhook', 'url': callback, 'secret': SECRET},
                 })['id']
@@ -943,6 +946,35 @@ for line in sys.stdin:
             self.assertNotEqual(*subscriptions.values())
 
             yield state, call, expect_event, receiver
+
+    def test_desktop_rechecks_the_grant_before_sending_each_notification(self):
+        class Guard(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers['Content-Length']))
+                check = json.loads(body)
+                self.server.checked.put(check['grant'])
+                proof = hmac.digest(b'test-token', body, 'sha256').hex().encode()
+                self.send_response(200 if self.server.active else 403)
+                self.end_headers()
+                self.wfile.write(proof)
+            def log_message(self, *args):
+                pass
+
+        with ThreadingHTTPServer(('127.0.0.1', 0), Guard) as guard:
+            guard.active = True
+            guard.checked = queue.Queue()
+            threading.Thread(target=guard.serve_forever, daemon=True).start()
+            self.addCleanup(guard.shutdown)
+            with self.recovery_mcp(guard) as (root, call, expect_event, receiver):
+                _, ids = call('delegate', {'workspace': root, 'prompt': 'hello'})
+                expect_event('turn.completed', ids, 'end_turn')
+                self.assertEqual(guard.checked.get(timeout=2), 'test-grant')
+                guard.active = False
+                _, ids = call('delegate', {'workspace': root, 'prompt': 'hello'})
+                self.workspace_session(call, ids, 'completed')
+                self.assertEqual(guard.checked.get(timeout=3), 'test-grant')
+                with self.assertRaises(queue.Empty):
+                    receiver.messages.get(timeout=1.2)
 
     def test_recovery_events_and_explicit_reconnection_correlate_with_original_turn(self):
         with self.recovery_mcp() as (state, call, expect_event, receiver):

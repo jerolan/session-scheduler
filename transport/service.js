@@ -1,0 +1,115 @@
+import { createHmac, createHash, timingSafeEqual } from 'node:crypto'
+import { createServer } from 'node:http'
+import { create } from '@opentunnel/client'
+import { identityStore } from './profile.js'
+import { authorized, ingress } from './ingress.js'
+
+
+const digest = value => createHash('sha256').update(value).digest('hex')
+const listen = (server, port) => new Promise((resolve,reject) => {
+  server.once('error',reject)
+  server.listen(port,'127.0.0.1',()=>resolve(server.address().port))
+})
+const strict = () => ({redirect:'error',signal:AbortSignal.timeout(4500)})
+async function oauth(config, vault) {
+  const issuer = new URL(config.issuer)
+  if (issuer.protocol !== 'https:' || issuer.username || issuer.password || issuer.search || issuer.hash) throw Error()
+  const metadataURL = new URL('/.well-known/oauth-authorization-server'+issuer.pathname.replace(/\/$/,''),issuer)
+  const metadata = await (await fetch(metadataURL,strict())).json()
+  if (metadata.issuer !== config.issuer || !metadata.code_challenge_methods_supported?.includes('S256') ||
+      !metadata.grant_types_supported?.includes('refresh_token') ||
+      new URL(metadata.introspection_endpoint).origin !== issuer.origin) throw Error()
+  const secret = await vault.getPassword()
+  if (!secret || !config.subject || !config.clientId || !config.introspectionClient) throw Error()
+  const basic = Buffer.from(config.introspectionClient+':'+secret).toString('base64')
+  return async token => {
+    const result = await fetch(metadata.introspection_endpoint,{
+      ...strict(),method:'POST',headers:{authorization:'Basic '+basic},
+      body:new URLSearchParams({token,token_type_hint:'access_token'})
+    })
+    if (!result.ok) throw Error()
+    const claims = await result.json()
+    if (claims.code_challenge_method !== 'S256' || !claims.grant_id) return {active:false}
+    return claims
+  }
+}
+
+export async function start({directory,mode,port,key,guardPort}, config, vault, report) {
+  if (!config || !['open','secure'].includes(mode)) throw Error()
+  const secure = mode === 'secure'
+  let client
+  let introspect
+  if (secure) {
+    if (![config.port,config.readyPort].every(p=>Number.isInteger(p) && p>0 && p<=65535)) throw Error()
+    config = {port:config.port, readyPort:config.readyPort, resource:'secure',subject:'secure',clientId:'secure'}
+    const bearer = await vault('secure').getPassword()
+    if (!bearer || bearer.length < 32) throw Error()
+    const expected = Buffer.from(digest(bearer))
+    introspect = async token => ({
+      active: timingSafeEqual(Buffer.from(digest(token)),expected),aud:config.resource,
+      sub:config.subject,client_id:config.clientId,iss:config.issuer,
+      token_type:'bearer',scope:'mcp',exp:Math.floor(Date.now()/1000)+60,grant_id:digest(bearer)
+    })
+  } else {
+    introspect = await oauth(config,vault('introspection'))
+    const store = await identityStore(directory,vault('identity'))
+    client = create({store,api:'https://opentunnel.xyz'})
+    const identity = await client.tunnel.ensure()
+    config.resource = 'https://'+identity.hostname+'/mcp'
+    report('url '+config.resource)
+  }
+
+  const grant = claims => digest(JSON.stringify([mode,config.issuer,config.subject,config.clientId,claims.grant_id]))
+  let current
+  const guard = createServer(async (req,res)=>{
+    if (req.method !== 'POST' || req.url !== '/permit' || !current || Number(req.headers['content-length']) > 1024) {
+      res.writeHead(403).end()
+      return
+    }
+    try {
+      let body = ''
+      for await (const chunk of req) {
+        body+=chunk
+        if (body.length > 1024) throw Error()
+      }
+      const claims = await introspect(current)
+      if (!authorized(claims, config) || grant(claims) !== JSON.parse(body).grant) {
+        report('denied')
+        res.writeHead(403).end()
+        return
+      }
+      res.end(createHmac('sha256',key).update(body).digest('hex'))
+    } catch { res.writeHead(503).end() }
+  })
+  await listen(guard,guardPort)
+  const gateway = ingress(config, introspect, async (request,version,claims,token)=>{
+    current=token
+    if (['events/subscribe','events/unsubscribe'].includes(request.method)) {
+      request.params = {...request.params,_schedulerGrant:grant(claims)}
+    }
+    const headers = {authorization:'Bearer '+key,'content-type':'application/json'}
+    if (version) headers['mcp-protocol-version']=version
+    return fetch('http://127.0.0.1:'+port+'/mcp',{
+      method:'POST',redirect:'error',headers,body:JSON.stringify(request),signal:AbortSignal.timeout(60000)
+    })
+  },report)
+  const local = await listen(gateway,secure ? config.port : 0)
+  if (secure) {
+    const readiness = async () => {
+      try {
+        const check = await fetch('http://127.0.0.1:'+config.readyPort+'/readyz', strict())
+        report(check.ok?'connected':'disconnected')
+      } catch { report('disconnected') }
+    }
+    await readiness()
+    const timer = setInterval(readiness,10000)
+    return {close:()=>{clearInterval(timer);gateway.close();guard.close()}}
+  } else {
+    const connection = await client.tunnel.connect({
+      routes:{'@':'127.0.0.1:'+local},onRouteConflict:'fail',
+      onEvent:event=>{if (['connected','reconnecting','disconnected'].includes(event.type)) report(event.type)}
+    })
+    await connection.closed
+    process.exit(1)
+  }
+}

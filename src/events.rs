@@ -55,6 +55,8 @@ struct Subscription {
     old_secret_until: Option<DateTime<Utc>>,
     #[serde(default)]
     verified_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grant: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -97,6 +99,8 @@ pub struct Events {
     callback_host: Option<String>,
     ip: Option<IpAddr>,
     loopback: bool,
+    delivery_port: Option<u16>,
+    pub(crate) last_delivery: Mutex<Option<&'static str>>,
     subscriptions: Mutex<Vec<Subscription>>,
     pending: Mutex<PendingEvents>,
 }
@@ -244,6 +248,11 @@ impl Events {
             callback_host,
             ip,
             loopback,
+            last_delivery: Mutex::new(None),
+            delivery_port: env::var("SESSION_SCHEDULER_DELIVERY_PORT")
+                .ok()
+                .map(|s| s.parse::<u16>().map_err(io::Error::other))
+                .transpose()?,
             subscriptions: Mutex::new(subscriptions),
             pending: Mutex::new(PendingEvents {
                 entries: pending,
@@ -425,7 +434,22 @@ impl Events {
             .map_err(|_| callback_error("invalid_url"))?;
         self.cleanup()
             .map_err(|_| json!({"code":-32603,"message":"Internal error"}))?;
-        let id = self.id(url, event);
+        let grant = if self.delivery_port.is_some() {
+            Some(
+                p["_schedulerGrant"]
+                    .as_str()
+                    .filter(|s| !s.is_empty() && s.len() <= 128)
+                    .ok_or_else(invalid)?
+                    .to_owned(),
+            )
+        } else {
+            None
+        };
+        // A new authorization must never inherit an older grant's pending events.
+        let id = match &grant {
+            Some(key) => self.id(&format!("{url}#{key}"), event),
+            None => self.id(url, event),
+        };
         if method == "events/unsubscribe" {
             let mut lock = self.subscriptions.lock().map_err(|_| invalid())?;
             let mut next = lock.clone();
@@ -462,6 +486,7 @@ impl Events {
             old_secret: None,
             old_secret_until: None,
             verified_at: None,
+            grant,
         };
         let mut lock = self.subscriptions.lock().map_err(|_| invalid())?;
         let cached = lock
@@ -629,6 +654,42 @@ impl Events {
         })
     }
 
+    fn permits_delivery(&self, sub: &Subscription) -> bool {
+        let (port, grant) = match (self.delivery_port, &sub.grant) {
+            (None, None) => return true,
+            (Some(port), Some(grant)) => (port, grant),
+            _ => return false,
+        };
+        // A local process that takes over the supervisor port cannot approve a delivery.
+        let body = json!({"grant":grant,"nonce":Uuid::new_v4().to_string()}).to_string();
+        let check = || -> Option<bool> {
+            let client = reqwest::blocking::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(6))
+                .build()
+                .ok()?;
+            let response = client
+                .post(format!("http://127.0.0.1:{port}/permit"))
+                .body(body.clone())
+                .send()
+                .ok()?;
+            if response.status() != 200 {
+                return None;
+            }
+            let mut proof = String::new();
+            response.take(65).read_to_string(&mut proof).ok()?;
+            let token = env::var("SESSION_SCHEDULER_BEARER_TOKEN").ok()?;
+            let mut mac = HmacSha256::new_from_slice(token.as_bytes()).ok()?;
+            mac.update(body.as_bytes());
+            Some(constant_eq(
+                &proof,
+                &format!("{:x}", mac.finalize().into_bytes()),
+            ))
+        };
+        check().unwrap_or(false)
+    }
+
     // Only the delivery worker calls this. Queue writes can proceed while it sends.
     pub fn deliver_pending(&self) -> io::Result<()> {
         let batch = {
@@ -649,10 +710,17 @@ impl Events {
                 .find(|sub| sub.id == event.subscription_id && sub.expires > Utc::now())
                 .cloned();
             if let Some(sub) = current {
-                if matches!(
-                    self.send(&sub, &event.event_id, &event.body()),
-                    Err("transient" | "timeout")
-                ) {
+                if !self.permits_delivery(&sub) {
+                    *self.last_delivery.lock().unwrap() = Some("authorization_required");
+                    continue;
+                }
+                let result = self.send(&sub, &event.event_id, &event.body());
+                *self.last_delivery.lock().unwrap() = Some(match &result {
+                    Ok(_) => "callback_accepted",
+                    Err("transient" | "timeout") => "retrying",
+                    Err(_) => "failed",
+                });
+                if matches!(result, Err("transient" | "timeout")) {
                     continue;
                 }
             }
