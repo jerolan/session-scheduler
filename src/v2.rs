@@ -179,6 +179,7 @@ impl Api {
             if let Some(seq) = cursor {
                 path.push_str(&format!("&after={seq}"))
             }
+            let mut watermark = None;
             let mut stream = BufReader::new(self.request(&path, None)?);
             loop {
                 let mut line = String::new();
@@ -197,6 +198,10 @@ impl Api {
                 let event: Value = serde_json::from_str(data.trim()).map_err(|_| RECOVER)?;
                 let kind = event["type"].as_str().ok_or(RECOVER)?;
                 if kind == "log.synced" {
+                    if event["aggregateID"] != session {
+                        return Err(RECOVER.into());
+                    }
+                    watermark = event["seq"].as_u64();
                     continue;
                 }
                 let d = &event["data"];
@@ -249,10 +254,73 @@ impl Api {
                     _ => {}
                 }
             }
-            if delivered {
+            if let Some(seq) = watermark.filter(|seq| cursor.is_none_or(|c| c < *seq) || !delivered)
+            {
+                if let Some((idle, text)) = self.snapshot(session, message)? {
+                    crate::forms::reconcile(self, session, &mut pending, &mut emit)?;
+                    if !emit(json!({"native_cursor":seq,"native_run_id":idle["id"]})) {
+                        return Err(CANCELLED.into());
+                    }
+                    if !idle.is_null() {
+                        return match idle["outcome"].as_str() {
+                            Some("succeeded") => Ok(text),
+                            Some("failed") => Err("opencode_failed".into()),
+                            Some("interrupted") => Err(CANCELLED.into()),
+                            _ => Err(RECOVER.into()),
+                        };
+                    }
+                }
+            } else if delivered {
                 crate::forms::reconcile(self, session, &mut pending, &mut emit)?;
             }
             std::thread::sleep(Duration::from_millis(500));
+        }
+        Err(RECOVER.into())
+    }
+}
+
+impl Api {
+    // The desktop server can advance log.synced without storing bus payloads.
+    // Read newest first, then walk forward from our exact user message to the
+    // first idle marker. A later user in the same turn makes attribution unsafe.
+    fn snapshot(&self, session: &str, message: &str) -> Result<Option<(Value, String)>, String> {
+        let mut path = format!("/api/session/{session}/message?order=desc&limit=200");
+        let mut newer = Vec::new();
+        for _ in 0..16 {
+            let mut page: Value =
+                serde_json::from_reader(self.request(&path, None)?.take(8 * 1024 * 1024))
+                    .map_err(|_| RECOVER)?;
+            for item in page["data"].as_array_mut().ok_or(RECOVER)? {
+                if item["type"] == "user" && item["id"] == message {
+                    let mut text = String::new();
+                    for msg in newer.iter().rev() {
+                        let msg: &Value = msg;
+                        match msg["type"].as_str() {
+                            Some("user" | "location-switched") => return Err(RECOVER.into()),
+                            Some("assistant") => {
+                                text = msg["content"]
+                                    .as_array()
+                                    .ok_or(RECOVER)?
+                                    .iter()
+                                    .filter(|v| v["type"] == "text")
+                                    .filter_map(|v| v["text"].as_str())
+                                    .collect();
+                            }
+                            Some("idle") => return Ok(Some((msg.clone(), text))),
+                            _ => {}
+                        }
+                    }
+                    return Ok(Some((Value::Null, text)));
+                }
+                newer.push(item.take());
+            }
+            let Some(next) = page["cursor"]["next"].as_str() else {
+                return Ok(None);
+            };
+            let query = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("cursor", next)
+                .finish();
+            path = format!("/api/session/{session}/message?{query}");
         }
         Err(RECOVER.into())
     }

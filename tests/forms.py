@@ -50,9 +50,18 @@ class OpenCode(BaseHTTPRequestHandler):
             self.data([form] if server.polls > 1 and server.state["status"] == "pending" else [])
         elif self.path == server.path + "/form/frm_color":
             self.data(dict(form, state=server.state))
+        elif self.path == server.path + "/message?order=desc&limit=200":
+            messages = [dict(type="user",id=server.message)]
+            if server.state["status"]!="pending":
+                messages.extend([dict(type="assistant",content=[dict(type="text",text="Done")]),
+                                 dict(type="idle",outcome="succeeded",id="msg_idle")])
+            self.data(messages[::-1])
         elif self.path.startswith(f"/api/experimental/session/{sid}/log?"):
             self.send_response(200)
             self.end_headers()
+            if server.watermark:
+                self.wfile.write(f'data: {json.dumps(dict(type="log.synced", aggregateID=sid, seq=7))}\n\n'.encode())
+                return
             kinds = ["execution.started", "inbox.delivered"]
             if server.state["status"] != "pending":
                 kinds.extend(["text.ended", "execution.succeeded"])
@@ -83,8 +92,12 @@ class Forms(unittest.TestCase):
     def test_native_cancellation_during_restart(self):
         self.exercise_question("cancelled")
 
-    def exercise_question(self, native_status):
+    def test_unpersisted_log_uses_message_boundary(self):
+        self.exercise_question(None, True)
+
+    def exercise_question(self, native_status, watermark=False):
         with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(("127.0.0.1", 0), OpenCode) as server:
+            server.watermark = watermark
             server.posts = []
             server.polls = 0
             server.state = dict(status="pending")
