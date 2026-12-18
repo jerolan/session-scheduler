@@ -2,7 +2,7 @@
 
 Abre Session Scheduler. La ventana supervisa el servidor de su perfil. **Sesiones** consulta las sesiones activas y sin archivar. **Historial** incluye las archivadas y el último estado y desenlace que conserva el registro. **Actualizar** vuelve a consultar el servicio. Cerrar la ventana propietaria detiene el servidor. Finaliza los turnos en curso antes de cerrar.
 
-El perfil predeterminado está en `%LOCALAPPDATA%\Session Scheduler` o `~/Library/Application Support/Session Scheduler`. Para ensayos usa una carpeta nueva con `SCHEDULER_DESKTOP_PROFILE`. El servicio crea el subdirectorio privado `state`. La ventana usa exclusivamente `GET /sessions` en un puerto de loopback independiente de MCP. El adaptador incluido necesita Codex CLI ya autenticado y visible para el proceso. Se admiten adaptadores instalados mediante `SCHEDULER_DESKTOP_ACP_COMMAND` y `SCHEDULER_DESKTOP_OPENCODE_COMMAND`. La autorización de workspaces se realiza por MCP.
+El perfil predeterminado está en `%LOCALAPPDATA%\Session Scheduler` o `~/Library/Application Support/Session Scheduler`. Para ensayos usa una carpeta nueva con `SCHEDULER_DESKTOP_PROFILE`. El servicio crea el subdirectorio privado `state`. La ventana usa exclusivamente `GET /sessions` en un puerto de loopback independiente de MCP. El paquete incluye Codex CLI. Inicia sesión en Codex en el mismo perfil antes de delegar. Se admiten adaptadores instalados mediante `SCHEDULER_DESKTOP_ACP_COMMAND` y `SCHEDULER_DESKTOP_OPENCODE_COMMAND`. La autorización de workspaces se realiza por MCP.
 
 ## Preparación de una conexión
 
@@ -85,3 +85,36 @@ En un checkout limpio con Rust, Node 22 o superior y npm, usa `packaging/windows
 El modo silencioso se reserva a pruebas en `%TEMP%\<ensayo>\app`. Solo busca la instalación anterior dentro de esa misma carpeta de ensayo.
 
 Para probar usa `pwsh -NoProfile -File tests/windows_install.ps1 -Installer target/SessionSchedulerSetup.exe`. El script usa una carpeta temporal, dos perfiles de ensayo y una credencial aleatoria de Secure que retira al terminar. El cliente de readiness es simulado. Para comprobar una sesión de prueba real previamente delegada por MCP, coloca su estado de ensayo en `<evidencia>/profile/state` con el servidor detenido. Ejecuta `tests/windows_rune_smoke.ps1 -DesktopExe <exe> -EvidenceDir <evidencia> -ExpectedSession <id> -ExpectedOutcome end_turn`. Las capturas contienen metadatos del perfil.
+
+## Preparar la aceptación aislada en Windows
+
+Antes del alta, contrasta el emisor con el [perfil OAuth y su ensayo local](../tests/oidc-provider/README.md). El ensayo no provisiona el emisor de producción.
+
+Para un turno real usa una cuenta de Windows de ensayo con el paquete instalado, sin credenciales previas ni variables de autenticación heredadas. En una consola nueva sin sobrescrituras de adaptador, prepara el entorno solo para ese proceso. El paquete incluye `codex-acp.cmd`. Usa el paquete actualizado con el binario nativo de Codex incluido. Reemplaza los paquetes de ensayo anteriores que omitían esa dependencia opcional. Deja CODEX_PATH sin definir y usa la carpeta de instalación como directorio actual.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$codex = '.\adapter\node_modules\@openai\codex\bin\codex.js'
+$trial = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
+$env:CODEX_HOME = Join-Path $trial 'codex'
+$env:SCHEDULER_DESKTOP_PROFILE = Join-Path $trial 'profile'
+$workspace = Join-Path $trial 'workspace'
+New-Item -ItemType Directory -Path $env:CODEX_HOME,$env:SCHEDULER_DESKTOP_PROFILE,$workspace | Out-Null
+.\node.exe $codex --version
+if ($LASTEXITCODE -ne 0) { throw 'Falta Codex en el paquete' }
+.\node.exe $codex login
+.\node.exe $codex login status
+if ($LASTEXITCODE -ne 0) { throw 'Falta autenticar Codex en el perfil de ensayo' }
+```
+
+Completa el login en la interfaz oficial. Prepara la conexión de ensayo en ese perfil. Desde la misma consola abre `.\scheduler-desktop.exe` con la carpeta de instalación indicada arriba. Antes del primer turno comprueba por MCP que `list_sessions` está vacío. Si aparecen sesiones, detén el ensayo y revisa el perfil.
+
+En el paso 3 usa `delegate` con `agent=codex`, la ruta absoluta de `$workspace` en `workspace` y una solicitud de respuesta breve sin comandos ni cambios de archivos en `prompt`. Si devuelve `approval_required`, muestra la ruta canónica y comprueba que corresponde exactamente a la carpeta de ensayo. Solo tras un sí explícito en el chat llama a `approve_workspace` con ese `attempt_id`. La aprobación continúa el encargo original. Evita repetir `delegate`. Tras la prueba cierra Rune y ejecuta `.\node.exe $codex logout` en esa consola antes de retirar el perfil de ensayo y sus entradas del llavero.
+
+### Secure MCP Tunnel opcional
+
+Para probar el [cliente oficial](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) usa otro perfil con solo el bloque `secure`, dos puertos libres y una entrada de llavero nueva. Hace falta un túnel independiente autorizado con su propia credencial de control. Deja intacto el cliente habitual.
+
+Ejecuta `tunnel-client help quickstart` y configura el perfil nuevo `rune23` para el destino HTTP local indicado arriba. Mantén la administración y `/ui` solo en loopback. Valida con `tunnel-client doctor --profile rune23 --explain`.
+
+Con el cliente detenido comprueba el fallo de readiness en Diagnóstico. Inicia el cliente aislado con `tunnel-client run --profile rune23`. Comprueba readiness y una lectura de `list_sessions` desde la conexión de ensayo, además del rechazo sin bearer en el destino local. Detén solo ese cliente y confirma que cae readiness. Retira la conexión y las credenciales de ensayo. La prueba local con readiness simulado no acredita la conexión remota.
