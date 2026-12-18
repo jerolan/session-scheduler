@@ -11,20 +11,9 @@ $root = [IO.Directory]::CreateDirectory($EvidenceDir).FullName
 $env:SCHEDULER_DESKTOP_PROFILE = Join-Path $root 'profile'
 function Save-RuneView([string]$Scene, [string]$Executable = $DesktopExe) {
     $tree = Join-Path $root "$Scene.json"
-    $png = Join-Path $root "$Scene.png"
-    $arguments = @('--tree', $tree, '--snap', $png)
-    if ($Scene -eq 'history') { $arguments += @('--scene', 'history') }
-    elseif ($Scene -ne 'sessions') { $arguments += @('--scene', 'doctor') }
-    $start = [Diagnostics.ProcessStartInfo]::new($Executable)
-    $start.UseShellExecute = $false
-    foreach ($arg in $arguments) { $start.ArgumentList.Add($arg) }
-    $process = [Diagnostics.Process]::Start($start)
-    if (!$process.WaitForExit(30000)) {
-        $process.Kill($true)
-        throw "Rune timed out in $Scene"
-    }
-    if ($process.ExitCode -ne 0 -or !(Test-Path -LiteralPath $png)) { throw "Failed rendering $Scene" }
-    Get-Content -Raw -LiteralPath $tree
+    $pane = if ($Scene -in 'sessions','history') { $Scene } else { 'doctor' }
+    & "$PSScriptRoot/windows_view.ps1" -DesktopExe $Executable -Tree $tree -Scene $pane
+    (Get-Content -Raw -LiteralPath $tree | ConvertFrom-Json) -join "`n"
 }
 $view = Save-RuneView sessions
 if (!$view.Contains('Sesiones') -or !$view.Contains('En línea')) { throw 'Scheduler unavailable' }

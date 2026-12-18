@@ -1,3 +1,4 @@
+import { windowsView } from './windows_view.mjs'
 // Run from an isolated Windows install. Uses a disposable entry in Windows Credential Manager.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -77,19 +78,14 @@ assert.equal(await entry.getPassword(),null)
 await entry.setPassword(bearer)
 try {
   if (process.argv.includes('--doctor')) {
-    async function doctor(name, actions) {
-      const script = join(directory,name+'-actions.json')
-      const tree = join(directory,name+'.json')
-      await writeFile(script,JSON.stringify([...actions,{type:'click',key:'refresh',t:3.0}]))
-      child=spawn(resolve('scheduler-desktop.exe'),[
-        '--realtime','--scene','doctor','--script',script,'--tree',tree,'--snap',join(directory,name+'.png')
-      ],{env,windowsHide:true,timeout:30000})
-      assert.equal((await once(child,'exit'))[0],0)
+    async function doctor(name, action) {
+      const view = await windowsView(resolve('scheduler-desktop.exe'), env,
+        join(directory,name+'.json'), 'doctor', [action, 'refresh'])
       assert.equal(await readFile(join(directory,'route'),'utf8'),'secure')
-      return readFile(tree,'utf8')
+      return view
     }
     readyStatus = 503
-    const offline = await doctor('disconnected',[{type:'click',key:'secure',t:0.1}])
+    const offline = await doctor('disconnected','secure')
     assert.ok(offline.includes('Túnel · Revisa la conexión del túnel'))
     assert.ok(offline.includes('MCP · Pendiente'))
     assert.ok(!offline.includes('Solicitud MCP autorizada'))
@@ -99,7 +95,7 @@ try {
     ready.once('request', async () => {
       assert.equal((await call('wrong')).status,401)
     })
-    const view = await doctor('doctor',[{type:'click',key:'open',t:0.5}])
+    const view = await doctor('doctor','open')
     assert.match(view, /connection\.json.*open.*issuer HTTPS.*clientId.*subject.*introspectionClient/)
     assert.ok(view.includes('Túnel · Enlazado'))
     assert.ok(view.includes('Acceso rechazado · revisa el bearer de Secure MCP Tunnel'))
@@ -151,11 +147,7 @@ try {
   }
   if (before) {
     const tree = join(directory,'history.json')
-    child=spawn(resolve('scheduler-desktop.exe'),[
-      '--scene','history','--tree',tree,'--snap',join(directory,'history.png')
-    ],{env,windowsHide:true,timeout:30000})
-    assert.equal((await once(child,'exit'))[0],0)
-    const view=await readFile(tree,'utf8')
+    const view = await windowsView(resolve('scheduler-desktop.exe'), env, tree, 'history')
     assert.doesNotMatch(view,/Remember blue plum|Remembered\./)
     for (const label of ['Historial','Orchard','Archivada',before.session_id,'completed','end_turn']) {
       assert.ok(view.includes(label),'Missing archived trial metadata')

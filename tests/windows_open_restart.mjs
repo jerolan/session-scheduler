@@ -1,3 +1,4 @@
+import { windowsView } from './windows_view.mjs'
 // Run from an isolated Windows installation. No OpenTunnel SDK or public network.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -37,16 +38,10 @@ try {
   await secret.setPassword(randomBytes(32).toString('hex'))
   let url, encrypted
   for (const run of [1,2]) {
-    const script = join(root,'actions.json')
-    const tree = join(root,run+'.json')
-    const actions = [{type:'click',key:'refresh',t:3}]
-    if (run===1) actions.unshift({type:'click',key:'open',t:0.1})
-    await writeFile(script,JSON.stringify(actions))
-    execFileSync(join(app,'scheduler-desktop.exe'),[
-      '--realtime','--scene','doctor','--script',script,'--tree',tree,'--snap',join(root,run+'.png')
-    ],{...options,stdio:'ignore'})
+    const actions = run === 1 ? ['open','refresh'] : ['refresh']
+    const view = await windowsView(join(app,'scheduler-desktop.exe'), options.env,
+      join(root,run+'.json'), 'doctor', actions)
     assert.equal(await readFile(join(profile,'route'),'utf8'),'open')
-    const view = await readFile(tree,'utf8')
     assert.ok(view.includes('Túnel · Enlazado'))
     const address = view.match(/https:\/\/[a-f0-9-]+\.invalid\/mcp/)?.[0]
     assert.ok(address)

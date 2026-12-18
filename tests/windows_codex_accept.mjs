@@ -1,3 +1,4 @@
+import { windowsView } from './windows_view.mjs'
 // From a disposable Windows install: .\node.exe <path>\windows_codex_accept.mjs --real-codex
 // One real billed turn. No approval, subscription, tunnel or delivery to Dot.
 import assert from 'node:assert/strict'
@@ -132,10 +133,7 @@ async function run() {
   })
   stage = 'Rune history'
   const tree = join(profile, 'history.json')
-  const child = spawn(desktop, ['--scene', 'history', '--tree', tree, '--snap', join(profile, 'history.png')],
-    {env, windowsHide: true, stdio: 'ignore', timeout: 30000})
-  assert.equal((await once(child, 'exit'))[0], 0)
-  const view = await readFile(tree, 'utf8')
+  const view = await windowsView(desktop, env, tree, 'history')
   for (const label of ['Historial', basename(workspace), ids.session_id, 'completed', 'end_turn'])
     assert.ok(view.includes(label))
   stage = 'restored turn'

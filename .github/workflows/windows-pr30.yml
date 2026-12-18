@@ -42,12 +42,13 @@ jobs:
           $env:Path = "${env:ProgramFiles(x86)}\NSIS;$env:Path"
           makensis.exe /VERSION
           ./packaging/windows.ps1
+          rustc --edition=2021 tests/acp_fixture_windows.rs -o target/acp_fixture_windows.exe
       - name: Record source and payload hashes
         shell: pwsh
         working-directory: target
         run: |
           git rev-parse HEAD | Set-Content revision.txt -Encoding ascii
-          $files = 'SessionSchedulerSetup.exe','package/session-scheduler.exe','package/scheduler-desktop.exe','package/node.exe'
+          $files = 'SessionSchedulerSetup.exe','acp_fixture_windows.exe','package/session-scheduler.exe','package/scheduler-desktop.exe','package/node.exe'
           $files | ForEach-Object {
             "$((Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant())  $_"
           } | Tee-Object -FilePath SHA256SUMS >> $env:GITHUB_STEP_SUMMARY
@@ -56,6 +57,7 @@ jobs:
           name: SessionScheduler-windows-x64
           path: |
             target/SessionSchedulerSetup.exe
+            target/acp_fixture_windows.exe
             target/SHA256SUMS
             target/revision.txt
           if-no-files-found: error

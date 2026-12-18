@@ -71,7 +71,7 @@ Queda por verificar con Rune como proceso de arranque que el mismo conector func
 
 ### Reinicio local en Windows
 
-Compila el adaptador de ensayo con `rustc --edition=2021 tests/acp_fixture_windows.rs -o acp_fixture_windows.exe` para Windows x64. Colócalo junto a los tres archivos `windows_secure_route.mjs`, `windows_open_restart.mjs` y `windows_open_stub.mjs` de `tests` en una carpeta de ensayo. Desde la carpeta de los ejecutables instalados de ensayo, ajusta la ruta y ejecuta lo siguiente en PowerShell.
+Compila el adaptador de ensayo con `rustc --edition=2021 tests/acp_fixture_windows.rs -o acp_fixture_windows.exe` para Windows x64. Colócalo junto a los archivos `windows_view.ps1`, `windows_view.mjs`, `windows_secure_route.mjs`, `windows_open_restart.mjs` y `windows_open_stub.mjs` de `tests` en una carpeta de ensayo. Desde la carpeta de los ejecutables instalados de ensayo, ajusta la ruta y ejecuta lo siguiente en PowerShell.
 
 ```powershell
 $tests = '..\restart-test'
@@ -79,7 +79,7 @@ $tests = '..\restart-test'
 .\node.exe "$tests\windows_open_restart.mjs"
 ```
 
-Ambas pruebas crean perfiles temporales y eliminan sus entradas del almacén de Windows al terminar. Las rutas impresas contienen capturas y árboles de Rune.
+Ambas pruebas crean perfiles temporales y eliminan sus entradas del almacén de Windows al terminar. Las pruebas usan PowerShell 7 y UI Automation para leer la ventana del proceso de ensayo. El paquete release ignora los argumentos de depuración de Rune. Los archivos JSON guardan los textos de la interfaz.
 
 - Secure usa readiness simulado y MCP en loopback. Crea y archiva un turno ficticio por MCP. Tras cerrar y abrir Rune comprueba el acceso autenticado, los identificadores, el estado, el desenlace y la fila de Historial. El registro conserva metadatos. Los mensajes y el resultado textual solo viven en memoria.
 - OpenTunnel usa una copia temporal de los binarios con un sustituto local del SDK y del descubrimiento OAuth. Solo selecciona la ruta la primera vez. En el segundo arranque comprueba el desafío 401 local, la misma URL ficticia en Diagnóstico y la conservación de la identidad cifrada. No abre un túnel público.
@@ -111,7 +111,9 @@ pwsh -NoProfile -File tests/windows_install.ps1 -Installer target/SessionSchedul
 
 El script no descarga dependencias. Ejecuta el [contrato OAuth local](../tests/oidc-provider/README.md) con el Node instalado y una credencial temporal de Windows. Comprueba el vencimiento, la renovación y la revocación tras reiniciar el emisor en loopback. Con o sin la opción, rechaza paquetes que incluyan el emisor, bases SQLite o la configuración del perfil.
 
-Para probar usa `pwsh -NoProfile -File tests/windows_install.ps1 -Installer target/SessionSchedulerSetup.exe`. El script usa una carpeta temporal, dos perfiles de ensayo y una credencial aleatoria de Secure que retira al terminar. El cliente de readiness es simulado. Para comprobar una sesión de prueba real previamente delegada por MCP, coloca su estado de ensayo en `<evidencia>/profile/state` con el servidor detenido. Ejecuta `tests/windows_rune_smoke.ps1 -DesktopExe <exe> -EvidenceDir <evidencia> -ExpectedSession <id> -ExpectedOutcome end_turn`. Las capturas contienen metadatos del perfil.
+Para probar usa `pwsh -NoProfile -File tests/windows_install.ps1 -Installer target/SessionSchedulerSetup.exe`. El script usa una carpeta temporal, dos perfiles de ensayo y una credencial aleatoria de Secure que retira al terminar. El cliente de readiness es simulado. Para comprobar una sesión de prueba real previamente delegada por MCP, coloca su estado de ensayo en `<evidencia>/profile/state` con el servidor detenido. Ejecuta `tests/windows_rune_smoke.ps1 -DesktopExe <exe> -EvidenceDir <evidencia> -ExpectedSession <id> -ExpectedOutcome end_turn`. Los textos guardados contienen metadatos del perfil.
+
+Para comprobar el historial con un turno real, usa un perfil de Codex ya autenticado y una consola sin `CODEX_PATH` ni adaptadores alternativos. Desde la carpeta instalada de ensayo ejecuta `.\node.exe "$tests\windows_codex_accept.mjs" --real-codex` con ambos archivos `windows_view` junto al script. Consume un turno de Codex. El script inicia el core instalado en loopback con un workspace nuevo, verifica el desenlace, abre Historial en Rune y vuelve a consultar el identificador nativo al reiniciar. No abre túneles. Conserva la evidencia con identificadores solo en el perfil de ensayo.
 
 ## Preparar la aceptación aislada en Windows
 
