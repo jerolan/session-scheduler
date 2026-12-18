@@ -102,6 +102,15 @@ En un checkout limpio con Rust, Node 22 o superior y npm, usa `packaging/windows
 
 El modo silencioso se reserva a pruebas en `%TEMP%\<ensayo>\app`. Solo busca la instalación anterior dentro de esa misma carpeta de ensayo.
 
+Para comprobar OAuth en la instalación nueva, usa un paquete con Node.js 24.5 o posterior y `--check-open`. Necesitas npm y OpenSSL en el PATH. Desde la raíz, instala una vez las dependencias del ensayo y ejecuta la prueba en PowerShell.
+
+```powershell
+npm ci --ignore-scripts --prefix tests/oidc-provider
+pwsh -NoProfile -File tests/windows_install.ps1 -Installer target/SessionSchedulerSetup.exe -CheckOpenOAuth
+```
+
+El script no descarga dependencias. Ejecuta el [contrato OAuth local](../tests/oidc-provider/README.md) con el Node instalado y una credencial temporal de Windows. Comprueba el vencimiento, la renovación y la revocación tras reiniciar el emisor en loopback. Con o sin la opción, rechaza paquetes que incluyan el emisor, bases SQLite o la configuración del perfil.
+
 Para probar usa `pwsh -NoProfile -File tests/windows_install.ps1 -Installer target/SessionSchedulerSetup.exe`. El script usa una carpeta temporal, dos perfiles de ensayo y una credencial aleatoria de Secure que retira al terminar. El cliente de readiness es simulado. Para comprobar una sesión de prueba real previamente delegada por MCP, coloca su estado de ensayo en `<evidencia>/profile/state` con el servidor detenido. Ejecuta `tests/windows_rune_smoke.ps1 -DesktopExe <exe> -EvidenceDir <evidencia> -ExpectedSession <id> -ExpectedOutcome end_turn`. Las capturas contienen metadatos del perfil.
 
 ## Preparar la aceptación aislada en Windows

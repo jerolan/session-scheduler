@@ -1,5 +1,8 @@
 # Install only under a new test root. The interactive shortcut and launch are suppressed.
-param([Parameter(Mandatory)][string]$Installer)
+param(
+    [Parameter(Mandatory)][string]$Installer,
+    [switch]$CheckOpenOAuth
+)
 $ErrorActionPreference = 'Stop'
 $Installer = (Resolve-Path -LiteralPath $Installer).Path
 $root = Join-Path ([IO.Path]::GetTempPath()) ("rune-install-" + [guid]::NewGuid())
@@ -66,6 +69,27 @@ if (!(Test-Path "$legacy/session-scheduler.exe")) {throw 'Repeated legacy cleanu
 $fresh = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ('rune-install-' + [guid]::NewGuid()))
 $install = Join-Path $fresh.FullName 'app'
 Install-Trial
+$forbidden = Get-ChildItem -LiteralPath $install -Recurse -Force |
+    Where-Object { $_.Name -in 'oidc-provider','issuer.js','issuer.pem','connection.json' -or $_.Name -like '*.sqlite*' } |
+    Select-Object -First 1
+if ($forbidden) { throw "Unexpected test or profile artifact in package: $($forbidden.FullName)" }
+if ($CheckOpenOAuth) {
+    $provider = Join-Path $PSScriptRoot 'oidc-provider'
+    if (!(Test-Path -LiteralPath "$provider/node_modules/oidc-provider/package.json")) {
+        throw 'Missing OAuth test dependencies. Run npm ci --ignore-scripts --prefix tests/oidc-provider first.'
+    }
+    if (!(Get-Command openssl -CommandType Application -ErrorAction SilentlyContinue)) {
+        throw 'OpenSSL is required on PATH for -CheckOpenOAuth'
+    }
+    $previous = $env:RUNE_TEST_INSTALL
+    try {
+        $env:RUNE_TEST_INSTALL = $install
+        & "$install/node.exe" --test "$provider/contract.js"
+        if ($LASTEXITCODE) { throw "Installed Open OAuth contract failed with exit code $LASTEXITCODE" }
+    } finally {
+        $env:RUNE_TEST_INSTALL = $previous
+    }
+}
 & "$PSScriptRoot/windows_rune_smoke.ps1" -DesktopExe "$install/scheduler-desktop.exe" -EvidenceDir "$root/fresh"
 Push-Location $install
 try {
