@@ -84,7 +84,7 @@ Section
   checkStateFiles:
   !insertmacro LegacyState CheckState
   IfSilent clean
-  MessageBox MB_YESNO|MB_DEFBUTTON2 "Remove the previous Scheduler and its registry and subscriptions permanently, without backup? Close Scheduler and Secure Tunnel first." IDYES clean
+  MessageBox MB_YESNO|MB_DEFBUTTON2 "Remove the previous Scheduler and its registry and subscriptions permanently, without backup? This deletes tunnel-client.exe. To reuse Secure Tunnel, install and configure a separate client outside SessionSchedulerLocal before continuing. Close Scheduler and Secure Tunnel first." IDYES clean
   Abort
 
   clean:

@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
-import { start } from './service.js'
+import { start, credentialName } from './service.js'
 
 async function reservePorts() {
   const sockets = [createServer(),createServer(),createServer()]
@@ -78,12 +78,21 @@ test('OpenTunnel route discovers, subscribes and receives a signed completion fr
   const resource = 'https://trial.example/mcp'
   const config = {issuer,clientId:'chatgpt',subject:'test',introspectionClient:'scheduler'}
   const http = globalThis.fetch
+  let grant
+  const leaked = []
   let active = true
   let access = 'test-access'
   const expires = Math.ceil(Date.now()/1000)+3
   const credentials = new Map([[access,expires]])
   t.mock.method(globalThis,'fetch',async (url,options) => {
-    if (new URL(url).hostname === '127.0.0.1') return http(url,options)
+    if (new URL(url).hostname === '127.0.0.1') {
+      if (new URL(url).port === String(port) && options?.body) {
+        grant ??= JSON.parse(options.body).params?._schedulerGrant
+      }
+      return http(url,options)
+    }
+    const issuer = new URL(url).origin
+    if (issuer === 'https://other.example' && options.method === 'POST') leaked.push(options.body.get('token'))
     if (String(url) === issuer+'/.well-known/oauth-authorization-server') return Response.json({
       issuer,authorization_endpoint:issuer+'/authorize',token_endpoint:issuer+'/token',
       revocation_endpoint:issuer+'/revoke',introspection_endpoint:issuer+'/check',
@@ -97,7 +106,7 @@ test('OpenTunnel route discovers, subscribes and receives a signed completion fr
     return Response.json({active:true,iss:issuer,aud:resource,client_id:'chatgpt',sub:'test',scope:'mcp',
       exp,token_type:'Bearer',grant_id:'g',code_challenge_method:'S256'})
   })
-  const entries = new Map([['introspection','trial']])
+  const entries = new Map([[credentialName('open',config),'trial']])
   const vault = name => ({getPassword:async()=>entries.get(name),setPassword:async v=>entries.set(name,v)})
   const reports = []
   let base
@@ -169,6 +178,24 @@ test('OpenTunnel route discovers, subscribes and receives a signed completion fr
     assert.equal(registrations,1)
     const metadata = await fetch(base+'/.well-known/oauth-protected-resource/mcp')
     assert.equal((await metadata.json()).resource,resource)
+  })
+
+  await t.test('another issuer cannot reuse either credential from this profile', async()=>{
+    await service.close()
+    config.issuer = 'https://other.example'
+    await assert.rejects(async()=>{ service = await launch() })
+    assert.equal(reports.at(-1),'credential_required')
+    entries.set(credentialName('open',config),'other')
+    service = await launch()
+    assert.ok(grant)
+    const response = await fetch('http://127.0.0.1:'+guardPort+'/permit',{
+      method:'POST',body:JSON.stringify({grant})
+    })
+    assert.equal(response.status,503)
+    assert.deepEqual(leaked,[])
+    await service.close()
+    config.issuer = issuer
+    service = await launch()
   })
 
   await t.test('elapsed expiry challenges the client and simulated renewal resumes signed delivery',async()=>{

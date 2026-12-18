@@ -83,8 +83,8 @@ impl Transport {
         });
         if !configured {
             self.notice = Some(match mode {
-                "secure" => "Configura Secure MCP Tunnel en connection.json (port y readyPort).",
-                _ => "Configura OpenTunnel en connection.json (emisor HTTPS y clientes OAuth).",
+                "secure" => "En connection.json, añade secure con port y readyPort distintos. Inicia el cliente externo.",
+                _ => "En connection.json, añade open con issuer HTTPS, clientId, subject e introspectionClient.",
             });
             return;
         }
@@ -141,6 +141,12 @@ impl Transport {
         if let Some(events) = &self.events {
             for event in events.try_iter() {
                 match event.as_str() {
+                    "credential_required" => {
+                        self.notice = Some(match self.mode {
+                            "secure" => "Guarda el bearer MCP (mín. 32 caracteres) en el llavero Session Scheduler. Usa --entry secure.",
+                            _ => "Guarda el secreto de introspección en el llavero Session Scheduler. Usa --entry open.",
+                        });
+                    }
                     "connected" => self.tunnel = "Enlazado",
                     "unsubscribed" => self.subscription = "Suscripción retirada",
                     "disconnected" | "reconnecting" => self.tunnel = "Revisa la conexión del túnel",
@@ -151,7 +157,7 @@ impl Transport {
                     "accepted" => self.access = "Solicitud MCP autorizada",
                     "core_rejected" => self.access = "Solicitud rechazada por el Scheduler",
                     "unavailable" => self.access = "Revisa el proveedor de autorización",
-                    "subscribed" => self.subscription = "Suscripción aceptada · challenge vigente",
+                    "subscribed" => self.subscription = "Última suscripción aceptada · challenge confirmado",
                     "subscription_failed" => {
                         self.subscription = "Revisa el callback y el challenge firmado"
                     }
@@ -168,7 +174,10 @@ impl Transport {
             .is_some_and(|p| !matches!(p.try_wait(), Ok(None)))
         {
             self.stop();
-            self.tunnel = "Revisa la configuración, las credenciales y el cliente del túnel.";
+            self.tunnel = match self.mode {
+                "secure" => "Revisa los puertos y el cliente externo. Vuelve a pulsar Usar Secure MCP Tunnel.",
+                _ => "Revisa el emisor OAuth y la red. Vuelve a pulsar Conectar OpenTunnel.",
+            };
             self.access = "Sin conexión";
             self.resource = None;
             self.subscription = "Sin comprobar";
@@ -179,5 +188,44 @@ impl Transport {
 impl Drop for Transport {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_transport() -> Transport {
+        let root = std::env::temp_dir().join(format!("scheduler-{}", getrandom::u64().unwrap()));
+        Transport::new(root, 0, 0, String::new())
+    }
+
+    #[test]
+    fn doctor_explains_how_to_provision_each_mode() {
+        for (mode, field, credential) in [
+            ("open", "introspectionClient", "secreto"),
+            ("secure", "readyPort", "bearer"),
+        ] {
+            let mut transport = test_transport();
+            transport.connect(mode);
+            assert!(transport.notice.unwrap().contains(field));
+            transport.mode = mode;
+            transport.notice = None;
+            let (tx, rx) = mpsc::channel();
+            transport.events = Some(rx);
+            tx.send("credential_required".into()).unwrap();
+            transport.refresh();
+            assert!(transport.notice.unwrap().contains(credential));
+        }
+    }
+
+    #[test]
+    fn doctor_records_the_challenge_without_claiming_current_validity() {
+        let mut transport = test_transport();
+        let (tx, rx) = mpsc::channel();
+        transport.events = Some(rx);
+        tx.send("subscribed".into()).unwrap();
+        transport.refresh();
+        assert_eq!(transport.subscription, "Última suscripción aceptada · challenge confirmado");
     }
 }

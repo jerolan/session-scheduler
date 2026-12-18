@@ -10,7 +10,20 @@ const listen = (server, port) => new Promise((resolve,reject) => {
   server.listen(port,'127.0.0.1',()=>resolve(server.address().port))
 })
 const strict = () => ({redirect:'error',signal:AbortSignal.timeout(4500)})
-export async function oauth(config, vault) {
+export const credentialName = (mode, config) => mode === 'secure' ? 'secure' :
+  'introspection-'+digest(JSON.stringify([config.issuer,config.introspectionClient]))
+
+async function credential(vault, report, minimum) {
+  try {
+    const value = await vault.getPassword()
+    if (value && value.length >= minimum) return value
+  } catch { /* Do not expose native keyring errors. */ }
+  report('credential_required')
+  throw Error()
+}
+
+export async function oauth(config, vault, report = ()=>{}) {
+  const secret = await credential(vault, report, 1)
   const issuer = new URL(config.issuer)
   if (issuer.protocol !== 'https:' || issuer.username || issuer.password || issuer.search || issuer.hash) throw Error()
   const metadataURL = new URL('/.well-known/oauth-authorization-server'+issuer.pathname.replace(/\/$/,''),issuer)
@@ -29,8 +42,7 @@ export async function oauth(config, vault) {
     // Only introspection receives the scheduler's client secret.
     if (name === 'introspection_endpoint' && endpoint.origin !== issuer.origin) throw Error()
   }
-  const secret = await vault.getPassword()
-  if (!secret || !config.subject || !config.clientId || !config.introspectionClient) throw Error()
+  if (!config.subject || !config.clientId || !config.introspectionClient) throw Error()
   const basic = Buffer.from(config.introspectionClient+':'+secret).toString('base64')
   return async token => {
     const result = await fetch(metadata.introspection_endpoint,{
@@ -44,36 +56,8 @@ export async function oauth(config, vault) {
   }
 }
 
-export async function start({directory,mode,port,key,guardPort}, config, vault, report, create) {
-  if (!config || !['open','secure'].includes(mode)) throw Error()
-  const secure = mode === 'secure'
-  let client
-  let introspect
-  let secureBearer
-  if (secure) {
-    if (![config.port,config.readyPort].every(p=>Number.isInteger(p) && p>0 && p<=65535)) throw Error()
-    config = {port:config.port, readyPort:config.readyPort, resource:'secure',subject:'secure',clientId:'secure'}
-    const bearer = await vault('secure').getPassword()
-    secureBearer = bearer
-    if (!bearer || bearer.length < 32) throw Error()
-    const expected = Buffer.from(digest(bearer))
-    introspect = async token => ({
-      active: timingSafeEqual(Buffer.from(digest(token)),expected),aud:config.resource,
-      sub:config.subject,client_id:config.clientId,iss:config.issuer,
-      token_type:'bearer',scope:'mcp',exp:Math.floor(Date.now()/1000)+60,grant_id:digest(bearer)
-    })
-  } else {
-    introspect = await oauth(config,vault('introspection'))
-    const store = await identityStore(directory,vault('identity'))
-    client = create({store,api:'https://opentunnel.xyz'})
-    const identity = await client.tunnel.ensure()
-    config.resource = 'https://'+identity.hostname+'/mcp'
-    report('url '+config.resource)
-  }
-
-  const grant = claims => digest(JSON.stringify([mode,config.resource,config.issuer,config.subject,config.clientId,claims.grant_id]))
-  const grants = new Map()
-  const guard = createServer(async (req,res)=>{
+function deliveryGuard({key, secureBearer, grants, accessEntry, introspect, config, grant, report}) {
+  return createServer(async (req,res)=>{
     if (req.method !== 'POST' || req.url !== '/permit' || Number(req.headers['content-length']) > 1024) {
       res.writeHead(403).end()
       return
@@ -86,7 +70,7 @@ export async function start({directory,mode,port,key,guardPort}, config, vault, 
       }
       const id = JSON.parse(body).grant
       if (!/^[a-f0-9]{64}$/.test(id)) throw Error()
-      const credential = secureBearer ?? grants.get(id) ?? await vault('access-'+id).getPassword()
+      const credential = secureBearer ?? grants.get(id) ?? await accessEntry(id).getPassword()
       if (!credential) throw Error()
       const claims = await introspect(credential)
       if (!authorized(claims, config) || grant(claims) !== id) {
@@ -97,11 +81,45 @@ export async function start({directory,mode,port,key,guardPort}, config, vault, 
       res.end(createHmac('sha256',key).update(body).digest('hex'))
     } catch { res.writeHead(503).end() }
   })
+}
+
+export async function start({directory,mode,port,key,guardPort}, config, vault, report, create) {
+  if (!config || !['open','secure'].includes(mode)) throw Error()
+  const secure = mode === 'secure'
+  let client
+  let introspect
+  let secureBearer
+  if (secure) {
+    if (config.port === config.readyPort || ![config.port,config.readyPort].every(p=>Number.isInteger(p) && p>0 && p<=65535)) throw Error()
+    config = {port:config.port, readyPort:config.readyPort, resource:'secure',subject:'secure',clientId:'secure'}
+    const bearer = await credential(vault('secure'), report, 32)
+    secureBearer = bearer
+    const expected = Buffer.from(digest(bearer))
+    introspect = async token => ({
+      active: timingSafeEqual(Buffer.from(digest(token)),expected),aud:config.resource,
+      sub:config.subject,client_id:config.clientId,iss:config.issuer,
+      token_type:'bearer',scope:'mcp',exp:Math.floor(Date.now()/1000)+60,grant_id:digest(bearer)
+    })
+  } else {
+    introspect = await oauth(config,vault(credentialName(mode,config)),report)
+    const store = await identityStore(directory,vault('identity'))
+    client = create({store,api:'https://opentunnel.xyz'})
+    const identity = await client.tunnel.ensure()
+    config.resource = 'https://'+identity.hostname+'/mcp'
+    report('url '+config.resource)
+  }
+
+  const grant = claims => digest(JSON.stringify([mode,config.resource,config.issuer,config.subject,config.clientId,claims.grant_id]))
+  const grants = new Map()
+  const accessEntry = id => vault('access-'+digest(JSON.stringify([
+    mode, config.issuer, config.clientId, config.introspectionClient, config.resource, config.subject, id
+  ])))
+  const guard = deliveryGuard({key, secureBearer, grants, accessEntry, introspect, config, grant, report})
   await listen(guard,guardPort)
   const gateway = ingress(config, introspect, async (request,version,claims,token)=>{
     const id = grant(claims)
     if (!secure && grants.get(id) !== token) {
-      await vault('access-'+id).setPassword(token)
+      await accessEntry(id).setPassword(token)
       grants.set(id,token)
     }
     if (['events/subscribe','events/unsubscribe'].includes(request.method)) {

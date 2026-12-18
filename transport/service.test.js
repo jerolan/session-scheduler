@@ -83,3 +83,34 @@ test('issuer discovery requires S256 and refresh, and every access token require
   metadata.code_challenge_methods_supported=['plain']
   await assert.rejects(oauth(config,vault))
 })
+
+test('secure mode rejects shared MCP and readiness port before keyring access',async()=>{
+  let queried = false
+  await assert.rejects(start({mode:'secure'},{port:49211,readyPort:49211},()=>{
+    queried = true
+    throw Error()
+  }))
+  assert.equal(queried,false)
+})
+
+test('operator can obtain keyring names offline without secrets', async t=>{
+  const {execFileSync} = await import('node:child_process')
+  const {mkdtemp,rm,writeFile} = await import('node:fs/promises')
+  const {tmpdir} = await import('node:os')
+  const {join} = await import('node:path')
+  const {fileURLToPath} = await import('node:url')
+  const directory = await mkdtemp(join(tmpdir(),'entry-test-'))
+  t.after(()=>rm(directory,{recursive:true,force:true}))
+  const entry = mode=>execFileSync(process.execPath,[
+    fileURLToPath(new URL('./main.js',import.meta.url)),'--entry',mode,directory
+  ],{input:'',encoding:'utf8'}).trim()
+  const configure = issuer=>writeFile(join(directory,'connection.json'),JSON.stringify({
+    open:{issuer,introspectionClient:'test'},secure:{port:1234,readyPort:1235}
+  }))
+  await configure('https://first.example')
+  const first = entry('open')
+  assert.match(first,/^[a-f0-9]{64}-introspection-[a-f0-9]{64}$/)
+  assert.match(entry('secure'),/^[a-f0-9]{64}-secure$/)
+  await configure('https://second.example')
+  assert.notEqual(entry('open'),first)
+})
