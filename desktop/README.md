@@ -71,10 +71,13 @@ Ambas pruebas crean perfiles temporales y eliminan sus entradas del almacén de 
 
 ## Aceptación coordinada con Dot
 
-1. Con aprobación para abrir la ruta, elige OpenTunnel. Actualiza Diagnóstico y usa la URL indicada para registrar la app privada con OAuth. Habilita la app para Dot. Comprueba que ChatGPT puede llamar a list_sessions y descubrir turn.completed y que las rutas de diagnóstico devuelven 404.
-2. Pide a Dot la suscripción temporal a turn.completed. Comprueba el challenge firmado hacia connectors.api.openai.com y el identificador de suscripción. Un challenge reutilizado puede estar en caché. Diagnóstico muestra la última aceptación observada. Confirma la vigencia de la suscripción temporal en Dot.
-3. Delega una respuesta breve a Codex desde Dot en un workspace de ensayo aprobado. Correlaciona sesión y turno con el aviso automático. El estado del callback en Diagnóstico se refiere al último envío del proceso y requiere confirmación independiente en Dot.
-4. Reinicia y compara la URL y la app. Espera al vencimiento real del acceso y repite la delegación. Confirma la renovación sin login en el proveedor y el aviso en Dot. Revoca en ChatGPT y verifica el rechazo de MCP y la ausencia de nuevas entregas. Comprueba que el registro local sigue disponible. Pausa la suscripción de ensayo y comprueba el estado en Dot.
+El operador prepara el paquete y el perfil aislado de Windows descritos abajo. Antes de abrir una ruta autorizada necesita un dominio HTTPS estable, identidad y consentimiento reales, claves administradas y autorizaciones persistentes según el [contrato del proveedor](../tests/oidc-provider/README.md). No publiques el emisor local de pruebas. Registra horas UTC, estados y coincidencias de identificadores en evidencia privada. Omite tokens, cabeceras, parámetros de URL y contenido de sesiones.
+
+1. El operador configura el cliente público prerregistrado y la introspección del bloque `open`. Abre Rune instalado, elige OpenTunnel y actualiza Diagnóstico. Fija la URL HTTPS completa con `/mcp` como recurso y audiencia en el proveedor. Comprueba 401 sin credenciales y 404 en las rutas de diagnóstico. Registra una app privada con esa URL, OAuth, el mismo cliente y alcance `mcp`. El titular completa el consentimiento oficial. Habilita la app para Dot y verifica `list_sessions` vacío.
+2. Pide a Dot una sola suscripción temporal a `turn.completed` vigente durante todo el ensayo. El receptor `connectors.api.openai.com` valida la firma del desafío. Confirma su aceptación mediante el alta de la suscripción activa en Dot. Diagnóstico solo muestra el último estado observado. Si se reutilizó un desafío en caché, anota esa limitación. Sin suscripción vigente, [el core](../src/events.rs) publica el desenlace local sin persistir un evento pendiente.
+3. Desde Dot delega a Codex el turno A según las instrucciones de Windows. Compara los ID de sesión y turno de MCP con los del aviso automático recibido en Dot. Un callback aceptado por sí solo no acredita recepción. Anota el vencimiento del acceso usado para A según la auditoría del proveedor.
+4. Tras finalizar A, cierra Rune y vuelve a iniciarlo desde la misma consola y perfil. Comprueba la misma URL, app, suscripción e Historial sin reconfigurar. Tras el vencimiento anotado, pide a Dot `list_sessions` y comprueba A. Correlaciona la lectura con un canje `refresh_token` exitoso y una introspección activa de la misma autorización, sin otro login. La renovación puede ser anticipada. Delega el turno B con otro mandato inocuo y comprueba su ID distinto y su aviso en Dot como en A.
+5. Desde ChatGPT revoca el acceso de la app de ensayo. Comprueba en la auditoría del proveedor que recibió la revocación y desactivó la autorización completa. Pide a Dot otra lectura sin reconectar. Correlaciona los intentos de lectura y renovación del cliente con los rechazos del servicio y del proveedor. Si ChatGPT deja de enviar solicitudes, registra los rechazos sin observar como pendientes. Una desconexión local por sí sola no acredita revocación. Si esta no se confirma, revoca en el proveedor solo para limpiar el ensayo y deja el criterio sin aprobar. Comprueba el cese de avisos incluso con pendientes. Si no había entregas pendientes, deja esa comprobación abierta. Verifica ambos registros en Historial. Retira la suscripción y la app temporales, cierra Rune, verifica que la ruta dejó de responder por MCP y retira solo las credenciales de ensayo.
 
 ## Distribución y pruebas
 
@@ -90,26 +93,24 @@ Para probar usa `pwsh -NoProfile -File tests/windows_install.ps1 -Installer targ
 
 Antes del alta, contrasta el emisor con el [perfil OAuth y su ensayo local](../tests/oidc-provider/README.md). El ensayo no provisiona el emisor de producción.
 
-Para un turno real usa una cuenta de Windows de ensayo con el paquete instalado, sin credenciales previas ni variables de autenticación heredadas. En una consola nueva sin sobrescrituras de adaptador, prepara el entorno solo para ese proceso. El paquete incluye `codex-acp.cmd`. Usa el paquete actualizado con el binario nativo de Codex incluido. Reemplaza los paquetes de ensayo anteriores que omitían esa dependencia opcional. Deja CODEX_PATH sin definir y usa la carpeta de instalación como directorio actual.
+Para usar una sesión de Codex ya autorizada conserva su entorno de acceso y aísla el perfil de Scheduler y el workspace. No leas ni copies credenciales. En una consola nueva sin sobrescrituras de adaptador, prepara el entorno solo para ese proceso. El paquete incluye `codex-acp.cmd`. Usa el paquete actualizado con el binario nativo de Codex incluido. Reemplaza los paquetes de ensayo anteriores que omitían esa dependencia opcional. Deja CODEX_PATH sin definir y usa la carpeta de instalación como directorio actual.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
 $codex = '.\adapter\node_modules\@openai\codex\bin\codex.js'
 $trial = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
-$env:CODEX_HOME = Join-Path $trial 'codex'
 $env:SCHEDULER_DESKTOP_PROFILE = Join-Path $trial 'profile'
 $workspace = Join-Path $trial 'workspace'
-New-Item -ItemType Directory -Path $env:CODEX_HOME,$env:SCHEDULER_DESKTOP_PROFILE,$workspace | Out-Null
+New-Item -ItemType Directory -Path $env:SCHEDULER_DESKTOP_PROFILE,$workspace | Out-Null
 .\node.exe $codex --version
 if ($LASTEXITCODE -ne 0) { throw 'Falta Codex en el paquete' }
-.\node.exe $codex login
 .\node.exe $codex login status
 if ($LASTEXITCODE -ne 0) { throw 'Falta autenticar Codex en el perfil de ensayo' }
 ```
 
-Completa el login en la interfaz oficial. Prepara la conexión de ensayo en ese perfil. Desde la misma consola abre `.\scheduler-desktop.exe` con la carpeta de instalación indicada arriba. Antes del primer turno comprueba por MCP que `list_sessions` está vacío. Si aparecen sesiones, detén el ensayo y revisa el perfil.
+Solo si falta acceso, pide al titular iniciar sesión mediante `.\node.exe $codex login` en una cuenta de Windows de ensayo y repite la comprobación. Prepara la conexión de ensayo en ese perfil. Desde la misma consola abre `.\scheduler-desktop.exe` con la carpeta de instalación indicada arriba. Antes del primer turno comprueba por MCP que `list_sessions` está vacío. Si aparecen sesiones, detén el ensayo y revisa el perfil.
 
-En el paso 3 usa `delegate` con `agent=codex`, la ruta absoluta de `$workspace` en `workspace` y una solicitud de respuesta breve sin comandos ni cambios de archivos en `prompt`. Si devuelve `approval_required`, muestra la ruta canónica y comprueba que corresponde exactamente a la carpeta de ensayo. Solo tras un sí explícito en el chat llama a `approve_workspace` con ese `attempt_id`. La aprobación continúa el encargo original. Evita repetir `delegate`. Tras la prueba cierra Rune y ejecuta `.\node.exe $codex logout` en esa consola antes de retirar el perfil de ensayo y sus entradas del llavero.
+En el paso 3 usa `delegate` con `agent=codex`, la ruta absoluta de `$workspace` en `workspace` y una solicitud de respuesta breve sin comandos ni cambios de archivos en `prompt`. Si devuelve `approval_required`, muestra la ruta canónica y comprueba que corresponde exactamente a la carpeta de ensayo. Solo tras un sí explícito en el chat llama a `approve_workspace` con ese `attempt_id`. La aprobación continúa el encargo original. Evita repetir `delegate`. Al terminar conserva el acceso previo de Codex. Usa `.\node.exe $codex logout` únicamente para un login creado exclusivamente en la cuenta de ensayo.
 
 ### Secure MCP Tunnel opcional
 
