@@ -1,0 +1,76 @@
+name: macOS package for PR 30
+on:
+  pull_request:
+    types: [synchronize]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rune-23-macos
+  cancel-in-progress: true
+
+jobs:
+  package:
+    if: >-
+      github.event.pull_request.number == 30 &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'integration/rune-23'
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          architecture: arm64
+          package-manager-cache: false
+      - name: Build unsigned package
+        env:
+          RUSTUP_TOOLCHAIN: 1.99.1
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal
+          rustc --version
+          test "$(node -p process.arch)" = arm64
+          sh packaging/macos.sh
+      - name: Validate extracted package
+        shell: bash
+        run: |
+          pkgutil --expand-full target/SessionScheduler.pkg "$RUNNER_TEMP/expanded"
+          payload="$RUNNER_TEMP/expanded/Payload"
+          set -euo pipefail
+          app="$payload/Session Scheduler.app/Contents"
+          bin="$app/MacOS"
+          for name in scheduler-desktop session-scheduler node codex-acp; do
+            [[ -x "$bin/$name" ]] || { echo "Missing executable $name"; exit 1; }
+          done
+          for name in scheduler-desktop session-scheduler node; do
+            lipo "$bin/$name" -verify_arch arm64
+          done
+          plutil -lint "$app/Info.plist"
+          [[ "$(plutil -extract CFBundleExecutable raw "$app/Info.plist")" == scheduler-desktop ]]
+          [[ "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" == com.jerolan.session-scheduler ]]
+          cd "$bin"
+          test -s adapter/node_modules/@agentclientprotocol/codex-acp/dist/index.js
+          ./node --check adapter/node_modules/@agentclientprotocol/codex-acp/dist/index.js
+          (cd transport && ../node --input-type=module -e 'import "@napi-rs/keyring"; import "@opentunnel/client"; import "./service.js"')
+          ./node --check transport/main.js
+          if [[ -n "$(find "$payload" \( -name .operator -o -name '.env*' -o -name '.npmrc' -o -name '*.key' -o -name connection.json -o -name auth.json -o -name state \) -print)" ]]; then
+            echo 'Unexpected private configuration in package'
+            exit 1
+          fi
+      - name: Record package digest
+        working-directory: target
+        run: shasum -a 256 SessionScheduler.pkg | tee SessionScheduler.pkg.sha256 >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SessionScheduler-macos-arm64
+          path: |
+            target/SessionScheduler.pkg
+            target/SessionScheduler.pkg.sha256
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
