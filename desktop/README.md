@@ -50,7 +50,24 @@ Un `401` inicial sin credenciales abre el flujo OAuth. Diagnóstico distingue es
 
 En el ensayo aislado de Windows con Rune instalado se observaron tres solicitudes MCP con challenge 401 y tres lecturas correctas de cada documento de descubrimiento. El único `POST /register` terminó en `400 dcr.redirect`. El emisor de ensayo exigía una única URI estable sin anunciar identificación del emisor. La traza confirma el rechazo de la lista de URI y no conserva los valores enviados. El flujo terminó antes del consentimiento, sin suscripción ni entregas.
 
-La corrección del emisor descartable se probó solo en loopback. Con identificación anunciada se comprobó el mismo `iss` en la aprobación y en la denegación, manteniendo PKCE S256 y la comparación exacta de la URI. El emisor queda fuera del producto. Sigue pendiente confirmar en ChatGPT un registro exitoso con esa configuración y continuar la aceptación.
+En loopback se comprobó que el emisor descartable corregido devolvía el mismo `iss` en la aprobación y en la denegación, con PKCE S256 y comparación exacta de la URI. En un ensayo posterior, ChatGPT completó el registro y OAuth, leyó por MCP y renovó siete veces. Dot recibió un aviso automático con los identificadores del turno sintético. Se retiró la suscripción, se revocó el acceso y se cerró la ruta. Se usaron el core y el transporte instalados desde un arnés de ensayo, con un adaptador ACP ficticio. El emisor de ensayo queda fuera del producto. El despliegue requiere un proveedor administrado compatible con el contrato de introspección anterior.
+
+Queda por verificar con Rune como proceso de arranque que el mismo conector funciona después del reinicio, que Dot recibe los avisos de Codex real antes y después del vencimiento efectivo sin otro login y que la revocación impide lecturas y entregas en la ruta real. El número de renovaciones por sí solo no demuestra la secuencia temporal.
+
+### Reinicio local en Windows
+
+Compila el adaptador de ensayo con `rustc --edition=2021 tests/acp_fixture_windows.rs -o acp_fixture_windows.exe` para Windows x64. Colócalo junto a los tres archivos `windows_secure_route.mjs`, `windows_open_restart.mjs` y `windows_open_stub.mjs` de `tests` en una carpeta de ensayo. Desde la carpeta de los ejecutables instalados de ensayo, ajusta la ruta y ejecuta lo siguiente en PowerShell.
+
+```powershell
+$tests = '..\restart-test'
+.\node.exe "$tests\windows_secure_route.mjs" --doctor --fixture "$tests\acp_fixture_windows.exe"
+.\node.exe "$tests\windows_open_restart.mjs"
+```
+
+Ambas pruebas crean perfiles temporales y eliminan sus entradas del almacén de Windows al terminar. Las rutas impresas contienen capturas y árboles de Rune.
+
+- Secure usa readiness simulado y MCP en loopback. Crea y archiva un turno ficticio por MCP. Tras cerrar y abrir Rune comprueba el acceso autenticado, los identificadores, el estado, el desenlace y la fila de Historial. El registro conserva metadatos. Los mensajes y el resultado textual solo viven en memoria.
+- OpenTunnel usa una copia temporal de los binarios con un sustituto local del SDK y del descubrimiento OAuth. Solo selecciona la ruta la primera vez. En el segundo arranque comprueba el desafío 401 local, la misma URL ficticia en Diagnóstico y la conservación de la identidad cifrada. No abre un túnel público.
 
 ## Aceptación coordinada con Dot
 
