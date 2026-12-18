@@ -6,9 +6,23 @@ pub fn scoped() -> bool {
     env::var_os("SESSION_SCHEDULER_ACCESS_FILE").is_some()
 }
 pub fn policy() -> Value {
-    env::var_os("SESSION_SCHEDULER_ACCESS_FILE")
-        .and_then(|p| std::fs::read(p).ok())
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+    let Some(path) = env::var_os("SESSION_SCHEDULER_ACCESS_FILE") else {
+        return json!({"revoked":true});
+    };
+    let contents = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let paths = env::var_os("SESSION_SCHEDULER_WORKSPACES").unwrap_or_default();
+            let workspaces: Vec<_> = env::split_paths(&paths)
+                .filter(|p| p.is_absolute())
+                .filter_map(|p| p.into_os_string().into_string().ok())
+                .collect();
+            return json!({"workspaces":workspaces});
+        }
+        Err(_) => return json!({"revoked":true}),
+    };
+    serde_json::from_slice::<Value>(&contents)
+        .ok()
         .filter(|p| p.is_object() && p.get("revoked").is_none_or(|v| v == false))
         .unwrap_or_else(|| json!({"revoked":true}))
 }
@@ -49,7 +63,7 @@ pub fn permits(name: &str, args: &Value) -> bool {
     let session = || args["session_id"].as_str().is_some_and(allows_session);
     match name {
         "list_sessions" => true,
-        "inspect_session" => session(),
+        "confirm_event" | "inspect_session" => session(),
         "delegate" | "import_session" => {
             grant["start"] == true
                 && resolve_workspace(args).is_some_and(|p| allows_workspace(&grant, &p))
@@ -65,18 +79,9 @@ pub fn permits(name: &str, args: &Value) -> bool {
 }
 pub fn snapshot() -> Value {
     let p = policy();
-    let mut harnesses = Vec::new();
-    for (name, keys) in [
-        ("opencode", &["V2_URL", "OPENCODE_COMMAND"][..]),
-        ("codex", &["CODEX_COMMAND", "ACP_COMMAND"][..]),
-        ("claude", &["CLAUDE_COMMAND"][..]),
-    ] {
-        if keys
-            .iter()
-            .any(|key| env::var_os(format!("SESSION_SCHEDULER_{key}")).is_some())
-        {
-            harnesses.push(name);
-        }
-    }
+    let harnesses: Vec<_> = ["opencode", "codex", "claude"]
+        .into_iter()
+        .filter(|name| native::available(name))
+        .collect();
     json!({"start":p["start"]==true,"continue":p["continue"]==true,"answer":p["answer"]==true,"revoked":p["revoked"]==true,"harnesses":harnesses})
 }

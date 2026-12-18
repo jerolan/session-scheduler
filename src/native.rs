@@ -9,6 +9,14 @@ pub(super) fn available(agent: &str) -> bool {
     }
 }
 
+fn prompt_for<'a>(record: &'a Value, turn: &Value) -> Option<&'a str> {
+    record["messages"]
+        .as_array()?
+        .iter()
+        .find(|m| m["author"] == "Dot" && m["turn_id"] == *turn && m["kind"].is_null())?["text"]
+        .as_str()
+}
+
 fn denied(reason: &str) -> (Value, Option<Launch>) {
     (result(json!({"status":reason}), true), None)
 }
@@ -53,7 +61,7 @@ impl State {
                 if let Some(entry) = record["requests"].get(key) {
                     if record["workspace"] != json!(workspace)
                         || record["agent"] != agent
-                        || entry["prompt"] != prompt
+                        || prompt_for(record, &entry["turn_id"]) != Some(prompt)
                         || entry["follow"] != follow
                         || (follow && record["session_id"] != args["session_id"])
                     {
@@ -85,7 +93,7 @@ impl State {
         let id = row["session_id"].as_str().unwrap().to_owned();
         let tid = Uuid::new_v4().to_string();
         if let Some(key) = request {
-            row["requests"][key] = json!({"turn_id":tid,"prompt":prompt,"follow":follow})
+            row["requests"][key] = json!({"turn_id":tid,"follow":follow})
         }
         for key in [
             "native_cursor",
@@ -133,11 +141,7 @@ pub(super) fn execute(
     };
     let workspace = Path::new(row["workspace"].as_str().unwrap());
     let native = row["native_session_id"].as_str();
-    let prompt = row["messages"]
-        .as_array()
-        .and_then(|a| a.last())
-        .and_then(|v| v["text"].as_str())
-        .unwrap_or_default();
+    let prompt = prompt_for(&row, &row["turn_id"]).unwrap_or_default();
     let emit = |patch: Value| {
         if let Some(q) = patch.get("question") {
             let _gate = FORM_GATE.lock().unwrap();
@@ -163,7 +167,7 @@ pub(super) fn execute(
         }
         true
     };
-    let outcome = match row["agent"].as_str() {
+    let mut outcome = match row["agent"].as_str() {
         Some("opencode") if recover => native
             .ok_or_else(|| "opencode_recovery_required".to_owned())
             .and_then(|n| v2::resume(workspace, n, &tid, &row["question"], emit)),
@@ -179,42 +183,61 @@ pub(super) fn execute(
         Some("opencode") => v2::run(workspace, native, prompt, &tid, emit),
         _ => Err("adapter_unavailable".into()),
     };
-    let (status, reason) = match outcome {
-        Ok(text) => {
-            update(&sessions, &id, |r| {
-                r["result"] = json!(text);
-                if r["messages"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|m| m["turn_id"] == tid && m["author"] == "Agent")
-                {
-                    return;
-                }
-                r["messages"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(json!({"author":"Agent","text":text,"turn_id":tid}));
-                r["restart_blocked"] = json!(false);
-            });
-            ("completed", "end_turn")
+    // A lost acknowledgement can follow an accepted prompt. Only observe the
+    // preassigned native message, never submit the prompt again.
+    for delay in [250, 750, 1500] {
+        if outcome.as_ref().err().map(String::as_str) != Some("opencode_recovery_required") {
+            break;
         }
-        Err(e) if e.ends_with("recovery_required") => {
-            update(&sessions, &id, |r| {
-                r["status"] = json!("recovering");
-                r["restart_blocked"] = json!(true)
-            });
-            return require_recovery(&sessions, events.as_deref(), &id, &tid);
+        thread::sleep(std::time::Duration::from_millis(delay));
+        let Some(current) = sessions.lock().unwrap().get(&id).cloned() else {
+            return;
+        };
+        let Some(session) = current["native_session_id"].as_str() else {
+            break;
+        };
+        if current["turn_id"] != tid
+            || current["native_message_id"] != format!("msg_{tid}")
+            || !access::allows_session(&id)
+        {
+            break;
         }
-        Err(e) if e.ends_with("cancelled") => ("cancelled", "cancelled"),
-        Err(error) => {
-            update(&sessions, &id, |r| {
-                r["unavailable_reason"] = json!(error);
-                r["capabilities"]["continue"] = json!(false)
-            });
-            ("failed", "failed")
-        }
-    };
+        outcome = v2::resume(workspace, session, &tid, &current["question"], emit);
+    }
+    let (status, reason) =
+        match outcome {
+            Ok(text) => {
+                update(&sessions, &id, |r| {
+                    r["result"] = json!(text);
+                    if r["messages"].as_array().unwrap().iter().any(|m| {
+                        m["turn_id"] == tid && m["author"] == "Agent" && m["kind"].is_null()
+                    }) {
+                        return;
+                    }
+                    r["messages"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"author":"Agent","text":text,"turn_id":tid}));
+                    r["restart_blocked"] = json!(false);
+                });
+                ("completed", "end_turn")
+            }
+            Err(e) if e.ends_with("recovery_required") => {
+                update(&sessions, &id, |r| {
+                    r["status"] = json!("recovering");
+                    r["restart_blocked"] = json!(true)
+                });
+                return require_recovery(&sessions, events.as_deref(), &id, &tid);
+            }
+            Err(e) if e.ends_with("cancelled") => ("cancelled", "cancelled"),
+            Err(error) => {
+                update(&sessions, &id, |r| {
+                    r["unavailable_reason"] = json!(error);
+                    r["capabilities"]["continue"] = json!(false)
+                });
+                ("failed", "failed")
+            }
+        };
     finish_turn(
         &sessions,
         events.as_deref(),
@@ -253,9 +276,61 @@ fn question_update(
         if previous["id"] == request && previous["status"] != "pending" {
             return true;
         }
+        let (kind, author, text) = if resolved {
+            (
+                "question.resolved",
+                q["answered_by"].as_str().unwrap_or("OpenCode"),
+                if q["answer"].is_object() {
+                    q["answer"].to_string()
+                } else {
+                    q["status"].as_str().unwrap_or_default().to_owned()
+                },
+            )
+        } else {
+            (
+                "question",
+                "Agent",
+                q["questions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|field| field["question"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )
+        };
+        let messages = row["messages"].as_array_mut().unwrap();
+        if !messages
+            .iter()
+            .any(|m| m["kind"] == kind && m["request_id"] == request && m["turn_id"] == tid)
+        {
+            messages.push(
+                json!({"turn_id":tid,"request_id":request,"kind":kind,"author":author,"text":text}),
+            );
+        }
         row["question"] = q.clone();
+        row["question_event_pending"] = json!(true);
     }
-    events.is_none_or(|e| e.queue_question(id, tid, request, resolved).is_ok())
+    flush_question(sessions, events, id, tid, request, resolved)
+}
+
+fn flush_question(
+    sessions: &Sessions,
+    events: Option<&events::Events>,
+    id: &str,
+    tid: &str,
+    request: &str,
+    resolved: bool,
+) -> bool {
+    if events.is_some_and(|e| e.queue_question(id, tid, request, resolved).is_err()) {
+        return false;
+    }
+    update(sessions, id, |row| {
+        row.as_object_mut()
+            .unwrap()
+            .remove("question_event_pending");
+    });
+    true
 }
 
 impl State {
@@ -291,9 +366,6 @@ impl State {
 
 pub(super) fn restore(state: &State) {
     // Only resume observation of an identified native turn. Never replay a prompt.
-    if !v2::configured() {
-        return;
-    }
     let rows: Vec<_> = state
         .sessions
         .lock()
@@ -302,12 +374,11 @@ pub(super) fn restore(state: &State) {
         .filter(|r| {
             r["native_adapter"] == true
                 && r["agent"] == "opencode"
-                && r["native_session_id"].is_string()
-                && r["native_message_id"].is_string()
-                && matches!(
-                    r["status"].as_str(),
-                    Some("pending_confirmation" | "unknown")
-                )
+                && (r["question_event_pending"] == true
+                    || matches!(
+                        r["status"].as_str(),
+                        Some("pending_confirmation" | "unknown")
+                    ))
         })
         .cloned()
         .collect();
@@ -319,6 +390,31 @@ pub(super) fn restore(state: &State) {
             || state
                 .session_workspace(&state.workspace_trust.lock().unwrap().decisions, &row)
                 .is_err()
+        {
+            continue;
+        }
+        if row["question_event_pending"] == true {
+            let Some(request) = row["question"]["id"].as_str() else {
+                continue;
+            };
+            if !flush_question(
+                &state.sessions,
+                state.events.as_deref(),
+                id,
+                tid,
+                request,
+                row["question"]["status"] != "pending",
+            ) {
+                continue;
+            }
+        }
+        if !v2::configured()
+            || !matches!(
+                row["status"].as_str(),
+                Some("pending_confirmation" | "unknown")
+            )
+            || row["native_message_id"] != format!("msg_{tid}")
+            || !row["native_session_id"].is_string()
         {
             continue;
         }

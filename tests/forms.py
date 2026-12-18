@@ -1,5 +1,7 @@
 """Exercise Dot through HTTP MCP against the OpenCode 2.6.4 wire contract."""
 import json
+import queue
+import sqlite3
 import tempfile
 import threading
 import time
@@ -29,6 +31,9 @@ class OpenCode(BaseHTTPRequestHandler):
             self.data(body)
         elif self.path == server.path + "/prompt":
             server.message = body["id"]
+            if server.lose_ack:
+                self.close_connection = True
+                return
             self.data(dict(id=server.message, sessionID=server.session["id"], type="user"))
         elif self.path == server.path + "/form/frm_color/reply":
             server.state = dict(status="answered", answer=body["answer"])
@@ -95,9 +100,65 @@ class Forms(unittest.TestCase):
     def test_unpersisted_log_uses_message_boundary(self):
         self.exercise_question(None, True)
 
-    def exercise_question(self, native_status, watermark=False):
+    def test_lost_prompt_ack_resumes_without_resending(self):
+        self.exercise_question(None, lose_ack=True)
+
+    def test_restart_replays_pending_question_once_with_read_only_default(self):
+        with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(
+            ("127.0.0.1", 0), http_events.RecoveringReceiver
+        ) as receiver:
+            receiver.attempts = queue.Queue()
+            receiver.recovered = threading.Event()
+            receiver.recovered.set()
+            threading.Thread(target=receiver.serve_forever, daemon=True).start()
+            self.addCleanup(receiver.shutdown)
+            state = Path(root, "state")
+            state.mkdir(mode=0o700)
+            policy = Path(root, "access.json")
+            callback = f"http://127.0.0.1:{receiver.server_port}/callback"
+            env = dict(SESSION_SCHEDULER_ACCESS_FILE=str(policy),
+                       SESSION_SCHEDULER_CALLBACK_URL=callback,
+                       SESSION_SCHEDULER_TEST_LOOPBACK_CALLBACK="1")
+            ids = dict(session_id="session", turn_id="turn")
+            record = dict(ids, native_adapter=True, agent="opencode", workspace=root,
+                          status="completed", messages=[], requests={},
+                          question=dict(id="frm_color", status="answered"))
+            with self.workspace_mcp(state, root, extra=env):
+                pass
+            database = state / "registry" / "sessions.sqlite"
+            with sqlite3.connect(database) as db:
+                db.execute("INSERT INTO sessions VALUES (?,?)", ("session", json.dumps(record)))
+            with self.workspace_mcp(state, root, extra=env) as (rpc, call):
+                self.assertFalse(call("inspect_session", ids)[0])
+                self.assertTrue(call("delegate", dict(prompt="blocked", workspace=root))[0])
+                rpc("events/subscribe", dict(
+                    name="question.resolved", arguments=dict(session_id="session"),
+                    delivery=dict(mode="webhook", url=callback, secret=http_events.SECRET)))
+            # Simulate both crash windows, before enqueue and before clearing
+            # the flag after the first notification has already been delivered.
+            for attempt in range(2):
+                with sqlite3.connect(database) as db:
+                    db.execute("UPDATE sessions SET metadata=?",
+                               (json.dumps(dict(record, question_event_pending=True)),))
+                with self.workspace_mcp(state, root, extra=env) as (_, call):
+                    if not attempt:
+                        status, _, _, event, signed = receiver.attempts.get(timeout=5)
+                        self.assertEqual((status, signed), (200, True))
+                        self.assertEqual(event["data"], dict(ids, request_id="frm_color"))
+                    with self.assertRaises(queue.Empty):
+                        receiver.attempts.get(timeout=1.2)
+                with sqlite3.connect(database) as db:
+                    saved = json.loads(db.execute("SELECT metadata FROM sessions").fetchone()[0])
+                    self.assertNotIn("question_event_pending", saved)
+            with self.workspace_mcp(state, "", extra=env) as (_, call):
+                self.assertEqual(call("list_sessions", {}), (False, []))
+                policy.write_text("{")
+                self.assertTrue(call("list_sessions", {})[0])
+
+    def exercise_question(self, native_status, watermark=False, lose_ack=False):
         with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(("127.0.0.1", 0), OpenCode) as server:
             server.watermark = watermark
+            server.lose_ack = lose_ack
             server.posts = []
             server.polls = 0
             server.state = dict(status="pending")
@@ -118,6 +179,9 @@ class Forms(unittest.TestCase):
                 self.assertEqual(row["question"]["questions"][0]["question"], "Which color?")
                 reply = dict(session_id=ids["session_id"], request_id="frm_color", answer={"color": "red"})
                 self.assertTrue(call("answer_question", reply)[0])
+            with sqlite3.connect(state / "registry" / "sessions.sqlite") as db:
+                saved = json.loads(db.execute("SELECT metadata FROM sessions").fetchone()[0])
+                self.assertEqual(saved["requests"]["start"], dict(turn_id=ids["turn_id"], follow=False))
             if native_status:
                 server.state = dict(status=native_status)
             with self.workspace_mcp(state, "", extra=env) as (_, call):
@@ -147,6 +211,9 @@ class Forms(unittest.TestCase):
                     time.sleep(.05)
                 self.assertEqual(final["status"], "completed", final)
                 self.assertEqual(final["question"]["answered_by"], "Dot")
+                self.assertEqual([(m["author"], m.get("kind"), m["text"]) for m in final["messages"]],
+                                 [("Dot", None, "Choose"), ("Agent", "question", "Which color?"),
+                                  ("Dot", "question.resolved", '{"color":"red"}'), ("Agent", None, "Done")])
                 self.assertEqual(server.posts[2:], [(server.path + "/form/frm_color/reply",
                                                      {"answer": {"color": "red"}})])
 
