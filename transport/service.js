@@ -11,7 +11,7 @@ const listen = (server, port) => new Promise((resolve,reject) => {
   server.listen(port,'127.0.0.1',()=>resolve(server.address().port))
 })
 const strict = () => ({redirect:'error',signal:AbortSignal.timeout(4500)})
-async function oauth(config, vault) {
+export async function oauth(config, vault) {
   const issuer = new URL(config.issuer)
   if (issuer.protocol !== 'https:' || issuer.username || issuer.password || issuer.search || issuer.hash) throw Error()
   const metadataURL = new URL('/.well-known/oauth-authorization-server'+issuer.pathname.replace(/\/$/,''),issuer)

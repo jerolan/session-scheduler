@@ -38,3 +38,33 @@ test('existing secure route separates readiness, bearer rejection and a successf
   assert.equal((await call(bearer)).status,200)
   assert.equal(events.at(-1),'accepted')
 })
+
+test('issuer discovery requires S256 and refresh, and every access token requires PKCE evidence', async t=>{
+  const {oauth} = await import('./service.js')
+  const config = {issuer:'https://issuer.example',subject:'user',clientId:'chatgpt',introspectionClient:'scheduler'}
+  const metadata = {issuer:config.issuer,introspection_endpoint:config.issuer+'/introspect',
+    code_challenge_methods_supported:['S256'], grant_types_supported:['authorization_code','refresh_token']}
+  const vault={getPassword:async()=> 'fixture'}
+  let grant={active:true,grant_id:'grant'}
+  const responses = new Map()
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    assert.equal(options.redirect,'error')
+    if (String(url)===config.issuer+'/.well-known/oauth-authorization-server') return Response.json(metadata)
+    assert.equal(String(url),metadata.introspection_endpoint)
+    return Response.json(responses.get(options.body.get('token')) ?? {active:false})
+  })
+  const introspect=await oauth(config,vault)
+  responses.set('first',grant)
+  assert.equal((await introspect('first')).active,false)
+  grant={...grant,code_challenge_method:'S256'}
+  responses.set('first',grant)
+  assert.equal((await introspect('first')).active,true)
+  responses.delete('first')
+  responses.set('renewed',grant)
+  assert.equal((await introspect('first')).active,false)
+  assert.equal((await introspect('renewed')).grant_id,'grant')
+  responses.delete('renewed')
+  assert.equal((await introspect('renewed')).active,false)
+  metadata.code_challenge_methods_supported=['plain']
+  await assert.rejects(oauth(config,vault))
+})
