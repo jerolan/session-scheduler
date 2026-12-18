@@ -16,5 +16,9 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Adapter installation failed" }
     & "$stage/node.exe" "$stage/adapter/node_modules/@openai/codex/bin/codex.js" --version
     if ($LASTEXITCODE -ne 0) { throw "Bundled Codex CLI failed" }
-    makensis.exe packaging/windows.nsi
+    # NSIS resolves wildcards relative to the script directory and expects Windows separators.
+    $stage = (Resolve-Path -LiteralPath $stage).ProviderPath
+    $output = Join-Path (Split-Path $stage) 'SessionSchedulerSetup.exe'
+    makensis.exe "/DSTAGE=$stage" "/DINSTALLER=$output" (Resolve-Path -LiteralPath 'packaging/windows.nsi').ProviderPath
+    if ($LASTEXITCODE -or !(Test-Path -LiteralPath $output -PathType Leaf)) { throw 'NSIS packaging failed' }
 } finally { Pop-Location }

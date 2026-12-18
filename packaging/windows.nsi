@@ -1,7 +1,7 @@
 Unicode true
 RequestExecutionLevel user
 Name "Session Scheduler"
-OutFile "../target/SessionSchedulerSetup.exe"
+OutFile "${INSTALLER}"
 InstallDir "$LOCALAPPDATA\Programs\Session Scheduler"
 SetCompressor zlib
 Page instfiles
@@ -104,7 +104,7 @@ Section
 
   install:
   SetOutPath "$INSTDIR"
-  File /r "../target/package/*"
+  File /r "${STAGE}\*"
   IfSilent done
   CreateShortCut "$SMPROGRAMS\Session Scheduler.lnk" "$INSTDIR\scheduler-desktop.exe"
   Exec '"$INSTDIR\scheduler-desktop.exe"'
