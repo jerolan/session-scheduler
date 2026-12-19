@@ -1,0 +1,11 @@
+# Recorridos de Session Scheduler
+
+Ejecuta [la verificación local](../SKILL.md) desde la raíz. Cada ficha indica qué comprueba el core con dobles locales y qué queda por verificar con las aplicaciones reales.
+
+| Recorrido | Evidencia local | Comprobación adicional |
+| --- | --- | --- |
+| [Acceso y revocación](access.md) | `dot_access`, `revocation` | Permisos del perfil de Rune y del transporte |
+| [Turnos e historial](sessions.md) | `acceptance`, `http_events` | Sesiones e Historial en Rune |
+| [Cesión de Codex](codex.md) | `native_codex` | Hilo persistente liberado por su propietario |
+| [Preguntas nativas](questions.md) | `forms`, `windows_dot31` | OpenCode V2 y Claude autenticados por separado |
+| [Avisos y acuse](events.md) | `windows_dot31` | Aviso automático en Dot y acuse en Diagnóstico |

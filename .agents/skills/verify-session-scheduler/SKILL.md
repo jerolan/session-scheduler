@@ -1,106 +1,55 @@
 ---
 name: verify-session-scheduler
-description: Verifica Session Scheduler en Windows y el flujo de MCP Events hacia Dot. Úsala para revisar disponibilidad, ejecutar las pruebas existentes o comprobar la suscripción y la entrega de turnos autorizados.
+description: Verifica Session Scheduler por MCP y en Rune para Windows. Úsala para probar permisos, turnos, cesión de Codex, preguntas de OpenCode o Claude, recuperación, avisos de Dot y acuses.
 ---
 
 # Verificar Session Scheduler
 
-## Disponibilidad de solo lectura
+Elige el recorrido en el [mapa](features/README.md). La prueba local ejecuta el core real con agentes y receptor simulados en loopback. La aceptación de Windows exige observar el candidato en Rune, el proveedor correspondiente y Dot.
 
-- Desde el proxy de Windows, lee `AGENTS.md`, comprueba el acceso por
-  `codex-linux` y revisa el estado del worktree indicado. Ejecuta Git y las
-  pruebas de Linux en el repositorio remoto.
-- En Windows, comprueba que el scheduler existente escucha en el puerto de
-  loopback esperado y que su estado local tiene una ACL protegida para el
-  propietario. Comprueba el registro local de Codex Desktop, la configuración
-  del helper de headers y la aprobación de herramientas. Usa el cliente
-  configurado para `initialize`, `tools/list` y `events/list` según la
-  interfaz disponible. En Desktop confirma `list_sessions`, incluso si la
-  lista está vacía. En el catálogo comprueba `turn.completed`.
-- Para la MCP App, comprueba por separado que la app existe en el workspace de
-  ChatGPT y está habilitada para el Dot de la cuenta conectada. Confirma
-  descubrimiento a través del transporte elegido. Con Secure MCP Tunnel,
-  comprueba estado del cliente y asociación y permisos del túnel. Para
-  HTTPS directo, comprueba alcance, confianza TLS y autenticación desde el
-  lado de ChatGPT. [Rutas de conexión](../../../README.md#registro-de-la-mcp-app-en-chatgpt-y-dot)
-- Distingue el bearer del scheduler, la credencial de ejecución del plano de
-  control del túnel, los permisos de Platform y ChatGPT, la aprobación de
-  herramientas y el secreto de firma de cada suscripción. Usa los
-  mecanismos de credenciales existentes. La revisión de disponibilidad
-  termina aquí si solo se autorizó lectura.
+La verificación no autoriza instalar dependencias, corregir producto, contactar servicios externos, enviar mensajes, modificar accesos reales, publicar ni desplegar. Para cada efecto externo exige autorización explícita y un plan de retirada. Si falta una herramienta, identifica versión, destino, red y efectos antes de pedir permiso para instalarla.
 
-## Pruebas existentes
+## Launch
 
-En Linux, usa la toolchain existente. Las pruebas Python requieren el binario
-de depuración y usan fixtures ACP. Ejecuta las pruebas en un entorno aislado de
-la configuración activa, en particular de `SESSION_SCHEDULER_*`.
+Desde el proxy Windows lee `AGENTS.md`. Comprueba `ssh codex-linux 'cd /home/dev/projects/session-scheduler && git status -sb'` y las instrucciones del checkout. Ejecuta lo siguiente en Bash en ese host. Usa la toolchain ya instalada. El directorio de ejecución del usuario debe permitir ejecutar binarios y tener espacio para compilar.
 
-```sh
-cargo test --locked
-cargo build --locked
-python3 tests/acceptance.py -v
-python3 tests/http_events.py -v
+```bash
+cd /home/dev/projects/session-scheduler
+export CARGO_HOME=$HOME/projects/.session-scheduler-tools/cargo RUSTUP_HOME=$HOME/projects/.session-scheduler-tools/rustup
+export PATH=$CARGO_HOME/bin:$HOME/.local/share/mise/installs/node/24.22.0/bin:/usr/bin:/bin
+.agents/skills/verify-session-scheduler/scripts/local.sh
 ```
 
-El smoke test de PowerShell 7 requiere el ejecutable de Windows compilado para
-la revisión bajo prueba y `tests/acp_fixture_windows.rs` compilado como
-ejecutable independiente con el mismo target. Usa las herramientas de
-compilación disponibles y una carpeta temporal para los artefactos de prueba.
-Ejecuta el script existente en Windows, en un proceso separado del runtime,
-sin variables de la instalación activa. El script usa loopback y estado
-desechable. [Smoke test de Windows](../../../tests/windows_private_events_smoke.ps1)
+El script verifica **HEAD**, no cambios de producto sin commit. Exporta ese árbol a una carpeta temporal privada, compila con Cargo bloqueado y sin red y ejecuta cada prueba en un proceso independiente. Los fixtures crean estado vacío, carpetas y puertos efímeros. No necesitan una cuenta ni un daemon previo. No reutilices un perfil personal.
 
-```powershell
-pwsh -NoProfile -File tests/windows_private_events_smoke.ps1 -SchedulerExe <scheduler.exe> -FixtureExe <fixture.exe>
-```
+## Doctor
 
-Registra el resultado de cada suite. Los fixtures comprueban el protocolo, la
-firma, la correlación y, en Windows, la persistencia de la suscripción y la
-ACL. La suscripción real de ChatGPT y su reacción se verifican en los pasos
-siguientes.
+`doctor.log` debe mostrar `HttpEvents.test_authenticated_discovery` y `OK`. Comprueba `initialize`, catálogo de eventos, rechazo de credencial incorrecta y protocolo. El script guarda revisión y huella del ejecutable. Cada arranque HTTP del recorrido Node espera `ping` autenticado del core hijo. Tras cualquier fallo revisa el log, corrige el requisito y vuelve a empezar en limpio.
 
-## Suscripción y challenge
+Para un perfil Windows autorizado, comprueba ruta y versión del ejecutable, ACL privada, PID dueño del puerto loopback y lectura autenticada en Diagnóstico. En el cliente configurado verifica `initialize`, `tools/list`, `events/list` y `list_sessions`. Una lista vacía vale. El perfil limitado de #31 debe ofrecer `answer_question` y `confirm_event`. Si la interfaz queda atascada, restablece solo el ensayo y repite el diagnóstico.
 
-- Usa una suscripción de `turn.completed` de la cuenta conectada en la app.
-  Si ya existe, reúne su evidencia sin resuscribirla. Crea una suscripción de
-  prueba solo con autorización explícita y mediante el flujo nativo de la
-  app. Registra si existía antes de la verificación. Una llamada
-  `events/subscribe` para la misma cuenta, URL, evento y argumentos puede
-  renovar o actualizar una suscripción existente.
-- Registra por separado la confirmación de la suscripción, su ID y
-  `refreshBefore`, y la evidencia disponible del challenge. El scheduler
-  envía un webhook firmado al callback HTTPS y requiere una respuesta
-  satisfactoria que devuelva el challenge. La verificación puede estar en
-  caché. Documenta si viste un challenge nuevo, si hay evidencia previa o
-  si la verificación quedó sin observar. [Challenge de MCP Events](https://developers.openai.com/plugins/build/mcp-events#verify-the-callback)
+## Drive
 
-## Entrega de extremo a extremo
+- Local: `scripts/local.sh` ejecuta los cinco [recorridos](features/README.md) en serie. El nombre `windows_dot31.mjs` no implica una prueba de Windows: sin argumentos de proveedor simula V2 y el receptor. No pases credenciales ni un CLI real a esa variante.
+- Windows: en un entorno de pruebas ya preparado, define `$desktopExe` como la ruta absoluta del candidato y `$trial` como directorio privado nuevo. Desde la raíz del árbol de pruebas, `pwsh -NoProfile -File tests/windows_rune_smoke.ps1 -DesktopExe $desktopExe -EvidenceDir $trial` abre Rune con perfil propio. Para comprobar el historial real usa el perfil del ensayo con un solo propietario. No arranques otro core contra ese estado. Recorre Sesiones, Historial y Diagnóstico en serie.
+- Para Codex Desktop verifica el registro, el helper de headers y la aprobación local. Para Dot verifica cuenta, app, permisos y [ruta de conexión](../../../README.md#registro-de-la-mcp-app-en-chatgpt-y-dot). Sigue el [procedimiento de Windows](../../../docs/dot-windows.md). No redirijas Secure Tunnel ni arranques otro consumidor de su cola. Si solo hay acceso de lectura, termina en Doctor para ese destino.
 
-Solo con autorización explícita para abrir un turno real, pide a Dot que
-delegue en el workspace acordado la respuesta `pong`. Conserva los IDs de
-sesión y turno devueltos por la delegación. Busca el `turn.completed` firmado
-con los mismos IDs, el ID de la suscripción, `eventId` y el motivo de cierre
-`end_turn`. Registra la recepción por la plataforma y si Dot comunica
-`pong` sin una segunda solicitud. Para el caso de fallo de
-[#3](https://github.com/jerolan/session-scheduler/issues/3), usa un turno de
-fallo confirmado autorizado y verifica de forma independiente el motivo
-`failed` con la misma correlación. Si falta evidencia, deja pendiente ese
-criterio. Usa turnos reales autorizados para esta evidencia y limita la
-emisión sintética a los fixtures aislados.
+### Regresión complementaria
 
-## Limpieza y diagnóstico
+En un checkout de ensayo con espacio suficiente y sin configuración del servicio habitual, ejecuta `cargo test --locked --offline` para las pruebas Rust. Para verificar cambios locales sin commit, compila allí con `cargo build --locked --offline` y ejecuta desde esa raíz los comandos Python y Node de [local.sh](scripts/local.sh) con el mismo aislamiento. Registra el diff bajo prueba. No presentes el resultado de HEAD como prueba de esos cambios.
 
-- Con autorización de limpieza, elimina solo la suscripción de prueba
-  creada para esta verificación. Comprueba la cuenta, el ID y el alcance
-  antes de usar el flujo de la app. Si se desconoce el propietario, deja la
-  suscripción intacta. No edites el almacén de suscripciones a mano.
-- Reporta el punto exacto del fallo y la evidencia mínima. Distingue
-  conectividad, auth y descubrimiento, registro de la suscripción,
-  validación saliente de DNS o TLS y challenge, entrega del evento y
-  reacción de Dot. Registra códigos HTTP o JSON-RPC, categorías de error,
-  horas y referencias de correlación. En informes compartidos usa alias
-  consistentes para identificadores privados.
-- Excluye valores de credenciales, headers crudos, firmas, challenges,
-  URLs privadas completas, estado serializado y volcados del entorno. Usa
-  resultados de presencia o validación y categorías de error. Conserva el
-  runtime y las credenciales existentes durante la verificación.
+Para el [smoke test de eventos en Windows](../../../tests/windows_private_events_smoke.ps1), usa PowerShell 7 en un proceso limpio, `$schedulerExe` del candidato y `$fixtureExe` compilado de `tests/acp_fixture_windows.rs` para el mismo destino. Ejecuta `pwsh -NoProfile -File tests/windows_private_events_smoke.ps1 -SchedulerExe $schedulerExe -FixtureExe $fixtureExe`. Comprueba por separado la ACL y persistencia de la suscripción. Este receptor no es Dot.
+
+## Evidence
+
+Conserva la ruta `evidence` del JSON final en Linux. En `$HOME/verify-session-scheduler.*` quedan `revision`, `binary.sha256`, `doctor.log`, un log por suite Python y `windows_dot31.log` con las entregas y el resultado. Comprueba salida cero, casos ejecutados y `status: completed` del turno. Los resultados de fixture no prueban recepción externa.
+
+En Windows guarda fuera del perfil un registro privado de acciones, hora UTC, versión, estado antes y después, IDs correlacionados y efectos observados. Contrasta mensajes con historial nativo y acuse con Rune. Verifica qué modificó incluso un modo de ensayo. Comparte solo alias y categorías de error, nunca credenciales, headers, firmas, challenges, URLs privadas, volcados ni estado completo.
+
+Reporta por recorrido qué se ejecutó, dónde y qué faltó. Identifica la ruta intentada y el requisito ausente. No atribuyas un problema de preparación al producto. Continúa las comprobaciones independientes.
+
+## Cleanup
+
+Los fixtures cierran sus hijos y el script retira su carpeta temporal incluso al fallar. Comprueba que los logs sobreviven y que no quedan procesos del ensayo. Ante una interrupción, identifica el PID por ejecutable, inicio y carpeta antes de cerrarlo. Nunca mates por nombre.
+
+Tras guardar el acuse, retira por el flujo nativo solo las suscripciones creadas y autorizadas para la prueba. Verifica su ausencia, revocación de la conexión de ensayo y retirada de la ruta si corresponde. Conserva las de dueño incierto. No edites el almacén. Cierra únicamente la instancia de ensayo y retira su estado desechable, sin borrar evidencias ni historial nativo. Comprueba que el servicio habitual sigue intacto.
