@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(windows, windows_subsystem = "windows")]
+mod connections;
 mod local;
 mod snapshot;
 mod transport;
@@ -13,6 +14,7 @@ use std::path::Path;
 enum Pane {
     Sessions,
     History,
+    Connections,
     Doctor,
 }
 
@@ -21,6 +23,7 @@ struct State {
     server: Option<Local>,
     rows: Result<Snapshot, &'static str>,
     page: usize,
+    connections: connections::Setup,
 }
 
 impl State {
@@ -30,6 +33,7 @@ impl State {
             server: None,
             rows: Err("Iniciando el servicio local"),
             page: 0,
+            connections: connections::Setup::default(),
         };
         state.refresh();
         state
@@ -43,22 +47,17 @@ impl State {
                 Ok(server) => self.server = Some(server),
                 Err(message) => {
                     self.rows = Err(message);
-                    self.pane = Pane::Doctor;
+                    if self.pane != Pane::Connections {
+                        self.pane = Pane::Doctor;
+                    }
                     return;
                 }
             }
         }
         self.rows = self.server.as_mut().unwrap().list();
-        if self.rows.is_err() {
+        if self.rows.is_err() && self.pane != Pane::Connections {
             self.pane = Pane::Doctor;
         }
-    }
-
-    fn connect(&mut self, mode: &'static str) {
-        if let Some(server) = self.server.as_mut() {
-            server.transport.connect(mode);
-        }
-        self.refresh();
     }
 
     fn show(&mut self, pane: Pane) {
@@ -77,7 +76,7 @@ fn muted(value: impl Into<String>) -> El {
     text(value.into()).font(k.ty.ui).color(k.c.text_muted)
 }
 
-fn button(id: &'static str, title: &'static str, selected: bool, action: fn(&mut State)) -> El {
+fn button_face(id: &'static str, title: &'static str, selected: bool) -> El {
     let k = rune_theme_opencode::kit(true);
     row()
         .key(id)
@@ -94,8 +93,11 @@ fn button(id: &'static str, title: &'static str, selected: bool, action: fn(&mut
             k.c.bg_base
         })
         .hover(k.c.hover)
-        .on_press(action)
         .child(label(title))
+}
+
+fn button(id: &'static str, title: &'static str, selected: bool, action: fn(&mut State)) -> El {
+    button_face(id, title, selected).on_press(action)
 }
 
 fn view(state: &State, _: &mut Cx<State>) -> El {
@@ -138,6 +140,12 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
             |s| s.show(Pane::History),
         ))
         .child(button(
+            "connections",
+            "Conexiones",
+            state.pane == Pane::Connections,
+            |s| s.show(Pane::Connections),
+        ))
+        .child(button(
             "doctor",
             "Diagnóstico",
             state.pane == Pane::Doctor,
@@ -146,6 +154,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
     let title = match state.pane {
         Pane::Sessions => "Sesiones",
         Pane::History => "Historial",
+        Pane::Connections => "Conexiones",
         Pane::Doctor => "Diagnóstico",
     };
     let mut content = col()
@@ -173,6 +182,9 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                 )),
         );
     match &state.rows {
+        _ if state.pane == Pane::Connections => {
+            content = content.child(connections::view(state));
+        }
         Err(message) => {
             content = content
                 .child(label("Servicio local no disponible"))
@@ -180,7 +192,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         }
         Ok(snapshot) if state.pane == Pane::Doctor => {
             content = content
-                .child(label("Scheduler local"))
+                .child(label("Servicio local de Session Scheduler"))
                 .child(text("Operativo").font(k.ty.ui_medium).color(k.c.success.fg))
                 .child(muted(format!(
                     "Lectura autenticada · {} sesiones en el registro",
@@ -189,37 +201,18 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
             let server = state.server.as_ref().unwrap();
             let transport = &server.transport;
             content = content
-                .child(
-                    row()
-                        .gap(8.0)
-                        .child(button(
-                            "open",
-                            "Conectar OpenTunnel",
-                            transport.mode == "open",
-                            |s| s.connect("open"),
-                        ))
-                        .child(button(
-                            "secure",
-                            "Usar Secure MCP Tunnel",
-                            transport.mode == "secure",
-                            |s| s.connect("secure"),
-                        )),
-                )
-                .child(label(format!("Túnel · {}", transport.tunnel)));
+                .child(label(format!("Túnel · {}", transport.tunnel)).w_full().wrap())
+                .child(label(format!("MCP · {}", transport.access)).w_full().wrap())
+                .child(label(format!("Suscripción · {}", transport.subscription)).w_full().wrap());
             if let Some(notice) = transport.notice {
-                content = content.child(muted(notice));
+                content = content.child(muted(notice).w_full().wrap());
             }
             if let Some(url) = &transport.resource {
-                content = content
-                    .child(muted(
-                        "Registra esta URL en ChatGPT con OAuth y habilita la app en Dot.",
-                    ))
-                    .child(label(url))
-                    .child(muted(transport.registration));
+                content = content.child(label(format!("URL MCP · {url}")).w_full().wrap());
             }
-            content = content
-                .child(label(format!("MCP · {}", transport.access)))
-                .child(label(format!("Suscripción · {}", transport.subscription)));
+            if !transport.registration.is_empty() {
+                content = content.child(muted(transport.registration).w_full().wrap());
+            }
             for line in snapshot.doctor() {
                 content = content.child(label(line).w_full().wrap());
             }
@@ -292,6 +285,7 @@ fn main() {
     rune::ensure_el_hooks();
     rune::run(AppSpec::<State> {
         scenes: &[
+            ("connections", |s| s.show(Pane::Connections)),
             ("doctor", |s| s.show(Pane::Doctor)),
             ("history", |s| s.show(Pane::History)),
         ],

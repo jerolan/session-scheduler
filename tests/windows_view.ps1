@@ -3,7 +3,7 @@ using namespace System.Windows.Automation
 param(
     [Parameter(Mandatory)][string]$DesktopExe,
     [Parameter(Mandatory)][string]$Tree,
-    [Parameter(Mandatory)][ValidateSet('sessions','history','doctor')][string]$Scene,
+    [Parameter(Mandatory)][ValidateSet('sessions','history','doctor','connections')][string]$Scene,
     [string]$Actions = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -13,7 +13,9 @@ foreach ($path in @($DesktopExe,$Tree,$env:SCHEDULER_DESKTOP_PROFILE)) {
 }
 $steps = if ($Actions) { $Actions.Split(',') }
 foreach ($key in $steps) {
-    if ($Scene -ne 'doctor' -or $key -notin 'secure','open','refresh') { throw 'Invalid Doctor action' }
+    if (($Scene -eq 'doctor' -and $key -in 'secure','open','refresh') -or
+        ($Scene -eq 'connections' -and $key -in 'dot-connect','dot-review','dot-cancel-draft','refresh')) { continue }
+    throw 'Invalid action for the selected scene'
 }
 
 function Get-RuneElements {
@@ -52,7 +54,11 @@ try {
     $null = Wait-RuneElement -Id 'refresh'
     if ($Scene -ne 'sessions') {
         Invoke-RuneButton $Scene
-        $title = if ($Scene -eq 'history') { 'Historial' } else { 'Diagnóstico' }
+        $title = switch ($Scene) {
+            'history' { 'Historial' }
+            'doctor' { 'Diagnóstico' }
+            'connections' { 'Conexiones' }
+        }
         $null = Wait-RuneElement -Title $title
     }
     foreach ($key in $steps) {
