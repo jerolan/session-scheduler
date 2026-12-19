@@ -11,7 +11,7 @@ def send(**msg):
 
 thread = dict(ephemeral=False, id="native-thread", cwd=os.getcwd(), status=dict(type="idle"), turns=[], model="fixture", modelProvider="openai")
 settings = dict(thread=thread, model="fixture", modelProvider="openai", cwd=os.getcwd(),
-                approvalPolicy="on-request", sandbox=dict(type="readOnly",networkAccess=False))
+                approvalPolicy="on-request", reasoningEffort="medium", disabledPluginIds=[], sandbox=dict(type="readOnly",networkAccess=False))
 for line in sys.stdin:
     req = json.loads(line)
     method, params = req["method"], req["params"]
@@ -28,6 +28,8 @@ for line in sys.stdin:
     elif method == "thread/read":
         tid = params["threadId"]
         assert params == dict(threadId=tid,includeTurns=True)
+        if tid == "second-thread":
+            thread["id"] = tid
         if tid == "wrong-workspace":
             thread.update(id=tid,cwd="/other")
         if tid == "active":
@@ -85,6 +87,11 @@ for line in sys.stdin:
             thread["turns"][-1].update(status="interrupted",completedAt=None)
         elif case == "revoke-resume":
             Path("grant.json").write_text('{"revoked":true}')
+        if case == "model-change": settings["model"] = "other"
+        if case == "provider-change": settings["modelProvider"] = "other"
+        if case == "effort-change": settings["reasoningEffort"] = "high"
+        if case == "sandbox-change": settings["sandbox"]["networkAccess"] = True
+        if case == "approval-change": settings["approvalPolicy"] = "never"
         result = settings
     elif method == "turn/start":
         prompt = params["input"][0]["text"]

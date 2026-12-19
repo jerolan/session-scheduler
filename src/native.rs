@@ -22,21 +22,10 @@ fn denied(reason: &str) -> (Value, Option<Launch>) {
 }
 
 fn can_continue_codex(row: &Value) -> bool {
-    if !access::permits("follow_up", row) {
-        return false;
-    }
-    // An earlier native_run_id also exists on legacy imports. Only the
-    // creation path below may establish ownership without a handoff.
     if row["codex_created"] == true {
-        return true;
+        return access::permits("follow_up", row);
     }
-    row["codex_handoff"].as_str().is_some_and(|released| {
-        row["native_session_id"]
-            .as_str()
-            .and_then(access::codex_handoff)
-            .as_deref()
-            == Some(released)
-    })
+    access::released_session(row)
 }
 
 impl State {
@@ -119,7 +108,13 @@ impl State {
         // Reject a busy or unowned thread before reserving a turn or recording
         // a prompt. Keep the admission lock, but never block registry readers on IO.
         let prepared = if follow && agent == "codex" {
-            if !can_continue_codex(&row) {
+            // A retry with the same key was handled above. A new native head
+            // cannot spend the operator's release of an earlier turn again.
+            if !can_continue_codex(&row)
+                || (row["codex_created"] != true
+                    && row["native_run_id"].is_string()
+                    && row["native_run_id"] != row["codex_handoff"])
+            {
                 return denied("attach_unavailable");
             }
             let Some(head) = row["native_run_id"]
@@ -226,7 +221,13 @@ pub(super) fn execute(
                 r[key] = v.clone()
             }
         }
-        true
+        drop(records);
+        // The initial settings patch is persisted before turn/start. A grant
+        // revoked during that write must still stop the native dispatch.
+        row["agent"] != "codex"
+            || native.is_none()
+            || patch.get("native_settings").is_none()
+            || can_continue_codex(&row)
     };
     let mut outcome = match row["agent"].as_str() {
         Some("opencode") if recover => native

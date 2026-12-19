@@ -597,20 +597,23 @@ impl State {
                         && (r["native_session_id"] == native_id || r["acp_session_id"] == native_id)
                 })
                 .cloned();
+            let Some(release) = access::codex_handoff(native_id, &workspace) else {
+                return result(json!({"status":"attach_unavailable"}), true);
+            };
+            let released = release.turn_id.as_str();
             if let Some(r) = &existing {
                 if r["workspace"] != json!(workspace)
                     || r["native_adapter"] != true
+                    || r["codex_created"] == true
                     || r["archived"] == true
                     || r["restart_blocked"] == true
+                    || r["native_settings"] != release.settings
                     || !matches!(r["status"].as_str(), Some("completed" | "idle"))
                 {
                     return result(json!({"status":"attach_unavailable"}), true);
                 }
-                if r["codex_created"] == true || r["codex_handoff"].is_string() {
-                    if r["codex_created"] != true
-                        && access::codex_handoff(native_id).as_deref()
-                            != r["codex_handoff"].as_str()
-                    {
+                if let Some(known) = r["codex_handoff"].as_str() {
+                    if known != released {
                         return result(json!({"status":"attach_unavailable"}), true);
                     }
                     return result(
@@ -619,9 +622,6 @@ impl State {
                     );
                 }
             }
-            let Some(released) = access::codex_handoff(native_id) else {
-                return result(json!({"status":"attach_unavailable"}), true);
-            };
             if existing
                 .as_ref()
                 .and_then(|r| r["native_run_id"].as_str())
@@ -631,13 +631,15 @@ impl State {
             }
             let authorized = |head: &str| {
                 head == released
-                    && access::permits("import_session", args)
-                    && access::codex_handoff(native_id).as_deref() == Some(head)
+                    && access::codex_handoff(native_id, &workspace).as_ref() == Some(&release)
             };
             let Ok((messages, settings)) = codex::inspect(&workspace, native_id, authorized) else {
                 return result(json!({"status":"attach_unavailable"}), true);
             };
-            if !authorized(&released) {
+            if settings != release.settings {
+                return result(json!({"status":"codex_settings_changed"}), true);
+            }
+            if !authorized(released) {
                 return result(json!({"status":"access_denied"}), true);
             }
             if let Some(old) = existing {
@@ -1545,15 +1547,7 @@ impl State {
             "tools/call" => {
                 let args = &request["params"]["arguments"];
                 let name = request["params"]["name"].as_str().unwrap_or("");
-                if !access::permits(name, args) {
-                    return (
-                        Some(
-                            json!({"jsonrpc":"2.0","id":id,"result":result(json!({"status":"access_denied"}),true)}),
-                        ),
-                        None,
-                    );
-                }
-                let (native_session, legacy_codex_import) = args["session_id"]
+                let (native_session, legacy_codex_import, exact_follow) = args["session_id"]
                     .as_str()
                     .and_then(|id| {
                         sessions.lock().unwrap().get(id).map(|r| {
@@ -1562,10 +1556,23 @@ impl State {
                                 r["agent"] == "codex"
                                     && r["native_id_verified"] == true
                                     && access::scoped(),
+                                (name == "follow_up"
+                                    && r["native_adapter"] == true
+                                    && r["agent"] == "codex"
+                                    && r["codex_created"] != true)
+                                    .then(|| access::released_session(r)),
                             )
                         })
                     })
                     .unwrap_or_default();
+                if !exact_follow.unwrap_or_else(|| access::permits(name, args)) {
+                    return (
+                        Some(
+                            json!({"jsonrpc":"2.0","id":id,"result":result(json!({"status":"access_denied"}),true)}),
+                        ),
+                        None,
+                    );
+                }
                 match name {
                     "follow_up"|"reconnect_session"|"reconcile_session" if legacy_codex_import =>
                         result(json!({"status":"attach_unavailable"}),true),

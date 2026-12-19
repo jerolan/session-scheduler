@@ -144,7 +144,7 @@ impl Server {
         }
     }
 }
-fn settings(reply: &Value) -> Result<Value, String> {
+pub(crate) fn settings(reply: &Value) -> Result<Value, String> {
     if !reply["model"].is_string()
         || !reply["modelProvider"].is_string()
         || !reply["sandbox"]["type"].is_string()

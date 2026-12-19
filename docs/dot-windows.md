@@ -15,7 +15,7 @@ En el perfil elegido por `SCHEDULER_DESKTOP_PROFILE`, guarda `access.json` junto
 }
 ```
 
-La ruta canónica debe coincidir exactamente. `start` permite iniciar e importar, `continue` permite continuar y recuperar, `answer` permite responder formularios. `cancel` y `archive` habilitan esas operaciones para sesiones ACP compatibles. Sin archivo, Rune no concede escrituras ni selecciona carpetas. El MCP de escritorio no acepta aprobar carpetas por chat. Usa reemplazo atómico del archivo para evitar lecturas parciales. Con `{"revoked":true}` se bloquean llamadas de sesión y suscripciones. El proceso retira las suscripciones en su ciclo de entrega y conserva el historial local. Para retirar también la autorización de transporte revoca el enlace en su cliente. El core no administra cuentas externas.
+La ruta canónica debe coincidir exactamente. `start` permite iniciar e importar por las vías generales, `continue` permite continuar y recuperar. Los hilos Codex importados requieren la cesión específica descrita abajo. El permiso `answer` permite responder formularios. `cancel` y `archive` habilitan esas operaciones para sesiones ACP compatibles. Sin archivo, Rune no concede escrituras ni selecciona carpetas. El MCP de escritorio no acepta aprobar carpetas por chat. Usa reemplazo atómico del archivo para evitar lecturas parciales. Con `{"revoked":true}` se bloquean llamadas de sesión y suscripciones. El proceso retira las suscripciones en su ciclo de entrega y conserva el historial local. Para retirar también la autorización de transporte revoca el enlace en su cliente. El core no administra cuentas externas.
 
 El registro SQLite privado guarda mensajes, respuestas, campos de formularios, configuración efectiva de Codex, identidad nativa, estado y claves de reintento de las sesiones nativas. El historial textual de ACP sigue en memoria. Los eventos firmados solo contienen identificadores y, para el cierre, motivo. Consulta el contenido mediante `inspect_session` o en Rune. Mantén el perfil fuera de Git.
 
@@ -24,15 +24,36 @@ El registro SQLite privado guarda mensajes, respuestas, campos de formularios, c
 Configura en el proceso que inicia Rune únicamente los agentes de prueba disponibles. Las variables se leen al arrancar.
 
 - OpenCode V2 usa `SCHEDULER_DESKTOP_V2_URL` con la raíz HTTP de un servidor existente en 127.0.0.1 o [::1] y `SCHEDULER_DESKTOP_V2_PASSWORD` con su secreto local. Usa el usuario opencode. No publiques este puerto. La API 2.6.4 puede entregar solo la marca de sincronización del log. El adaptador consulta también los mensajes desde el ID enviado hasta el siguiente cierre y reconcilia los formularios de la sesión. Se admiten campos simples y multiselección. Los permisos de herramientas se muestran para resolución local. Los formularios externos, ocultos o condicionales no se contestan.
-- Codex usa `SCHEDULER_DESKTOP_CODEX_COMMAND` con la ruta absoluta de codex.exe. Para adjuntar un hilo existente sigue el procedimiento de cesión de abajo. Se comprueban carpeta, identidad, modelo y proveedor. La referencia para sandbox y aprobaciones es la primera respuesta nativa de reanudación. Si cambia, no se envía el turno. Las solicitudes interactivas y aprobaciones no se responden. El adaptador ACP incluido sigue disponible para sesiones propias. Con acceso limitado, una importación de Codex requiere el CLI nativo.
+- Codex usa `SCHEDULER_DESKTOP_CODEX_COMMAND` con la ruta absoluta de codex.exe. Para adjuntar un hilo existente sigue el procedimiento de cesión de abajo. Se comprueban carpeta, identidad, modelo y proveedor. La referencia es la configuración original registrada por el propietario antes de ceder el hilo. Se coteja en la importación y antes de enviar. Las solicitudes interactivas y aprobaciones no se responden. El adaptador ACP incluido sigue disponible para sesiones propias. Con acceso limitado, una importación de Codex requiere el CLI nativo.
 - Claude Code usa `SCHEDULER_DESKTOP_CLAUDE_COMMAND` con la ruta absoluta de claude.exe. El paquete incluye el Agent SDK de TypeScript. El core sin SDK conserva el modo de impresión sin preguntas. No se pueden adjuntar hilos ajenos.
 
 ### Cesión de un hilo Codex
 
 1. El propietario actual debe confirmar el cierre del último turno y dejar de controlar el hilo. Si no puede garantizarse la exclusividad, detente. Un lector secundario de [Codex 0.171.0](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/app-server/src/request_processors/thread_processor.rs#L6559-L6573) puede mostrar `notLoaded` e `interrupted` mientras otro proceso sigue trabajando.
-2. Solo después de la liberación, el operador local registra en `access.json` la relación entre el ID nativo del hilo y el ID de su último turno cerrado. Por ejemplo, añade `"codex_handoffs": {"hilo-nativo": "turno-nativo-cerrado"}` a la política del workspace. Usa los dos ID de Codex. Se mantienen los requisitos de `start` para importar y `continue` para continuar. El cliente MCP no puede otorgarse la cesión.
-3. Llama a `import_session` con `agent` igual a `codex`, `workspace` y `native_session_id`. Antes de reanudar, Scheduler exige un hilo persistente de esa carpeta, historial completo y turnos terminales con ID únicos y fecha de cierre válida. Una lectura vacía, parcial, activa o sin cierre se rechaza. Al reanudar exige estado `idle` e historial idéntico. Si se rechaza la operación, comprueba al propietario y la evidencia antes de volver a intentarlo.
-4. Para `follow_up`, conserva la entrada local de cesión. Scheduler comprueba de nuevo el último turno conocido, la autorización y la configuración efectiva. Después de enviar un turno propio exige su ID nativo en la siguiente lectura. Eliminar la entrada bloquea continuaciones del hilo importado. Los hilos creados por Scheduler se comprueban contra su propio último turno.
+2. En el MCP HTTP autenticado de loopback, el operador habilita únicamente la importación con una entrada de `access.json`. El transporte stdio de Scheduler no ofrece importación. Usa la carpeta canónica y los ID nativos. Registra los nueve campos originales de la respuesta del propietario, incluidos los valores nulos. El siguiente ejemplo es ilustrativo. No reutilices su política para un hilo distinto. Las entradas antiguas que solo indicaban el último turno quedan denegadas.
+
+```json
+{
+  "workspaces": ["C:\\Ensayos\\Orchard"],
+  "codex_handoffs": {
+    "hilo-nativo": {
+      "workspace": "C:\\Ensayos\\Orchard",
+      "turn_id": "ultimo-turno-nativo-cerrado",
+      "settings": {
+        "model": "modelo-original", "modelProvider": "openai",
+        "sandbox": {"type": "readOnly", "networkAccess": false},
+        "approvalPolicy": "on-request", "approvalsReviewer": "user",
+        "reasoningEffort": "medium", "serviceTier": null,
+        "disabledPluginIds": [], "activePermissionProfile": null
+      }
+    }
+  }
+}
+```
+
+3. Llama a `import_session` con `agent` igual a `codex`, `workspace` y `native_session_id`. No concedas `start` ni `continue` para este recorrido. Scheduler comprueba primero que el hilo sea persistente, que los turnos completos tengan ID únicos y fechas terminales válidas y que el último coincida con la cesión. Reanuda sin sobrescribir opciones. Exige estado `idle`, historial idéntico y configuración efectiva igual a la referencia. Si falla, detente. La configuración privada no se devuelve al cliente.
+4. Para autorizar una continuación, el operador añade únicamente `continue_session_id` dentro del mismo objeto de cesión, con el `session_id` devuelto por Scheduler. Actualiza el archivo atómicamente. Envía `follow_up` con ese ID y una clave `request_id` única. Se vuelven a verificar el hilo, turno, carpeta, política y autorización. Tras avanzar el turno nativo, la concesión anterior no permite otro envío. Si hay duda del resultado, consulta primero el estado y conserva la clave para deduplicar.
+5. Retira solo la entrada de ese hilo y conserva el registro. Comprueba que la importación y el reintento con la misma clave se rechazan. La revocación impide nuevos envíos, sin cancelar un turno ya aceptado. No reabras el hilo desde otro cliente sin verificar cierre y liberación.
 
 La entrada local registra la decisión del operador. No es un bloqueo entre procesos ni detiene al propietario anterior. No se debe volver a abrir el hilo en otro cliente mientras Scheduler lo controle. Los registros nativos anteriores sin origen explícito requieren volver a importar con una cesión válida, aunque tengan un turno completado. Scheduler conserva su ID e historial si coinciden la configuración y el último turno conocido. Si cambió la cesión de un registro ya vinculado, se rechaza el cambio. Las importaciones ACP heredadas con acceso limitado no pueden retomar el hilo por una ruta alternativa. No edites el historial para suplir la evidencia.
 

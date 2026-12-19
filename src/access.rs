@@ -64,6 +64,11 @@ pub fn permits(name: &str, args: &Value) -> bool {
     match name {
         "list_sessions" => true,
         "confirm_event" | "inspect_session" => session(),
+        "import_session" if args["agent"] == "codex" => {
+            args["native_session_id"].as_str().is_some_and(|id| {
+                resolve_workspace(args).is_some_and(|path| handoff_in(&grant, id, &path).is_some())
+            })
+        }
         "delegate" | "import_session" => {
             grant["start"] == true
                 && resolve_workspace(args).is_some_and(|p| allows_workspace(&grant, &p))
@@ -79,15 +84,53 @@ pub fn permits(name: &str, args: &Value) -> bool {
 }
 // Only the local operator can attest release by the previous owner. MCP
 // input and a generic workspace grant cannot supply this evidence.
-pub fn codex_handoff(thread: &str) -> Option<String> {
-    let grant = policy();
-    if grant["revoked"] == true {
+#[derive(Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CodexHandoff {
+    workspace: PathBuf,
+    pub turn_id: String,
+    pub settings: Value,
+    continue_session_id: Option<String>,
+}
+
+fn handoff_in(grant: &Value, thread: &str, workspace: &Path) -> Option<CodexHandoff> {
+    let release: CodexHandoff =
+        serde_json::from_value(grant["codex_handoffs"][thread].clone()).ok()?;
+    if grant["revoked"] == true
+        || !allows_workspace(grant, workspace)
+        || !release.workspace.is_absolute()
+        || release.workspace.canonicalize().ok()? != workspace
+        || release.turn_id.trim().is_empty()
+        // Reject old, partial or unrecognized baselines before opening Codex.
+        || codex::settings(&release.settings).ok()? != release.settings
+    {
         return None;
     }
-    grant["codex_handoffs"][thread]
-        .as_str()
-        .filter(|id| !id.trim().is_empty())
-        .map(str::to_owned)
+    Some(release)
+}
+
+pub fn codex_handoff(thread: &str, workspace: &Path) -> Option<CodexHandoff> {
+    handoff_in(&policy(), thread, workspace)
+}
+
+// Only a trusted registry row can bind the second, local grant to a session.
+// Never interpret thread IDs or settings supplied with follow_up as authority.
+pub fn released_session(row: &Value) -> bool {
+    if row["native_adapter"] != true || row["agent"] != "codex" || row["codex_created"] == true {
+        return false;
+    }
+    let (Some(id), Some(thread), Some(workspace)) = (
+        row["session_id"].as_str(),
+        row["native_session_id"].as_str(),
+        row["workspace"].as_str(),
+    ) else {
+        return false;
+    };
+    codex_handoff(thread, Path::new(workspace)).is_some_and(|release| {
+        release.continue_session_id.as_deref() == Some(id)
+            && row["codex_handoff"] == release.turn_id
+            && release.settings == row["native_settings"]
+    })
 }
 
 pub fn snapshot() -> Value {
