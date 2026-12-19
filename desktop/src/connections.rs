@@ -329,7 +329,7 @@ fn consent(state: &mut State, handle: &str, approve: bool) {
 }
 
 fn authorization(state: &State, transport: &Transport) -> El {
-    if transport.authorized {
+    if transport.authorized && transport.consent.is_none() {
         return card("dot-authorization", "2. Autorizar Dot").child(detail("Autorización vigente"));
     }
     let mut panel = card("dot-authorization", "2. Autorizar Dot");
@@ -363,7 +363,7 @@ fn authorization(state: &State, transport: &Transport) -> El {
         let rejected_handle = handle.clone();
         panel = panel
             .child(detail(format!("Código de la solicitud local · {handle}")))
-            .child(note("Verifica que el navegador muestra el mismo código y workspace. Escribe el código que ves en el navegador para aprobar esta solicitud."))
+            .child(note("Verifica que el navegador muestra el mismo código. Escribe el código que ves en el navegador para aprobar esta solicitud."))
             .child(field("dot-browser-code", "Código que muestra el navegador", &state.connections.browser_code,
                 |s| Some(&mut s.connections.browser_code)))
             .child(row().gap(8.0)
@@ -483,7 +483,7 @@ pub(super) fn view(state: &State) -> El {
         .child(detail(format!("Ruta · {route}")))
         .child(detail(format!("Workspace local · {}", transport.workspace)))
         .child(detail(format!("Alcance · {}", transport.scope)))
-        .child(detail(if transport.authorized { "Dot · autorizado" } else { "Dot · sin autorización vigente" }));
+        .child(detail(if transport.authorized && transport.consent.is_none() { "Dot · autorizado" } else { "Dot · sin autorización vigente" }));
     if let Some(destination) = &transport.destination {
         overview = overview.child(show_destination(destination));
     }

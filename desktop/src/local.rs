@@ -65,6 +65,7 @@ fn running_opencode(root: &std::path::Path, core: &mut Command) {
     let Some(system) = env::var_os("SystemRoot") else { return };
     let Ok(output) = Command::new(PathBuf::from(system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
         .args(["-NoProfile", "-NonInteractive", "-Command", include_str!("opencode.ps1")])
+        .env_remove("PSModulePath")
         .creation_flags(0x08000000).stderr(Stdio::null()).output() else {return};
     if !output.status.success() {return;}
     let Ok(text) = std::str::from_utf8(&output.stdout) else {return};
