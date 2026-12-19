@@ -40,6 +40,9 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
+      - name: Check diagnostic discovery and restoration with offline fixtures
+        shell: pwsh
+        run: ./tests/windows_secure_checkpoint_test.ps1
       - uses: actions/setup-node@v6
         timeout-minutes: 5
         with:
