@@ -7,7 +7,9 @@ Run as the Windows user who owns the installations. A path match is evidence of
 association, not proof of ownership or authorization to remove an item. Reports
 use fixed path aliases and omit raw arguments, endpoints, secrets and task names.
 Compare snapshots before and after authorized actions, and verify manual-review
-items separately. -TrialRoot scans only the known relative filesystem layout.
+items separately. The earlier profile directory contains the new Connections
+profile, so only its known files are listed. -TrialRoot scans only the known
+relative filesystem layout.
 #>
 param([string]$TrialRoot)
 $ErrorActionPreference = 'Stop'
@@ -37,6 +39,7 @@ function Get-PathStatus([string]$Root, [string]$Relative, [switch]$Directory) {
 $binaryFiles = @('scheduler-desktop.exe','session-scheduler.exe','node.exe','transport/main.js')
 $stateFiles = @('state/registry/sessions.sqlite','state/registry/sessions.sqlite-wal',
     'state/registry/sessions.sqlite-shm','state/event-subscriptions.json','state/pending-events.json',
+    'state/revoked-event-grants.json',
     'state/trusted-workspaces.json','access.json','connection.json','tunnel.enc')
 $layout = [ordered]@{
     'legacy-service' = @{ Path = 'SessionSchedulerLocal'; Files = $stateFiles + @(
@@ -55,7 +58,9 @@ if ($TrialRoot) {
 $targets = @{}
 $artifacts = @(foreach ($scope in $layout.Keys) {
     $entry = $layout[$scope]
-    [ordered]@{ scope = $scope; artifact = '.'; status = Get-PathStatus $base $entry.Path -Directory }
+    if ($scope -ne 'earlier-profile') {
+        [ordered]@{ scope = $scope; artifact = '.'; status = Get-PathStatus $base $entry.Path -Directory }
+    }
     foreach ($file in $entry.Files) {
         $relative = "$($entry.Path)/$file"
         $status = Get-PathStatus $base $relative
