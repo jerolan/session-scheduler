@@ -1,0 +1,388 @@
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+
+const callback = 'https://chatgpt.com/connector_platform_oauth_redirect'
+const discovery = '/.well-known/oauth-authorization-server'
+const registration = '/oauth/register'
+const authorization = '/oauth/authorize'
+const tokenEndpoint = '/oauth/token'
+const revocation = '/oauth/revoke'
+const grantTypes = ['authorization_code', 'refresh_token']
+const secret = () => randomBytes(32).toString('base64url')
+const digest = value => createHash('sha256').update(value).digest('base64url')
+const now = () => Math.floor(Date.now() / 1000)
+const maxBody = 8192
+const maxRequests = 32
+const maxPending = 16
+const consentLifetime = 300
+const codeLifetime = 60
+const accessLifetime = 3600
+const grantLifetime = 30 * 86400
+const opaque = /^[A-Za-z0-9_-]{43}$/
+const formType = 'application/x-www-form-urlencoded'
+
+class OAuthError extends Error {
+  constructor(error, status = 400) {
+    super(error)
+    this.status = status
+  }
+}
+
+function respond(res, status, body, headers = {}) {
+  res.writeHead(status, {
+    'cache-control': 'no-store',
+    'referrer-policy': 'no-referrer',
+    'x-content-type-options': 'nosniff',
+    ...headers
+  })
+  res.end(body)
+}
+
+function json(res, status, body, headers) {
+  respond(res, status, JSON.stringify(body), {'content-type': 'application/json', ...headers})
+}
+
+function parameters(input) {
+  const params = new URLSearchParams(input)
+  if (new Set(params.keys()).size !== params.size) throw new OAuthError('invalid_request')
+  return params
+}
+
+async function readBody(req, contentType) {
+  if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== contentType) {
+    throw new OAuthError('invalid_request', 415)
+  }
+  if (Number(req.headers['content-length']) > maxBody) throw new OAuthError('invalid_request', 413)
+  let length = 0
+  const chunks = []
+  for await (const chunk of req.iterator({destroyOnReturn: false})) {
+    length += chunk.length
+    if (length > maxBody) throw new OAuthError('invalid_request', 413)
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks).toString('utf8')
+}
+
+function parseRegistration(body) {
+  let metadata
+  try { metadata = JSON.parse(body) } catch { throw new OAuthError('invalid_client_metadata') }
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
+    throw new OAuthError('invalid_client_metadata')
+  }
+  const {redirect_uris: redirects, token_endpoint_auth_method: authMethod = 'none',
+    grant_types: grants = grantTypes, response_types: responses = ['code'], scope = 'mcp'} = metadata
+  if (!Array.isArray(redirects) || redirects.length !== 1 || redirects[0] !== callback) {
+    throw new OAuthError('invalid_redirect_uri')
+  }
+  if (authMethod !== 'none' || !Array.isArray(grants) || !grants.includes('authorization_code') ||
+      grants.some(grant => !grantTypes.includes(grant)) || !Array.isArray(responses) ||
+      responses.length !== 1 || responses[0] !== 'code' || scope !== 'mcp') {
+    throw new OAuthError('invalid_client_metadata')
+  }
+}
+
+export async function createIssuer({config, vault, report = () => {}}) {
+  const {resource, generation} = config
+  const origin = new URL(resource).origin
+  if (!origin.startsWith('https://') || resource !== origin + '/mcp' ||
+      typeof generation !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(generation)) {
+    throw new Error('Invalid OAuth route')
+  }
+  const entry = vault('issuer-' + digest(JSON.stringify([resource, generation])))
+  const stored = await entry.getPassword()
+  let state = stored == null ? {version: 1, client: null, grant: null} : JSON.parse(stored)
+  if (state?.version !== 1) throw new Error('Invalid OAuth state')
+
+  config.issuer = origin
+  config.clientId = 'chatgpt'
+  config.subject = 'local-owner'
+
+  const pending = new Map()
+  const codes = new Map()
+  let saving = Promise.resolve()
+  let requests = 0
+
+  async function save(change) {
+    const next = {...state, ...change}
+    await entry.setPassword(JSON.stringify(next))
+    state = next
+  }
+
+  function serialize(operation) {
+    const result = saving.then(operation)
+    saving = result.catch(() => {})
+    return result
+  }
+
+  async function register(req, res) {
+    parseRegistration(await readBody(req, 'application/json'))
+    await serialize(async () => {
+      // A single public client per route: repeated anonymous registration cannot fill the vault.
+      if (!state.client) await save({client: secret()})
+      json(res, 201, {
+        client_id: state.client, redirect_uris: [callback], token_endpoint_auth_method: 'none',
+        grant_types: grantTypes, response_types: ['code'], scope: 'mcp'
+      })
+    })
+  }
+
+  function redirect(res, request, result, headers) {
+    const url = new URL(callback)
+    url.searchParams.set('iss', origin)
+    if (request.state !== null) url.searchParams.set('state', request.state)
+    for (const [name, value] of Object.entries(result)) url.searchParams.set(name, value)
+    respond(res, 303, '', {location: url.href, ...headers})
+  }
+
+  function prune(entries) {
+    for (const [key, value] of entries) {
+      if (value.expires <= now()) entries.delete(key)
+    }
+  }
+
+  function consentPage(res, handle, message, headers) {
+    respond(res, 200, `<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Connect Dot to Session Scheduler</title>
+<h1>Connect Dot to Session Scheduler</h1>
+<p>${message}</p><p>Request: <code>${handle}</code></p>
+<form method="post" action="${authorization}">
+  <input type="hidden" name="handle" value="${handle}">
+  <button type="submit">Continue to ChatGPT</button>
+</form></html>`, {
+      'content-type': 'text/html; charset=utf-8',
+      'referrer-policy': 'same-origin',
+      'content-security-policy': "default-src 'none'; form-action 'self' https://chatgpt.com; frame-ancestors 'none'; base-uri 'none'",
+      'x-frame-options': 'DENY',
+      ...headers
+    })
+  }
+
+  const consentCookie = handle => '__Host-scheduler-consent-' + handle
+  const cookieOptions = '; Path=/; Secure; HttpOnly; SameSite=Strict'
+
+  function beginConsent(res, params) {
+    const client = params.get('client_id')
+    const request = {client, state: params.get('state'), challenge: params.get('code_challenge')}
+    if (!client || client !== state.client || params.get('redirect_uri') !== callback ||
+        request.state?.length > 1024) throw new OAuthError('invalid_request')
+    if (params.get('response_type') !== 'code') {
+      return redirect(res, request, {error: 'unsupported_response_type'})
+    }
+    if (params.get('resource') !== resource) return redirect(res, request, {error: 'invalid_target'})
+    if (params.has('scope') && params.get('scope') !== 'mcp') {
+      return redirect(res, request, {error: 'invalid_scope'})
+    }
+    if (params.get('code_challenge_method') !== 'S256' || !opaque.test(request.challenge)) {
+      return redirect(res, request, {error: 'invalid_request'})
+    }
+    prune(pending)
+    if (pending.size >= maxPending) return redirect(res, request, {error: 'temporarily_unavailable'})
+    const handle = randomBytes(12).toString('base64url')
+    const browser = secret()
+    pending.set(handle, {...request, browser: digest(browser), expires: now() + consentLifetime})
+    report('consent ' + handle)
+    consentPage(res, handle, 'Compare this request with the one in Session Scheduler. Approve or deny it there, then continue here.', {
+      'set-cookie': `${consentCookie(handle)}=${browser}; Max-Age=${consentLifetime}${cookieOptions}`
+    })
+  }
+
+  async function confirmConsent(req, res) {
+    if (req.headers.origin !== origin) throw new OAuthError('invalid_request')
+    const params = parameters(await readBody(req, formType))
+    const handle = params.get('handle')
+    const request = pending.get(handle)
+    const cookieName = consentCookie(handle) + '='
+    const browser = req.headers.cookie?.split(/; */).find(cookie => cookie.startsWith(cookieName))?.slice(cookieName.length)
+    if (!request || request.expires <= now() || !opaque.test(browser) || digest(browser) !== request.browser) {
+      throw new OAuthError('invalid_request')
+    }
+    if (!request.decision) return consentPage(res, handle, 'Waiting for a decision in Session Scheduler.')
+    prune(codes)
+    if (request.decision === 'approved' && codes.size >= maxPending) {
+      return consentPage(res, handle, 'Too many requests are completing. Try again shortly.')
+    }
+    pending.delete(handle)
+    const headers = {'set-cookie': `${consentCookie(handle)}=; Max-Age=0${cookieOptions}`}
+    if (request.decision === 'denied') return redirect(res, request, {error: 'access_denied'}, headers)
+    const code = secret()
+    codes.set(digest(code), {client: request.client, challenge: request.challenge, expires: now() + codeLifetime})
+    redirect(res, request, {code}, headers)
+  }
+
+  function decide(handle, decision) {
+    const request = pending.get(handle)
+    if (!request || request.expires <= now() || request.decision) return false
+    request.decision = decision
+    return true
+  }
+
+  function newGrant() {
+    return {id: secret(), key: secret(), rotation: 0, expires: now() + grantLifetime}
+  }
+
+  // Authenticate the rotation number so even an older, already rotated token
+  // can revoke its own family without storing an ever-growing list of tokens.
+  function refreshToken(grant, rotation) {
+    const counter = String(rotation)
+    const mac = createHmac('sha256', Buffer.from(grant.key, 'base64url'))
+      .update(counter).digest('base64url')
+    return counter + '.' + mac
+  }
+
+  function refreshRotation(grant, value) {
+    const match = /^(0|[1-9][0-9]{0,14})\.[A-Za-z0-9_-]{43}$/.exec(value)
+    if (!match) return null
+    const rotation = Number(match[1])
+    const expected = refreshToken(grant, rotation)
+    return timingSafeEqual(Buffer.from(value), Buffer.from(expected)) && rotation <= grant.rotation
+      ? rotation : null
+  }
+
+  async function issue(res, grant, previousAccess) {
+    const token = secret()
+    const nowSeconds = now()
+    const expiresIn = Math.min(accessLifetime, grant.expires - nowSeconds)
+    if (expiresIn <= 0) throw new OAuthError('invalid_grant')
+    const access = {hash: digest(token), expires: nowSeconds + expiresIn}
+    await save({grant: {...grant, access, previousAccess}})
+    if (grant.rotation === 0) report('authorized')
+    json(res, 200, {
+      access_token: token, token_type: 'Bearer', expires_in: expiresIn,
+      refresh_token: refreshToken(grant, grant.rotation), scope: 'mcp'
+    }, {pragma: 'no-cache'})
+  }
+
+  async function revokeGrant() {
+    await save({grant: null})
+    report('revoked')
+  }
+
+  function liveGrant() {
+    return state.grant?.expires > now() ? state.grant : null
+  }
+
+  function accessRecord(grant, value) {
+    if (typeof value !== 'string' || !opaque.test(value)) return null
+    const hash = digest(value)
+    return [grant.access, grant.previousAccess].find(access => access?.hash === hash) ?? null
+  }
+
+  async function exchange(res, params) {
+    const type = params.get('grant_type')
+    if (!grantTypes.includes(type)) throw new OAuthError('unsupported_grant_type')
+    if ((type === 'authorization_code' || params.has('resource')) && params.get('resource') !== resource) {
+      throw new OAuthError('invalid_target')
+    }
+    if (params.has('scope') && params.get('scope') !== 'mcp') throw new OAuthError('invalid_scope')
+    if (type === 'authorization_code') {
+      const code = params.get('code')
+      const verifier = params.get('code_verifier')
+      const codeHash = opaque.test(code) ? digest(code) : null
+      const authorizationCode = codes.get(codeHash)
+      if (!authorizationCode || authorizationCode.expires <= now() ||
+          authorizationCode.client !== params.get('client_id') || params.get('redirect_uri') !== callback ||
+          !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier) || digest(verifier) !== authorizationCode.challenge) {
+        throw new OAuthError('invalid_grant')
+      }
+      await issue(res, newGrant(), null)
+      codes.delete(codeHash)
+      return
+    }
+    const grant = liveGrant()
+    const rotation = grant && refreshRotation(grant, params.get('refresh_token'))
+    if (rotation === null) throw new OAuthError('invalid_grant')
+    if (rotation !== grant.rotation) {
+      await revokeGrant()
+      throw new OAuthError('invalid_grant')
+    }
+    await issue(res, {...grant, rotation: rotation + 1}, grant.access)
+  }
+
+  async function tokenRequest(req, res, path) {
+    const params = parameters(await readBody(req, formType))
+    await serialize(async () => {
+      const client = params.get('client_id')
+      if (!client || client !== state.client || req.headers.authorization ||
+          params.has('client_secret') || params.has('client_assertion')) {
+        throw new OAuthError('invalid_client')
+      }
+      if (path === tokenEndpoint) return exchange(res, params)
+      const token = params.get('token')
+      if (!token) throw new OAuthError('invalid_request')
+      const grant = liveGrant()
+      if (grant && (accessRecord(grant, token) || refreshRotation(grant, token) !== null)) await revokeGrant()
+      respond(res, 200, '')
+    })
+  }
+
+  async function introspect(token) {
+    await saving
+    const grant = liveGrant()
+    const access = grant && accessRecord(grant, token)
+    if (!access || access.expires <= now()) return {active: false}
+    return {
+      active: true, iss: origin, sub: config.subject, aud: resource, client_id: config.clientId,
+      token_type: 'Bearer', scope: 'mcp', exp: access.expires, grant_id: grant.id
+    }
+  }
+
+  async function handle(req, res) {
+    const target = req.url ?? ''
+    const mark = target.indexOf('?')
+    const path = mark === -1 ? target : target.slice(0, mark)
+    if (![discovery, registration, authorization, tokenEndpoint, revocation].includes(path)) return false
+    if (target.length > maxBody) {
+      json(res, 414, {error: 'invalid_request'})
+      return true
+    }
+    const methods = path === authorization ? ['GET', 'POST'] : [path === discovery ? 'GET' : 'POST']
+    if (!methods.includes(req.method)) {
+      json(res, 405, {error: 'invalid_request'}, {allow: methods.join(', ')})
+      return true
+    }
+    if (requests >= maxRequests) {
+      json(res, 429, {error: 'temporarily_unavailable'})
+      return true
+    }
+    requests++
+    try {
+      const query = mark === -1 ? '' : target.slice(mark + 1)
+      if (path === authorization && req.method === 'GET') {
+        beginConsent(res, parameters(query))
+        return true
+      }
+      if (query || (path !== authorization && req.headers.origin)) throw new OAuthError('invalid_request')
+      if (path === authorization) {
+        await confirmConsent(req, res)
+        return true
+      }
+      if (path === registration) await register(req, res)
+      else if (path === tokenEndpoint || path === revocation) await tokenRequest(req, res, path)
+      else json(res, 200, {
+        issuer: origin,
+        authorization_response_iss_parameter_supported: true,
+        authorization_endpoint: origin + authorization,
+        token_endpoint: origin + tokenEndpoint,
+        registration_endpoint: origin + registration,
+        revocation_endpoint: origin + revocation,
+        token_endpoint_auth_methods_supported: ['none'],
+        revocation_endpoint_auth_methods_supported: ['none'],
+        code_challenge_methods_supported: ['S256'],
+        grant_types_supported: grantTypes,
+        response_types_supported: ['code'],
+        scopes_supported: ['mcp']
+      })
+    } catch (error) {
+      if (error instanceof OAuthError) json(res, error.status, {error: error.message})
+      else json(res, 503, {error: 'temporarily_unavailable'})
+    } finally {
+      requests--
+    }
+    return true
+  }
+
+  return {
+    handle, introspect,
+    approve: async handle => decide(handle, 'approved'),
+    deny: async handle => decide(handle, 'denied')
+  }
+}
