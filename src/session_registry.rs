@@ -125,6 +125,9 @@ fn load_records(
         );
         if active {
             record["status"] = json!("pending_confirmation");
+            if record["native_adapter"] == true && record["agent"] == "claude" {
+                crate::claude::expire(&mut record);
+            }
         }
         record["restart_blocked"] = json!(active || unresolved);
         if record["native_adapter"] == true {

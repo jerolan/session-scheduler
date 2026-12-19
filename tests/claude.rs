@@ -17,6 +17,7 @@ fn starts_and_resumes_only_the_named_native_session() {
         .success());
     env::set_var("SESSION_SCHEDULER_CLAUDE_COMMAND", &exe);
     assert!(claude::configured());
+    assert!(!claude::interactive());
     let id = Uuid::new_v4().to_string();
     let mut native = String::new();
     let reply = claude::run(&dir, None, "--help\n¿Hola?", &id, |v| {
@@ -86,4 +87,14 @@ fn starts_and_resumes_only_the_named_native_session() {
     env::set_var("SESSION_SCHEDULER_CLAUDE_COMMAND", "claude");
     assert!(!claude::configured());
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_saved_question_cannot_resume_an_expired_callback() {
+    use serde_json::json;
+    let mut row = json!({"turn_id":"lost","question":{"status":"pending","id":"toolu_lost","questions":[{"key":"Color?","options":[{"label":"Blue"}]}]}});
+    claude::expire(&mut row);
+    assert_eq!(row["question"]["status"], "unavailable");
+    assert_eq!(row["capabilities"]["answer"], false);
+    assert!(!claude::submit(&row, &json!({"Color?":"Blue"})));
 }

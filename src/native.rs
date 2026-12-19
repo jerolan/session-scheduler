@@ -88,7 +88,7 @@ impl State {
             }
             old.clone()
         } else {
-            json!({"session_id":Uuid::new_v4(),"agent":agent,"workspace":workspace,"messages":[],"requests":{},"native_adapter":true,"archived":false,"capabilities":{"continue":true,"answer":agent=="opencode","attach":agent=="codex"}})
+            json!({"session_id":Uuid::new_v4(),"agent":agent,"workspace":workspace,"messages":[],"requests":{},"native_adapter":true,"archived":false,"capabilities":{"continue":true,"answer":agent=="opencode" || (agent=="claude" && claude::interactive()),"attach":agent=="codex"}})
         };
         let id = row["session_id"].as_str().unwrap().to_owned();
         let tid = Uuid::new_v4().to_string();
@@ -103,6 +103,9 @@ impl State {
             "stop_reason",
         ] {
             row[key] = Value::Null;
+        }
+        if row["agent"] == "claude" {
+            row["capabilities"]["answer"] = json!(claude::interactive());
         }
         row["turn_id"] = json!(tid);
         row["status"] = json!("running");
@@ -236,6 +239,9 @@ pub(super) fn execute(
             }
             Err(e) if e.ends_with("recovery_required") => {
                 update(&sessions, &id, |r| {
+                    if r["agent"] == "claude" {
+                        claude::expire(r);
+                    }
                     r["status"] = json!("recovering");
                     r["restart_blocked"] = json!(true)
                 });
@@ -291,7 +297,13 @@ fn question_update(
         let (kind, author, text) = if resolved {
             (
                 "question.resolved",
-                q["answered_by"].as_str().unwrap_or("OpenCode"),
+                q["answered_by"]
+                    .as_str()
+                    .unwrap_or(if row["agent"] == "claude" {
+                        "Agent"
+                    } else {
+                        "OpenCode"
+                    }),
                 if q["answer"].is_object() {
                     q["answer"].to_string()
                 } else {
@@ -352,7 +364,7 @@ impl State {
         let Some(row) = self.sessions.lock().unwrap().get(id).cloned() else {
             return result(json!("Session not found"), true);
         };
-        if row["agent"] != "opencode"
+        if !matches!(row["agent"].as_str(), Some("opencode" | "claude"))
             || row["native_adapter"] != true
             || !access::scoped()
             || !access::permits("answer_question", args)
@@ -367,6 +379,18 @@ impl State {
             return result(json!({"status":"already_resolved"}), true);
         }
         let tid = row["turn_id"].as_str().unwrap_or_default();
+        if row["agent"] == "claude" {
+            if args["turn_id"] == row["turn_id"]
+                && row["status"] == "running"
+                && claude::submit(&row, &args["answer"])
+            {
+                return result(
+                    json!({"status":"submitted","request_id":args["request_id"]}),
+                    false,
+                );
+            }
+            return result(json!({"status":"answer_not_accepted"}), true);
+        }
         match forms::answer(&row, args) {
             Ok(q) if question_update(&self.sessions, self.events.as_deref(), id, tid, &q) => {
                 result(q, false)

@@ -25,16 +25,55 @@ Configura en el proceso que inicia Rune únicamente los agentes de prueba dispon
 
 - OpenCode V2 usa `SCHEDULER_DESKTOP_V2_URL` con la raíz HTTP de un servidor existente en 127.0.0.1 o [::1] y `SCHEDULER_DESKTOP_V2_PASSWORD` con su secreto local. Usa el usuario opencode. No publiques este puerto. La API 2.6.4 puede entregar solo la marca de sincronización del log. El adaptador consulta también los mensajes desde el ID enviado hasta el siguiente cierre y reconcilia los formularios de la sesión. Se admiten campos simples y multiselección. Los permisos de herramientas se muestran para resolución local. Los formularios externos, ocultos o condicionales no se contestan.
 - Codex usa `SCHEDULER_DESKTOP_CODEX_COMMAND` con la ruta absoluta de codex.exe. Para adjuntar un hilo inactivo llama a `import_session` con `agent` igual a `codex`, `workspace` y `native_session_id`. Se comprueban carpeta, identidad, modelo y proveedor. La referencia para sandbox y aprobaciones es la primera respuesta nativa de reanudación. Si cambia, no se envía el turno. Las solicitudes interactivas y aprobaciones no se responden. Sin esta variable continúa disponible el adaptador ACP incluido.
-- Claude Code usa `SCHEDULER_DESKTOP_CLAUDE_COMMAND` con la ruta absoluta de claude.exe. El modo de impresión utiliza una sesión con UUID y `--resume` para continuarla. Se deshabilitan las herramientas, los comandos de barra y el acceso MCP del agente. No se ofrecen adjuntar hilos ajenos, resolver preguntas interactivas ni reconciliar un envío ambiguo con otro prompt.
+- Claude Code usa `SCHEDULER_DESKTOP_CLAUDE_COMMAND` con la ruta absoluta de claude.exe. El paquete incluye el Agent SDK de TypeScript. El core sin SDK conserva el modo de impresión sin preguntas. No se pueden adjuntar hilos ajenos.
+
+### Preguntas de Claude
+
+El [contrato de entrada de Anthropic](https://code.claude.com/docs/en/agent-sdk/user-input) permite pausar `query` en `canUseTool` cuando Claude invoca `AskUserQuestion`. El paquete restringe las herramientas a esa operación y rechaza las demás solicitudes. Una aprobación de Bash nunca aparece como formulario. El puente usa stdio privado. No necesita otro puerto.
+
+Para responder se requiere permiso `answer`, la sesión, el turno y el ID de la pregunta activa. Cada clave es el texto exacto de la pregunta. Envía una etiqueta ofrecida o, para multiselección, una lista sin duplicados. Por ejemplo, `{"Color?":"Blue"}`. No se admiten respuestas libres. El SDK recibe las preguntas originales y las respuestas en `updatedInput`. El estado `submitted` indica envío. Solo se registra la respuesta tras recibir un resultado satisfactorio de la herramienta con el mismo ID.
+
+Una continuación tras el cierre usa [resume con el UUID nativo](https://code.claude.com/docs/en/agent-sdk/sessions). Si el proceso muere durante una pregunta, se conserva el historial y el formulario pasa a `unavailable`. No se reconstruye el callback ni se repite el prompt. El permiso para contestar y la capacidad del adaptador son comprobaciones separadas.
+
+En Windows, ejecuta desde un usuario de prueba aislado con el SDK junto al core y el CLI de ensayo firmado.
+
+```powershell
+& "$stage/node.exe" tests/claude_questions.mjs "$stage/session-scheduler.exe" "$trial/claude.exe" --login
+```
+
+Usa solo una cuenta de ensayo autorizada. El argumento opcional `--login` inicia el acceso interactivo en un directorio temporal nuevo antes de arrancar el core. Sin él, se prueba el perfil vacío. El ensayo crea un workspace separado, solicita una pregunta específica, responde Blue únicamente si coinciden el campo y las dos opciones, y exige evidencia del turno, UUID, autor y resultado. No imprime contenido de autenticación. El modo `--fixture` de packaging prueba el SDK y simula el CLI. Ninguno demuestra recepción en Dot.
 
 ## Recorrido y evidencia
 
 1. Comprueba en Diagnóstico el proceso, acceso, suscripción y agentes. Desde Dot suscribe `question.asked`, `question.resolved` y `turn.completed`. Para restringir una suscripción usa `arguments.session_id`. Verifica que el cliente se conectó al perfil correcto descubriendo `answer_question` y `confirm_event`.
 2. Llama a `delegate` con `agent`, `workspace`, `prompt` y una clave única `request_id`. Reutiliza esa clave al reintentar exactamente la misma operación. Para continuar usa `follow_up` con `session_id`, `prompt` y una clave nueva. Sin clave no hay deduplicación de dos solicitudes independientes.
-3. Cuando Dot reciba la pregunta, consulta la sesión. Envía `answer_question` con `session_id`, `turn_id`, el ID del formulario como `request_id` y `answer` como objeto de claves y valores. Verifica el rechazo de otro ID y de una opción inválida. Reinicia con el formulario pendiente antes de contestar. Comprueba que hay una sola respuesta y un solo turno.
+3. Cuando Dot reciba la pregunta, consulta la sesión. Envía `answer_question` con `session_id`, `turn_id`, el ID del formulario como `request_id` y `answer` como objeto de claves y valores. Verifica el rechazo de otro ID y de una opción inválida. Para OpenCode, reinicia con el formulario pendiente antes de contestar. Para Claude, contesta con el callback vivo y ensaya la pérdida del proceso por separado. Comprueba que hay una sola respuesta y un solo turno.
 4. Registra en Dot los ID observados en cada aviso automático. Tras recibirlo, llama a `confirm_event` con `session_id` y `event_id` del aviso. Doctor distingue el acuse explícito del HTTP del receptor. Se aceptan los últimos 32 eventos por suscripción activa y se conserva la confirmación mientras la suscripción exista. El acuse del cliente es una declaración de recepción. La evidencia de aceptación requiere observar el aviso automático en Dot.
 5. Repite con los otros agentes y registra límites. Revoca el acceso de ensayo con entregas pendientes, comprueba el rechazo de lecturas y renovaciones y revisa el historial en Rune. Solo después de la aceptación atribuye y retira los recursos temporales.
 
 ## Prueba local sin credenciales personales
 
 `node tests/windows_dot31.mjs <scheduler.exe>` crea un perfil temporal, simula la API V2, reinicia el core y verifica tres webhooks firmados y un acuse simulado. Añade la ruta de OpenCode como segundo argumento para usar el ejecutable real, o bien `codex <codex.exe>` o `claude <claude.exe>`. Se usan directorios temporales y un receptor loopback. Revisa el campo `status`. Un turno fallido también genera un aviso. Ninguna de estas variantes certifica recepción en Dot.
+
+## Aceptación con el Secure Tunnel existente
+
+El [cliente de Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) recoge solicitudes y las dirige al servidor configurado. En el entorno observado, v0.0.21 tiene un único destino MCP habitual, sin canal separado de ensayo. El cliente admite destinos por canal, pero añadir otro exige configuración y encaminamiento adicionales. Un segundo consumidor de la misma cola no garantiza qué versión atenderá cada llamada. No lo arranques.
+
+Con el enlace intacto se puede verificar la continuidad del servicio habitual y realizar las pruebas del candidato por stdio. Los avisos del hilo de implementación solo acreditan el servicio habitual. El catálogo previo carece de `answer_question` y `confirm_event`. Para atribuir un aviso al candidato exige también una sesión creada en su perfil y los mismos ID de turno y evento en Rune y Dot. El HTTP del receptor por sí solo es insuficiente.
+
+### Punto de control local
+
+Desde PowerShell guarda la salida de `tests/windows_secure_checkpoint.ps1` en un JSON privado nuevo y vuelve a ejecutar el script con `-Baseline <ruta>`. Comprueba los listeners loopback de Scheduler y diagnóstico, PID, inicio, huellas de ambos binarios y del lanzador, readiness y métricas. Compara dos muestras para verificar que avanza el último sondeo y que cola y ocupación están a cero. El script carece de acceso al contenido de configuración del cliente y no verifica el destino MCP efectivo. El JSON sirve para comparar, no para arrancar el servicio ni recuperar secretos.
+
+### Transición condicionada a autorización explícita
+
+Antes de reservar tiempo, exige ensayos autenticados satisfactorios de los agentes que se van a probar, catálogo y suscripción compatibles, perfil de prueba con permisos mínimos y referencias de autenticación independientes. El operador debe poder iniciar exclusivamente el cliente original con su configuración intacta y comprobar el destino original. Sin ese mecanismo verificado, no empieces. No copies encabezados ni reutilices credenciales personales. No cambies rutas ni ejecutes dos consumidores simultáneos.
+
+Si se autoriza un cambio temporal del destino del único cliente, reserva hasta 20 minutos para un recorrido preparado. Durante el cambio los avisos habituales pueden interrumpirse. No lo hagas mientras haya turnos o entregas habituales pendientes.
+
+1. Minutos 0–2. Congela nuevas solicitudes, verifica el punto de control, la ausencia de turnos activos y el drenaje durante el plazo de 120 segundos. Aborta ante actividad o cambios.
+2. Minutos 2–5. Mantén el Scheduler anterior en ejecución. El operador cambia solo el cliente al destino de ensayo ya preparado y su referencia de acceso. Verifica readiness, catálogo, perfil y suscripción antes de delegar. Si el catálogo está en caché o exige cambiar el conector, vuelve al estado original.
+3. Minutos 5–15. Ejecuta el recorrido anterior. Registra la correlación de pregunta, respuesta, cierre y acuse. Ante cualquier discrepancia, o a más tardar en el minuto 15, comienza el retorno. No reenvíes operaciones ambiguas.
+4. Minutos 15–20. Restablece el cliente original por su mecanismo de inicio y sus referencias intactas. Comprueba el destino original, ejecuta el script con `-Baseline <ruta> -AfterRestore` (solo permite cambiar PID e inicio del cliente), verifica avance del sondeo, catálogo habitual y el siguiente cierre habitual en Dot. Si no se confirma, reporta la recuperación pendiente. No retires recursos.
+
+El límite de tiempo acota el ensayo. La aceptación de otros agentes y la retirada de recursos de #37 quedan pendientes hasta tener evidencia y autorización suficientes.

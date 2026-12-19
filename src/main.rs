@@ -1475,7 +1475,7 @@ impl State {
                     catalog["tools"][0]["inputSchema"]["properties"]["agent"]["enum"] =
                         json!(["codex", "opencode", "claude"]);
                     catalog["tools"].as_array_mut().unwrap().push(json!({
-                        "name":"answer_question","description":"Answer a pending native form using its field keys. Cannot approve tools.",
+                        "name":"answer_question","description":"Answer a pending native form using its field keys. Claude requires turn_id. Cannot approve tools.",
                         "inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"turn_id":{"type":"string"},"request_id":{"type":"string"},"answer":{"type":"object"}},"required":["session_id","request_id","answer"],"additionalProperties":false}
                     }));
                 }
