@@ -43,7 +43,7 @@ fn profile() -> Result<PathBuf, &'static str> {
     let base = env::var_os("HOME").map(|p| PathBuf::from(p).join("Library/Application Support"));
     Ok(base
         .ok_or("Revisa el perfil de usuario.")?
-        .join("Session Scheduler"))
+        .join("Session Scheduler").join("Connections"))
 }
 
 fn key() -> Result<String, &'static str> {
@@ -51,6 +51,27 @@ fn key() -> Result<String, &'static str> {
     getrandom::fill(&mut bytes)
         .map_err(|_| "Reinicia la aplicación para generar el acceso local.")?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+#[cfg(windows)]
+fn running_opencode(root: &std::path::Path, core: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    if env::var_os("SCHEDULER_DESKTOP_V2_URL").is_some() || env::var_os("SCHEDULER_DESKTOP_V2_PASSWORD").is_some() { return; }
+    let Some(policy) = fs::read(root.join("access.json")).ok()
+        .and_then(|data| serde_json::from_slice::<serde_json::Value>(&data).ok()) else { return };
+    if policy["revoked"] == true || policy["connection"]["nativeOpenCode"] != true {return;}
+    // An unavailable native service must not silently switch to the legacy CLI.
+    core.env("SESSION_SCHEDULER_V2_URL", "");
+    let Some(system) = env::var_os("SystemRoot") else { return };
+    let Ok(output) = Command::new(PathBuf::from(system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+        .args(["-NoProfile", "-NonInteractive", "-Command", include_str!("opencode.ps1")])
+        .creation_flags(0x08000000).stderr(Stdio::null()).output() else {return};
+    if !output.status.success() {return;}
+    let Ok(text) = std::str::from_utf8(&output.stdout) else {return};
+    let mut lines = text.lines();
+    if let (Some(url), Some(password), None) = (lines.next(), lines.next(), lines.next()) {
+        core.env("SESSION_SCHEDULER_V2_URL",url).env("SESSION_SCHEDULER_V2_PASSWORD",password);
+    }
 }
 
 impl Local {
@@ -127,6 +148,7 @@ impl Local {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
+            running_opencode(&root, &mut command);
             command.creation_flags(0x08000000);
         }
         drop((read, mcp, guard));

@@ -42,3 +42,20 @@ test('public MCP requires a live grant for this user, client, resource and scope
   assert.equal((await request()).status,401)
   assert.equal(calls,1)
 })
+
+test('only a successful session listing proves Dot can read; the admin endpoint stays private', async t=>{
+  const config={resource:'secure',clientId:'dot',subject:'owner'}
+  const reports=[]
+  let reply={jsonrpc:'2.0',id:1,result:{isError:true,content:[{type:'text',text:'[]'}]}}
+  const server=ingress(config,async()=>({active:true,client_id:'dot',sub:'owner',aud:'secure',token_type:'bearer',scope:'mcp',exp:Math.floor(Date.now()/1000)+30}),async()=>Response.json(reply),s=>reports.push(s))
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
+  t.after(()=>server.close())
+  const send=(name,path='/mcp')=>fetch(`http://127.0.0.1:${server.address().port}${path}`,{method:'POST',headers:{authorization:'Bearer test','content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name}})})
+  assert.equal((await send('list_sessions','/revoke-grant')).status,404)
+  await send('list_sessions')
+  reply.result.isError=false
+  await send('list_providers')
+  assert.ok(!reports.includes('read_verified'))
+  await send('list_sessions')
+  assert.equal(reports.at(-1),'read_verified')
+})

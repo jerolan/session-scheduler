@@ -382,6 +382,13 @@ export async function createIssuer({config, vault, report = () => {}}) {
 
   return {
     handle, introspect,
+    clear: () => serialize(async()=>{
+      await entry.deletePassword()
+      state = {version:1,client:null,grant:null}
+      pending.clear()
+      codes.clear()
+    }),
+    active: () => Boolean(liveGrant()),
     approve: async handle => decide(handle, 'approved'),
     deny: async handle => decide(handle, 'denied')
   }

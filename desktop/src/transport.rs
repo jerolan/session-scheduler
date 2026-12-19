@@ -1,3 +1,4 @@
+use serde_json::{Value,json};
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
@@ -14,6 +15,14 @@ pub struct Transport {
     pub subscription: &'static str,
     pub registration: &'static str,
     pub resource: Option<String>,
+    pub workspace:String,
+    pub scope:String,
+    pub phase:String,
+    pub consent:Option<String>,
+    pub verified:bool,
+    pub authorized:bool,
+    pub destination:Option<String>,
+    managed:bool,
     directory: PathBuf,
     port: u16,
     guard: u16,
@@ -25,6 +34,8 @@ pub struct Transport {
 impl Transport {
     pub fn new(directory: PathBuf, port: u16, guard: u16, key: String) -> Self {
         let mut transport = Self {
+            workspace:String::new(),scope:String::new(),phase:"local".into(),
+            consent:None,verified:false,authorized:false,destination:None,managed:false,
             directory,
             port,
             guard,
@@ -39,24 +50,139 @@ impl Transport {
             process: None,
             events: None,
         };
-        if let Ok(mode) = fs::read_to_string(transport.directory.join("route")) {
-            match mode.as_str() {
-                "open" => transport.connect("open"),
-                "secure" => transport.connect("secure"),
-                _ => {}
-            }
+        if let Some(policy)=fs::read(transport.directory.join("access.json")).ok()
+            .and_then(|b|serde_json::from_slice::<Value>(&b).ok()) {
+            transport.restore(&policy);
         }
         transport
     }
 
+    fn save_policy(&self, policy: &Value) -> std::io::Result<()> {
+        let file = self.directory.join("access.json");
+        let tmp = self.directory.join("access.json.new");
+        fs::write(&tmp, serde_json::to_vec(policy)?)?;
+        fs::rename(tmp, file)
+    }
+
+    pub fn publish(&mut self, input: Value) {
+        if !self.mode.is_empty() { return; }
+        let workspace = PathBuf::from(input["workspace"].as_str().unwrap_or_default());
+        if !workspace.is_absolute() || !workspace.is_dir() {
+            self.notice = Some("Selecciona una carpeta local existente con ruta absoluta.");
+            return;
+        }
+        let mode = input["mode"].as_str().unwrap_or_default();
+        let Ok(random) = getrandom::u64().and_then(|hi| getrandom::u64().map(|lo| ((hi as u128)<<64) | lo as u128)) else { self.notice = Some("No se pudo crear la conexión."); return };
+        let mut config = json!({"mode":mode,"nativeOpenCode":input["nativeOpenCode"]==true,"generation":format!("{random:032x}")});
+        if mode == "https" || mode == "secure" {
+            let port = input.get("port").map_or(49211, |v| v.as_u64().unwrap_or(0));
+            if !(1..=65535).contains(&port) || port == self.port as u64 || port == self.guard as u64 {
+                self.notice = Some("Elige otro puerto para el ingreso MCP."); return;
+            }
+            config["port"] = json!(port);
+            if mode == "https" {
+                let url = input["resource"].as_str().unwrap_or_default().trim().to_ascii_lowercase();
+                let host = url.strip_prefix("https://").and_then(|u|u.strip_suffix("/mcp")).unwrap_or_default();
+                if !host.contains('.') || host.len()>253 || host.ends_with(".trycloudflare.com")
+                    || host.ends_with(".localhost") || host.ends_with(".local") || host.parse::<std::net::IpAddr>().is_ok()
+                    || !host.bytes().all(|b|b.is_ascii_alphanumeric() || b==b'.' || b==b'-') {
+                    self.notice = Some("Usa una URL pública estable como https://mcp.ejemplo.com/mcp, sin credenciales."); return;
+                }
+                config["resource"]=json!(url);
+            } else {
+                let ready = input["readyPort"].as_u64().unwrap_or_default();
+                let name = input["platformWorkspace"].as_str().unwrap_or_default().trim();
+                if !(1..=65535).contains(&ready) || ready == port || name.is_empty() || name.len()>128
+                    || name.chars().any(char::is_control) || name.starts_with("sk-") {
+                    self.notice = Some("Comprueba el workspace de Platform y los dos puertos distintos."); return;
+                }
+                config["readyPort"]=json!(ready);
+                config["platformWorkspace"]=json!(name);
+            }
+        } else if mode != "open" { return; }
+        let policy = json!({"workspaces":[workspace],"connection":config,
+            "start":input["start"]==true,"continue":input["continue"]==true,"answer":input["answer"]==true});
+        if self.save_policy(&policy).is_err() {
+            self.notice=Some("No se guardó el alcance. No se publicó nada."); return;
+        }
+        self.restore(&policy);
+    }
+
+    fn restore(&mut self, policy: &Value) {
+        if policy.get("revoked").is_some_and(|v|v!=false) { self.phase="revoked".into(); return; }
+        let config=&policy["connection"];
+        self.mode=match config["mode"].as_str() {
+            Some("open")=>"open",Some("https")=>"https",Some("secure")=>"secure",_=>return,
+        };
+        self.workspace=policy["workspaces"][0].as_str().unwrap_or_default().into();
+        let mut rights=vec!["leer"];
+        for (key,name) in [("start","iniciar"),("continue","continuar"),("answer","responder")] {
+            if policy[key]==true {rights.push(name)}
+        }
+        self.scope=rights.join(", ");
+        if let Some(name)=config["platformWorkspace"].as_str() { self.scope.push_str(&format!(" · Platform: {name}")); }
+        self.destination=config["port"].as_u64().map(|p|format!("http://127.0.0.1:{p}/mcp"));
+        self.resource=config["resource"].as_str().map(String::from);
+        self.managed=true;
+        self.retry();
+    }
+
+    pub fn retry(&mut self) {
+        if self.mode.is_empty() {return;}
+        self.notice=None;
+        if self.process.is_some() {
+            self.control("check", ""); return;
+        }
+        self.phase="publishing".into();
+        self.tunnel="Comprobando conexión";
+        if self.launch().is_err() {
+            self.stop(); self.phase="failed".into();
+            self.notice=Some("No arrancó el transporte. Revisa la instalación.");
+        }
+    }
+
+    pub fn revoke(&mut self) {
+        if self.save_policy(&json!({"revoked":true})).is_err() {
+            self.stop();
+            self.phase="failed".into();
+            self.notice=Some("Transporte detenido. No se guardó la revocación. Reintenta antes de cerrar.");
+            return;
+        }
+        if self.process.is_some() { self.control("revoke", ""); }
+        self.stop();
+        self.mode="";
+        self.managed=false;
+        self.workspace.clear(); self.scope.clear();
+        self.resource=None; self.destination=None; self.consent=None;
+        self.authorized=false; self.verified=false;
+        self.tunnel="Local"; self.access="Revocado"; self.subscription="Sin acceso";
+        self.phase="revoked".into(); self.notice=None;
+    }
+
+    fn control(&mut self, action:&str, handle:&str) {
+        let msg=json!({"action":action,"handle":handle});
+        if !self.process.as_mut().and_then(|p|p.stdin.as_mut()).is_some_and(|pipe|writeln!(pipe,"{msg}").is_ok()) {
+            self.notice=Some("No hay conexión con el transporte. Actualiza y reintenta.");
+        }
+    }
+    pub fn approve(&mut self, handle:&str) { self.control("approve",handle); }
+    pub fn deny(&mut self, handle:&str) { self.control("deny",handle); }
+    pub fn copy_bearer(&mut self) { if self.mode=="secure" { self.control("copy",""); } }
+
     pub fn stop(&mut self) {
         if let Some(mut child) = self.process.take() {
+            drop(child.stdin.take());
+            for _ in 0..20 {
+                if matches!(child.try_wait(),Ok(Some(_))) {break;}
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
             let _ = child.kill();
             let _ = child.wait();
         }
         self.events = None;
     }
 
+    #[cfg(test)]
     pub fn connect(&mut self, mode: &'static str) {
         let settings = fs::read(self.directory.join("connection.json"))
             .ok()
@@ -132,7 +258,7 @@ impl Transport {
         }
         self.process = Some(command.spawn()?);
         let child = self.process.as_mut().unwrap();
-        let init = serde_json::json!({"directory":self.directory,"mode":self.mode,"port":self.port,"guardPort":self.guard,"key":self.key});
+        let init = serde_json::json!({"directory":self.directory,"mode":self.mode,"port":self.port,"guardPort":self.guard,"key":self.key,"managed":self.managed});
         writeln!(child.stdin.as_mut().unwrap(), "{init}")?;
         let output = BufReader::new(child.stdout.take().unwrap());
         let (tx, rx) = mpsc::channel();
@@ -152,6 +278,25 @@ impl Transport {
         if let Some(events) = &self.events {
             for event in events.try_iter() {
                 match event.as_str() {
+                    "authorized" => {self.authorized=true; self.phase="verify".into(); self.consent=None; self.access="Autorizado · falta comprobar lectura";}
+                    "read_verified" => {self.authorized=true;self.verified=true;self.phase="manage".into();self.access="Lectura MCP comprobada";}
+                    "verified" => {self.tunnel="HTTPS verificado";self.notice=None;if !self.authorized {self.phase="authorize".into();}}
+                    "tls_failed"|"auth_failed"|"wrong_ingress"|"unreachable"|"identity_missing" => {
+                        self.phase="failed".into();
+                        self.notice=Some(match event.as_str(){
+                            "tls_failed"=>"Revisa el certificado TLS del proxy.",
+                            "auth_failed"=>"El proxy no devuelve el desafío OAuth de Session Scheduler.",
+                            "wrong_ingress"=>"El proxy no apunta al ingreso de esta aplicación.",
+                            "identity_missing"=>"Falta la identidad de OpenTunnel. No se registró otro hostname.",
+                            _=>"Dot necesita una URL HTTPS pública y alcanzable.",
+                        });
+                    }
+                    "revoked" => {self.authorized=false;self.verified=false;self.phase="authorize".into(); self.access="Autorización revocada"; self.consent=None;}
+                    "copied" => self.notice=Some("Credencial copiada. Pégala solo en ChatGPT y limpia el portapapeles."),
+                    "control_failed"=>self.notice=Some("La solicitud ya no está disponible. Actualiza la conexión."),
+                    "consent_closed"=>self.consent=None,
+                    line if line.starts_with("consent ") => self.consent=Some(line[8..].to_owned()),
+                    "credential_required" if self.managed => self.notice=Some("No se puede acceder al almacén de credenciales de Windows."),
                     "credential_required" => {
                         self.notice = Some(match self.mode {
                             "secure" => {
@@ -172,14 +317,14 @@ impl Transport {
                     "oauth_challenge" => {
                         self.access = "OAuth solicitado · pendiente de autorización"
                     }
-                    "connected" => self.tunnel = "Enlazado",
+                    "connected" => {self.tunnel = "Enlazado";if !self.authorized {self.phase="authorize".into();}},
                     "unsubscribed" => self.subscription = "Suscripción retirada",
-                    "disconnected" | "reconnecting" => self.tunnel = "Revisa la conexión del túnel",
+                    "disconnected" | "reconnecting" => { self.phase="failed".into(); self.tunnel = "Revisa la conexión del túnel"; },
                     "denied" if self.mode == "secure" => {
                         self.access = "Acceso rechazado · revisa el bearer de Secure MCP Tunnel"
                     }
                     "denied" => self.access = "Acceso rechazado · vuelve a enlazar la app",
-                    "accepted" => self.access = "Solicitud MCP autorizada",
+                    "accepted" => { self.authorized=true; if !self.verified {self.phase="verify".into();self.access = "Solicitud MCP autorizada";} },
                     "core_rejected" => self.access = "Solicitud rechazada por el Scheduler",
                     "unavailable" => self.access = "Revisa el proveedor de autorización",
                     "subscribed" => {
@@ -201,11 +346,13 @@ impl Transport {
             .is_some_and(|p| !matches!(p.try_wait(), Ok(None)))
         {
             self.stop();
+            self.phase="failed".into(); self.consent=None; self.verified=false; self.authorized=false;
             self.tunnel = match self.mode {
                 "secure" => {
                     "Revisa los puertos y el cliente externo. Vuelve a pulsar Usar Secure MCP Tunnel."
                 }
-                _ => "Revisa el emisor OAuth y la red. Vuelve a pulsar Conectar OpenTunnel.",
+                "https" => "Revisa la URL y el puerto local. Reintenta la conexión.",
+                _ => "Revisa el almacén de credenciales y la red. Reintenta OpenTunnel.",
             };
             self.access = "Sin conexión";
             self.resource = None;
@@ -227,6 +374,27 @@ mod tests {
     fn test_transport() -> Transport {
         let root = std::env::temp_dir().join(format!("scheduler-{}", getrandom::u64().unwrap()));
         Transport::new(root, 0, 0, String::new())
+    }
+
+    #[test]
+    fn local_by_default_and_revocation_survives_restart() {
+        let mut app = test_transport();
+        let root = app.directory.clone();
+        fs::create_dir(&root).unwrap();
+        assert_eq!(app.mode, "");
+        assert!(!root.join("access.json").exists());
+        app.publish(serde_json::json!({"mode":"https","resource":"https://secret@host.example/mcp","workspace":root}));
+        assert!(!root.join("access.json").exists());
+        app.publish(serde_json::json!({"mode":"https","resource":"https://host.example/mcp","workspace":root,"start":true}));
+        let policy = || serde_json::from_slice::<serde_json::Value>(&fs::read(root.join("access.json")).unwrap()).unwrap();
+        assert_eq!(policy()["start"], true);
+        assert_eq!(policy()["answer"], false);
+        assert_eq!(app.destination.as_deref(),Some("http://127.0.0.1:49211/mcp"));
+        app.revoke();
+        assert_eq!(policy(),serde_json::json!({"revoked":true}));
+        let next = Transport::new(root.clone(),0,0,String::new());
+        assert_eq!(next.mode, "");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -1,4 +1,6 @@
-import { createHmac, createHash, timingSafeEqual } from 'node:crypto'
+import { createHmac, createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { identityStore } from './profile.js'
 import { authorized, ingress } from './ingress.js'
@@ -94,15 +96,45 @@ function deliveryGuard({key, secureBearer, grants, accessEntry, introspect, conf
 }
 
 export async function start({directory,mode,port,key,guardPort}, config, vault, report, create) {
-  if (!config || !['open','secure'].includes(mode)) throw Error()
+  if (!config || !['open','https','secure'].includes(mode)) throw Error()
+  const managed = /^[a-f0-9]{32}$/.test(config.generation ?? '')
+  const generation = config.generation
+  const own = mode === 'https'
+  if (own && !managed) throw Error()
+  let issuer, probe, nonce, lastGrant
+  const controls = {}
+  const grantEntry = () => vault('grant-'+generation)
+  async function forget() {
+    const id = lastGrant ?? await grantEntry().getPassword()
+    if (!id) return
+    const response = await fetch('http://127.0.0.1:'+port+'/revoke-grant', {
+      ...strict(),method:'POST',headers:{authorization:'Bearer '+key,'content-type':'application/json'},
+      body:JSON.stringify({grant:id})
+    })
+    if (!response.ok) throw Error()
+    if (!secure) await accessEntry(id).deletePassword()
+    await grantEntry().deletePassword()
+    grants.delete(id)
+    lastGrant = undefined
+  }
+  if (managed) controls.revoke = async()=>{
+    gateway.close()
+    gateway.closeAllConnections()
+    await forget()
+    if (secure) await vault('secure-'+generation).deletePassword()
+    else await issuer.clear()
+  }
   const secure = mode === 'secure'
   let client
   let introspect
   let secureBearer
   if (secure) {
     if (config.port === config.readyPort || ![config.port,config.readyPort].every(p=>Number.isInteger(p) && p>0 && p<=65535)) throw Error()
+    if (managed && !config.platformWorkspace?.trim()) throw Error()
     config = {port:config.port, readyPort:config.readyPort, resource:'secure',subject:'secure',clientId:'secure'}
-    const bearer = await credential(vault('secure'), report, 32)
+    const entry = vault(managed ? 'secure-'+generation : 'secure')
+    if (managed && !await entry.getPassword()) await entry.setPassword(randomBytes(32).toString('hex'))
+    const bearer = await credential(entry, report, 32)
     secureBearer = bearer
     const expected = Buffer.from(digest(bearer))
     introspect = async token => ({
@@ -111,11 +143,42 @@ export async function start({directory,mode,port,key,guardPort}, config, vault, 
       token_type:'bearer',scope:'mcp',exp:Math.floor(Date.now()/1000)+60,grant_id:digest(bearer)
     })
   } else {
-    introspect = await oauth(config,vault(credentialName(mode,config)),report)
-    const store = await identityStore(directory,vault('identity'))
-    client = create({store,api:'https://opentunnel.xyz'})
-    const identity = await client.tunnel.ensure()
-    config.resource = 'https://'+identity.hostname+'/mcp'
+    if (own) {
+      const byo = await import('./byo.js')
+      config.resource = byo.validateResource(config.resource)
+      probe = byo.probeResource
+      nonce = randomBytes(24).toString('hex')
+    } else {
+      if (!managed) introspect = await oauth(config,vault(credentialName(mode,config)),report)
+      const path = join(directory,'published-host')
+      let pinned
+      if (managed) {
+        try { pinned = await readFile(path,'utf8') }
+        catch (e) { if (e.code !== 'ENOENT') throw e }
+      }
+      const store = await identityStore(directory,vault('identity'))
+      const saved = await store.load()
+      if (pinned !== undefined && (!saved || saved.hostname !== pinned)) {
+        report('identity_missing')
+        throw Error()
+      }
+      client = create({store,api:'https://opentunnel.xyz'})
+      const identity = await client.tunnel.ensure()
+      if (pinned !== undefined && identity.hostname !== pinned) throw Error()
+      if (managed && pinned === undefined) await writeFile(path,identity.hostname,{flag:'wx',mode:0o600})
+      config.resource = 'https://'+identity.hostname+'/mcp'
+    }
+    if (managed) {
+      const {createIssuer} = await import('./issuer.js')
+      issuer = await createIssuer({config,vault,report:status=>{
+        if (status === 'revoked') forget().catch(()=>report('cleanup_pending'))
+        report(status)
+      }})
+      if (issuer.active()) report('authorized')
+      introspect = token=>issuer.introspect(token)
+      controls.approve = handle=>issuer.approve(handle)
+      controls.deny = handle=>issuer.deny(handle)
+    }
     report('url '+config.resource)
   }
 
@@ -128,6 +191,10 @@ export async function start({directory,mode,port,key,guardPort}, config, vault, 
   await listen(guard,guardPort)
   const gateway = ingress(config, introspect, async (request,version,claims,token)=>{
     const id = grant(claims)
+    if (managed && lastGrant !== id) {
+      await grantEntry().setPassword(id)
+      lastGrant = id
+    }
     if (!secure && grants.get(id) !== token) {
       await accessEntry(id).setPassword(token)
       grants.set(id,token)
@@ -141,8 +208,20 @@ export async function start({directory,mode,port,key,guardPort}, config, vault, 
     return fetch('http://127.0.0.1:'+port+'/mcp',{
       method:'POST',redirect:'error',headers,body:JSON.stringify(request),signal:AbortSignal.timeout(60000)
     })
-  },report)
-  const local = await listen(gateway,secure ? config.port : 0)
+  },report,async (req,res)=>{
+    if (nonce && req.method === 'GET' && req.url === '/.well-known/session-scheduler/'+nonce) {
+      res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'})
+      res.end(JSON.stringify({nonce}))
+      return true
+    }
+    return issuer ? issuer.handle(req,res) : false
+  })
+  const local = await listen(gateway,secure || own ? config.port : 0).catch(e=>{guard.close();throw e})
+  if (own) {
+    const check = async()=>report(await probe(config.resource,nonce))
+    await check()
+    return {...controls,check,close:()=>{gateway.close();guard.close()}}
+  }
   if (secure) {
     const readiness = async () => {
       try {
@@ -152,7 +231,7 @@ export async function start({directory,mode,port,key,guardPort}, config, vault, 
     }
     await readiness()
     const timer = setInterval(readiness,10000)
-    return {close:()=>{clearInterval(timer);gateway.close();guard.close()}}
+    return {...controls,check:readiness,close:()=>{clearInterval(timer);gateway.close();guard.close()}}
   } else {
     const connection = await client.tunnel.connect({
       routes:{'@':'127.0.0.1:'+local},onRouteConflict:'fail',
@@ -162,7 +241,7 @@ export async function start({directory,mode,port,key,guardPort}, config, vault, 
       gateway.close()
       guard.close()
     })
-    return {closed,close:async()=>{
+    return {...controls,closed,close:async()=>{
       await connection.close()
       await closed
     }}
