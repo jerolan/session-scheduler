@@ -587,30 +587,48 @@ impl State {
             return result(json!({"status":"attach_unavailable"}), true);
         }
         if agent == "codex" && codex::configured() {
-            let existing = || {
-                self.sessions
-                    .lock()
-                    .unwrap()
-                    .values()
-                    .find(|r| {
-                        r["agent"] == agent
-                            && (r["native_session_id"] == native_id
-                                || r["acp_session_id"] == native_id)
-                    })
-                    .cloned()
-            };
-            if let Some(r) = existing() {
-                if r["workspace"] != json!(workspace) || r["native_adapter"] != true {
+            let existing = self
+                .sessions
+                .lock()
+                .unwrap()
+                .values()
+                .find(|r| {
+                    r["agent"] == agent
+                        && (r["native_session_id"] == native_id || r["acp_session_id"] == native_id)
+                })
+                .cloned();
+            if let Some(r) = &existing {
+                if r["workspace"] != json!(workspace)
+                    || r["native_adapter"] != true
+                    || r["archived"] == true
+                    || r["restart_blocked"] == true
+                    || !matches!(r["status"].as_str(), Some("completed" | "idle"))
+                {
                     return result(json!({"status":"attach_unavailable"}), true);
                 }
-                return result(
-                    json!({"session_id":r["session_id"],"status":r["status"]}),
-                    false,
-                );
+                if r["codex_created"] == true || r["codex_handoff"].is_string() {
+                    if r["codex_created"] != true
+                        && access::codex_handoff(native_id).as_deref()
+                            != r["codex_handoff"].as_str()
+                    {
+                        return result(json!({"status":"attach_unavailable"}), true);
+                    }
+                    return result(
+                        json!({"session_id":r["session_id"],"status":r["status"]}),
+                        false,
+                    );
+                }
             }
             let Some(released) = access::codex_handoff(native_id) else {
                 return result(json!({"status":"attach_unavailable"}), true);
             };
+            if existing
+                .as_ref()
+                .and_then(|r| r["native_run_id"].as_str())
+                .is_some_and(|known| known != released)
+            {
+                return result(json!({"status":"attach_unavailable"}), true);
+            }
             let authorized = |head: &str| {
                 head == released
                     && access::permits("import_session", args)
@@ -621,6 +639,19 @@ impl State {
             };
             if !authorized(&released) {
                 return result(json!({"status":"access_denied"}), true);
+            }
+            if let Some(old) = existing {
+                // Preserve the identity, messages and policy baseline of legacy imports.
+                let mut rows = self.sessions.lock().unwrap();
+                let id = old["session_id"].as_str().unwrap_or_default();
+                let Some(row) = rows.get_mut(id) else {
+                    return result(json!({"status":"attach_unavailable"}), true);
+                };
+                if *row != old || row["native_settings"] != settings {
+                    return result(json!({"status":"attach_unavailable"}), true);
+                }
+                row["codex_handoff"] = json!(released);
+                return result(json!({"session_id":id,"status":row["status"]}), false);
             }
             let id = Uuid::new_v4().to_string();
             let record = json!({"session_id":id,"agent":"codex","workspace":workspace,"native_adapter":true,"native_session_id":native_id,"codex_handoff":released,"native_settings":settings,"status":"idle","archived":false,"messages":messages,"requests":{},"capabilities":{"continue":true,"answer":false,"attach":true}});
@@ -1522,14 +1553,22 @@ impl State {
                         None,
                     );
                 }
-                let native_session = args["session_id"].as_str().is_some_and(|id| {
-                    sessions
-                        .lock()
-                        .unwrap()
-                        .get(id)
-                        .is_some_and(|r| r["native_adapter"] == true)
-                });
+                let (native_session, legacy_codex_import) = args["session_id"]
+                    .as_str()
+                    .and_then(|id| {
+                        sessions.lock().unwrap().get(id).map(|r| {
+                            (
+                                r["native_adapter"] == true,
+                                r["agent"] == "codex"
+                                    && r["native_id_verified"] == true
+                                    && access::scoped(),
+                            )
+                        })
+                    })
+                    .unwrap_or_default();
                 match name {
+                    "follow_up"|"reconnect_session"|"reconcile_session" if legacy_codex_import =>
+                        result(json!({"status":"attach_unavailable"}),true),
                     "confirm_event"=>{
                         let confirmed=self.events.as_ref().is_some_and(|e|e.confirm(args,request["params"]["_schedulerGrant"].as_str()));
                         result(json!({"confirmed":confirmed}),!confirmed)
@@ -1553,7 +1592,7 @@ impl State {
                         .and_then(|id| sessions.lock().unwrap().get(id).cloned())
                     {
                         Some(mut s) => {
-                            if let Some(row)=s.as_object_mut(){row.remove("requests"); row.remove("question_event_pending");row.remove("native_settings");row.remove("codex_handoff");}
+                            if let Some(row)=s.as_object_mut(){row.remove("requests"); row.remove("question_event_pending");row.remove("native_settings");row.remove("codex_handoff");row.remove("codex_created");}
                             result(s, false)
                         },
                         None => result(json!("Session not found"), true),

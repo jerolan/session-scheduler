@@ -157,6 +157,7 @@ fn registry_metadata(record: &Value) -> Value {
             "native_session_id",
             "native_settings",
             "codex_handoff",
+            "codex_created",
             "native_cursor",
             "native_message_id",
             "native_run_id",

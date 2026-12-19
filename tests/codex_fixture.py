@@ -65,6 +65,8 @@ for line in sys.stdin:
                 tail.update(completedAt=99)
             elif case == "empty":
                 thread["turns"] = []
+            elif case == "own-thread":
+                tail.update(id="native-turn")
             elif case == "other-head":
                 tail.update(id="elsewhere")
             elif case == "revoke-read":

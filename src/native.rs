@@ -22,14 +22,21 @@ fn denied(reason: &str) -> (Value, Option<Launch>) {
 }
 
 fn can_continue_codex(row: &Value) -> bool {
-    access::permits("follow_up", row)
-        && row["codex_handoff"].as_str().is_none_or(|released| {
-            row["native_session_id"]
-                .as_str()
-                .and_then(access::codex_handoff)
-                .as_deref()
-                == Some(released)
-        })
+    if !access::permits("follow_up", row) {
+        return false;
+    }
+    // An earlier native_run_id also exists on legacy imports. Only the
+    // creation path below may establish ownership without a handoff.
+    if row["codex_created"] == true {
+        return true;
+    }
+    row["codex_handoff"].as_str().is_some_and(|released| {
+        row["native_session_id"]
+            .as_str()
+            .and_then(access::codex_handoff)
+            .as_deref()
+            == Some(released)
+    })
 }
 
 impl State {
@@ -105,10 +112,16 @@ impl State {
         } else {
             json!({"session_id":Uuid::new_v4(),"agent":agent,"workspace":workspace,"messages":[],"requests":{},"native_adapter":true,"archived":false,"capabilities":{"continue":true,"answer":agent=="opencode" || (agent=="claude" && claude::interactive()),"attach":agent=="codex"}})
         };
+        if !follow && agent == "codex" {
+            row["codex_created"] = json!(true);
+        }
         let id = row["session_id"].as_str().unwrap().to_owned();
         // Reject a busy or unowned thread before reserving a turn or recording
         // a prompt. Keep the admission lock, but never block registry readers on IO.
         let prepared = if follow && agent == "codex" {
+            if !can_continue_codex(&row) {
+                return denied("attach_unavailable");
+            }
             let Some(head) = row["native_run_id"]
                 .as_str()
                 .or_else(|| row["codex_handoff"].as_str())

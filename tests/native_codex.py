@@ -1,4 +1,4 @@
-import json, tempfile, time, unittest
+import json, sqlite3, tempfile, time, unittest
 from pathlib import Path
 import http_events
 
@@ -50,6 +50,78 @@ class NativeCodex(unittest.TestCase):
                     extra["SESSION_SCHEDULER_CODEX_COMMAND"] = command
                 with self.workspace_mcp(state, "", extra=extra) as (_, call):
                     self.assertEqual(call("import_session", args), (True, {"status": "attach_unavailable"}))
+
+    def test_owned_thread_survives_restart_without_an_external_handoff(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)
+            state = path / "state"
+            state.mkdir(mode=0o700)
+            policy = path / "grant.json"
+            policy.write_text(json.dumps({"workspaces":[root], "start":True, "continue":True}))
+            extra = {"SESSION_SCHEDULER_ACCESS_FILE": str(policy),
+                     "SESSION_SCHEDULER_CODEX_COMMAND": str(Path(__file__).with_name("codex_fixture.py").resolve())}
+            (path / "codex-scenario").write_text("own-thread")
+            args = dict(agent="codex", workspace=root, prompt="hello")
+            for op in ("delegate", "follow_up"):
+                with self.workspace_mcp(state, "", extra=extra) as (_, call):
+                    error, ids = call(op, args)
+                    self.assertFalse(error, ids)
+                    for _ in range(150):
+                        _, row = call("inspect_session", ids)
+                        if row["status"] == "completed":
+                            break
+                        time.sleep(.02)
+                    self.assertEqual(row["status"], "completed")
+                    self.assertEqual(row["native_session_id"], "native-thread")
+                    args = dict(session_id=ids["session_id"], prompt="hello")
+            self.assertEqual((path / "methods").read_text().count("thread/resume"), 1)
+
+    def test_legacy_import_needs_local_release_even_after_a_completed_turn(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)
+            state = path / "state"
+            state.mkdir(mode=0o700)
+            policy = path / "grant.json"
+            grant = {"workspaces": [root], "start": True, "continue": True}
+            policy.write_text(json.dumps(grant))
+            extra = {"SESSION_SCHEDULER_ACCESS_FILE": str(policy),
+                     "SESSION_SCHEDULER_CODEX_COMMAND": str(Path(__file__).with_name("codex_fixture.py").resolve())}
+            args = dict(agent="codex", native_session_id="native-thread", workspace=root)
+            with self.workspace_mcp(state, "", extra=extra):
+                pass
+            # Synthetic rows matching the two pre-handoff persistence formats.
+            with sqlite3.connect(state / "registry" / "sessions.sqlite") as db:
+                native = dict(args, session_id="legacy", native_adapter=True, native_run_id="finished",
+                              turn_id="prior", status="completed", messages=[], requests={}, archived=False)
+                native["native_settings"] = dict(model="fixture",modelProvider="openai",
+                    sandbox={"type":"readOnly","networkAccess":False},approvalPolicy="on-request",
+                    approvalsReviewer=None,reasoningEffort=None,serviceTier=None,disabledPluginIds=None,
+                    activePermissionProfile=None)
+                acp = dict(agent="codex", session_id="legacy-acp", acp_session_id="foreign",
+                           workspace=root, native_id_verified=True, status="idle", archived=False)
+                for row in (native, acp):
+                    db.execute("INSERT INTO sessions VALUES (?,?)", (row["session_id"], json.dumps(row)))
+            (path / "codex-scenario").write_text("closed")
+            trace = path / "methods"
+            trace.write_text("")
+            with self.workspace_mcp(state, "", extra=extra) as (_, call):
+                self.assertTrue(call("follow_up", dict(session_id="legacy",prompt="hello"))[0])
+                self.assertNotIn("thread/resume", trace.read_text())
+                self.assertTrue(call("import_session", args)[0])
+                for op in ("follow_up","reconnect_session","reconcile_session"):
+                    self.assertEqual(call(op, dict(session_id="legacy-acp",prompt="hello")),
+                                     (True, {"status":"attach_unavailable"}))
+                grant["codex_handoffs"] = {"native-thread":"finished"}
+                policy.write_text(json.dumps(grant))
+                error, adopted = call("import_session", args)
+                self.assertFalse(error, adopted)
+                self.assertEqual(adopted["session_id"], "legacy")
+                self.assertEqual(trace.read_text().count("thread/resume"), 1)
+                grant["codex_handoffs"]["native-thread"] = "other"
+                policy.write_text(json.dumps(grant))
+                self.assertTrue(call("import_session", args)[0])
+                self.assertTrue(call("follow_up", dict(session_id="legacy",prompt="hello"))[0])
+                self.assertEqual(trace.read_text().count("thread/resume"), 1)
 
     def test_cold_reader_cannot_take_a_live_thread(self):
         with tempfile.TemporaryDirectory() as root:
@@ -109,7 +181,7 @@ class NativeCodex(unittest.TestCase):
                     if not error:
                         for _ in range(150):
                             denied, result = call("inspect_session", reply)
-                            if denied or result["status"] != "running":
+                            if denied or result["status"] not in ("running", "completion_pending"):
                                 break
                             time.sleep(.02)
                     expected = ["thread/resume"] if case.endswith("resume") else []
