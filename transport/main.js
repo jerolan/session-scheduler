@@ -1,4 +1,5 @@
 import { create } from '@opentunnel/client'
+import { execFile } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -38,13 +39,36 @@ if (process.argv[2] === '--entry') {
 
 function run() {
   const input = createInterface({input:process.stdin})
-  input.once('close',()=>process.exit(0))
+  let service, revoking
+  input.once('close',async()=>{
+    try { await revoking; await service?.close() } finally { process.exit(0) }
+  })
   input.once('line',async line=>{
     try {
       const args = JSON.parse(line)
-      const settings = JSON.parse(await readFile(join(args.directory,'connection.json'),'utf8'))
+      const settings = JSON.parse(await readFile(join(args.directory,args.managed?'access.json':'connection.json'),'utf8'))
+      const config = args.managed ? settings.connection : settings[args.mode]
+      if (args.managed && (settings.revoked || config.mode!==args.mode || !/^[a-f0-9]{32}$/.test(config.generation))) throw Error()
       const vault = name => new AsyncEntry('Session Scheduler',account(args.directory,name))
-      const service = await start(args,settings[args.mode],vault,status=>console.log(status),create)
+      service = await start(args,config,vault,status=>console.log(status),create)
+      input.on('line',async message=>{
+        try {
+          const {action,handle} = JSON.parse(message)
+          if (action==='revoke') { revoking = service.revoke(); return await revoking }
+          if (action==='check') return await service.check?.()
+          if (action==='copy' && args.managed && args.mode==='secure' && process.platform==='win32') {
+            const value = await vault('secure-'+config.generation).getPassword()
+            if (!/^[a-f0-9]{64}$/.test(value)) throw Error()
+            const clip = execFile(join(process.env.SystemRoot,'System32','clip.exe'),[],
+              {windowsHide:true,timeout:3000},error=>console.log(error?'control_failed':'copied'))
+            clip.stdin.on('error',()=>{})
+            clip.stdin.end(value,'ascii')
+            return
+          }
+          if (!['approve','deny'].includes(action) || !await service[action](handle)) throw Error()
+          console.log('consent_closed')
+        } catch { console.log('control_failed') }
+      })
       if (service.closed) {
         await service.closed
         process.exit(1)

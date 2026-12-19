@@ -11,12 +11,16 @@ export function authorized(claims, config) {
     typeof claims.scope === 'string' && claims.scope.split(' ').includes('mcp')
 }
 
-export function ingress(config, introspect, forward, report = () => {}) {
+export function ingress(config, introspect, forward, report = () => {}, routes) {
   const metadata = '/.well-known/oauth-protected-resource/mcp'
   return createServer({requestTimeout:15000,headersTimeout:10000}, async (req, res) => {
     const reply = (code, body = '') => {
       res.writeHead(code, {'content-type': 'application/json', 'cache-control': 'no-store'})
       res.end(body)
+    }
+    if (routes && req.url !== '/mcp') {
+      try { if (await routes(req,res)) return }
+      catch { if (!res.headersSent) reply(400); else res.destroy(); return }
     }
     if (req.headers.origin) return reply(403)
     if (config.issuer && req.method === 'GET' &&
@@ -53,6 +57,10 @@ export function ingress(config, introspect, forward, report = () => {}) {
       const body = await response.text()
       if (response.ok) {
         report('accepted')
+        if (request.method === 'tools/call' && request.params?.name === 'list_sessions') {
+          const result = JSON.parse(body)?.result
+          if (result?.isError === false && Array.isArray(JSON.parse(result.content[0].text))) report('read_verified')
+        }
         if (request.method === 'events/unsubscribe' && JSON.parse(body)?.result) report('unsubscribed')
         if (request.method === 'events/subscribe') {
           report(JSON.parse(body)?.result?.id ? 'subscribed' : 'subscription_failed')
