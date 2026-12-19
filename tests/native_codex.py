@@ -88,6 +88,47 @@ class NativeCodex(unittest.TestCase):
                 self.assertTrue(call("follow_up",follow)[0])
                 self.assertTrue(call("import_session",args)[0])
 
+    def test_archived_thread_is_readable_but_must_not_be_resumed(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)
+            state = path / "state"
+            state.mkdir(mode=0o700)
+            policy = path / "grant.json"
+            trace = path / "methods"
+            release = handoff(root)
+            args = dict(agent="codex", native_session_id="native-thread", workspace=root)
+            extra = {"SESSION_SCHEDULER_ACCESS_FILE":str(policy),
+                     "SESSION_SCHEDULER_CODEX_COMMAND":str(Path(__file__).with_name("codex_fixture.py").resolve())}
+
+            def prepare(case):
+                trace.write_text("")
+                (path / "codex-scenario").write_text(case)
+                policy.write_text(json.dumps({"workspaces":[root],"codex_handoffs":{"native-thread":release}}))
+
+            with self.workspace_mcp(state,"",extra=extra) as (_,call):
+                for case, status in [("archived","codex_thread_archived"),
+                                     ("missing-index","codex_index_unverified"),
+                                     ("unrelated-index","codex_index_unverified"),
+                                     ("revoke-list","access_denied")]:
+                    prepare(case)
+                    self.assertEqual(call("import_session",args),(True,{"status":status}),case)
+                    if case == "revoke-list":
+                        self.assertEqual(call("list_sessions",{}),(True,{"status":"access_denied"}))
+                    else:
+                        self.assertEqual(call("list_sessions",{}),(False,[]))
+                    self.assertLessEqual(set(trace.read_text().splitlines()),
+                                         {"initialize","initialized","thread/read","thread/list"})
+                prepare("closed")
+                self.assertEqual(call("list_sessions",{}),(False,[]))
+                error, row = call("import_session",args)
+                self.assertFalse(error,row)
+                release["continue_session_id"] = row["session_id"]
+                prepare("archived")
+                self.assertEqual(call("follow_up",dict(session_id=row["session_id"],prompt="hello")),
+                                 (True,{"status":"codex_thread_archived"}))
+                self.assertEqual(trace.read_text().splitlines(),
+                                 ["initialize","initialized","thread/read","thread/list","thread/list"])
+
     def test_first_resume_cannot_define_its_own_policy(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root)

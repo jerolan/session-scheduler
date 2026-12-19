@@ -74,7 +74,24 @@ for line in sys.stdin:
             elif case == "revoke-read":
                 Path("grant.json").write_text('{"revoked":true}')
         result = dict(thread=thread)
+    elif method == "thread/list":
+        assert params["includedThreadIds"] == [thread["id"]]
+        assert params["useStateDbOnly"] and params["currentAccountOnly"]
+        assert params["cwd"] == thread["cwd"]
+        assert params["modelProviders"] == [] and "appServer" in params["sourceKinds"]
+        if case == "revoke-list":
+            Path("grant.json").write_text('{"revoked":true}')
+        archived = case == "archived"
+        data = [] if params["archived"] != archived else [dict(thread, turns=[])]
+        if case == "missing-index":
+            data = []
+        elif case == "unrelated-index":
+            data = [dict(thread, id="different", turns=[])]
+        result = dict(data=data, nextCursor=None)
     elif method == "thread/resume":
+        if case == "archived":
+            send(id=req["id"], error={"code":-32600, "message":"session native-thread is archived"})
+            continue
         assert params == dict(threadId=thread["id"])
         thread["status"]["type"] = "idle"
         if case == "resume-error":

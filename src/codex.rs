@@ -281,6 +281,34 @@ fn check_thread<'a>(workspace: &Path, id: &str, thread: &'a Value) -> Result<&'a
 }
 
 impl Server {
+    // thread/read includes archived threads and has no archived flag. Require
+    // positive, ID-scoped evidence before attaching. Never change archive state.
+    fn check_resume_index(&mut self, id: &str, cwd: &Value) -> Result<(), String> {
+        const UNKNOWN: &str = "codex_index_unverified";
+        for (request, archived) in [(5, false), (6, true)] {
+            let page = self.call(request, "thread/list", json!({
+                "includedThreadIds":[id], "cwd":cwd, "archived":archived,
+                "useStateDbOnly":true, "currentAccountOnly":true,
+                "modelProviders":[], "sourceKinds":["cli","vscode","exec","appServer","unknown"]
+            })).map_err(|_| UNKNOWN)?;
+            if !page["nextCursor"].is_null() {
+                return Err(UNKNOWN.into());
+            }
+            match page["data"].as_array().ok_or(UNKNOWN)?.as_slice() {
+                [] if !archived => continue,
+                [entry] if entry["id"] == id && entry["cwd"] == *cwd => {
+                    return if archived {
+                        Err("codex_thread_archived".into())
+                    } else {
+                        Ok(())
+                    };
+                }
+                _ => return Err(UNKNOWN.into()),
+            }
+        }
+        Err(UNKNOWN.into())
+    }
+
     fn resume(
         &mut self,
         workspace: &Path,
@@ -295,6 +323,10 @@ impl Server {
         if !before["model"].is_string() || !before["modelProvider"].is_string() {
             return Err("codex_settings_unavailable".into());
         }
+        if !authorized(head) {
+            return Err("access_denied".into());
+        }
+        self.check_resume_index(id, &before["cwd"])?;
         if !authorized(head) {
             return Err("access_denied".into());
         }

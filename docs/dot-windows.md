@@ -30,6 +30,8 @@ Configura en el proceso que inicia Rune únicamente los agentes de prueba dispon
 ### Cesión de un hilo Codex
 
 1. El propietario actual debe confirmar el cierre del último turno y dejar de controlar el hilo. Si no puede garantizarse la exclusividad, detente. Un lector secundario de [Codex 0.171.0](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/app-server/src/request_processors/thread_processor.rs#L6559-L6573) puede mostrar `notLoaded` e `interrupted` mientras otro proceso sigue trabajando.
+   Comprueba además que Codex no haya archivado el hilo. En [Codex 0.171.0](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/app-server/src/request_processors/thread_processor.rs#L5184-L5247), un hilo archivado conserva el historial legible pero no admite reanudación. Antes de cada `thread/resume`, Scheduler consulta `thread/list` en el índice de la cuenta actual con la carpeta y el ID exactos. Si el hilo solo figura entre los archivados, devuelve `codex_thread_archived`. Un índice ausente, ambiguo o incompatible devuelve `codex_index_unverified`. En ambos casos se detiene. La cesión no concede permiso para desarchivar. Solo el titular puede decidir si restaura ese hilo en Codex y vuelve a comprobar el cierre y la exclusividad.
+
 2. En el MCP HTTP autenticado de loopback, el operador habilita únicamente la importación con una entrada de `access.json`. El transporte stdio de Scheduler no ofrece importación. Usa la carpeta canónica y los ID nativos. Registra los nueve campos originales de la respuesta del propietario, incluidos los valores nulos. El siguiente ejemplo es ilustrativo. No reutilices su política para un hilo distinto. Las entradas antiguas que solo indicaban el último turno quedan denegadas.
 
 ```json
