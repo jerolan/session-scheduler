@@ -113,7 +113,7 @@ class NativeCodex(unittest.TestCase):
                     (path/"codex-scenario").write_text(case)
                     policy.write_text(json.dumps({"workspaces":[root],"start":True,
                         "codex_handoffs":{"native-thread":handoff(root)}}))
-                    self.assertTrue(call("import_session",args)[0],case)
+                    self.assertEqual(call("import_session",args),(True,{"status":"codex_settings_changed"}),case)
                     self.assertEqual(call("list_sessions",{}),(False,[]))
                 self.assertNotIn("turn/start",(path/"methods").read_text())
                 self.assertEqual((path/"methods").read_text().count("thread/resume"),5)
@@ -267,9 +267,11 @@ class NativeCodex(unittest.TestCase):
                     error, _ = call("import_session", args)
                     self.assertIn("thread/read", trace.read_text().splitlines(), case)
                     self.assertEqual((error, commands()), (True, []), case)
-                for case in ("cold-on-resume", "changed-on-resume", "partial-on-resume", "revoke-resume"):
+                for case in ("cold-on-resume", "changed-on-resume", "partial-on-resume", "revoke-resume", "resume-error"):
                     prepare(case)
-                    self.assertTrue(call("import_session", args)[0], case)
+                    reason = {"resume-error":"codex_resume_failed", "cold-on-resume":"codex_not_idle", "changed-on-resume":"codex_history_changed",
+                              "partial-on-resume":"codex_resume_invalid", "revoke-resume":"access_denied"}[case]
+                    self.assertEqual(call("import_session", args),(True,{"status":reason}),case)
                     self.assertEqual(commands(), ["thread/resume"], case)
                 grant.pop("codex_handoffs")
                 prepare("closed")

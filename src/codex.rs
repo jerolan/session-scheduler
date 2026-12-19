@@ -287,23 +287,32 @@ impl Server {
         id: &str,
         authorized: impl Fn(&str) -> bool,
     ) -> Result<(Value, Value), String> {
-        let read = self.call(2, "thread/read", json!({"threadId":id,"includeTurns":true}))?;
+        let read = self
+            .call(2, "thread/read", json!({"threadId":id,"includeTurns":true}))
+            .map_err(|_| "codex_read_failed")?;
         let before = &read["thread"];
-        let head = check_thread(workspace, id, before)?;
-        if !before["model"].is_string() || !before["modelProvider"].is_string() || !authorized(head)
-        {
-            return Err(UNAVAILABLE.into());
+        let head = check_thread(workspace, id, before).map_err(|_| "codex_read_invalid")?;
+        if !before["model"].is_string() || !before["modelProvider"].is_string() {
+            return Err("codex_settings_unavailable".into());
         }
-        let reply = self.call(3, "thread/resume", json!({"threadId":id}))?;
+        if !authorized(head) {
+            return Err("access_denied".into());
+        }
+        let reply = self
+            .call(3, "thread/resume", json!({"threadId":id}))
+            .map_err(|_| "codex_resume_failed")?;
         let after = &reply["thread"];
-        if check_thread(workspace, id, after)? != head
-            || after["status"]["type"] != "idle"
-            || after["turns"] != before["turns"]
-            || !authorized(head)
-        {
-            return Err(UNAVAILABLE.into());
+        let resumed = check_thread(workspace, id, after).map_err(|_| "codex_resume_invalid")?;
+        if after["status"]["type"] != "idle" {
+            return Err("codex_not_idle".into());
         }
-        check_workspace(workspace, &reply["cwd"])?;
+        if resumed != head || after["turns"] != before["turns"] {
+            return Err("codex_history_changed".into());
+        }
+        if !authorized(head) {
+            return Err("access_denied".into());
+        }
+        check_workspace(workspace, &reply["cwd"]).map_err(|_| "codex_workspace_changed")?;
         if before["model"] != reply["model"] || before["modelProvider"] != reply["modelProvider"] {
             return Err("codex_settings_changed".into());
         }
@@ -316,7 +325,9 @@ pub(crate) fn inspect(
     native: &str,
     authorized: impl Fn(&str) -> bool,
 ) -> Result<(Vec<Value>, Value), String> {
-    let (reply, read) = Server::open(workspace)?.resume(workspace, native, authorized)?;
+    let (reply, read) = Server::open(workspace)
+        .map_err(|_| "codex_start_failed")?
+        .resume(workspace, native, authorized)?;
     let mut messages = vec![];
     for turn in read["thread"]["turns"].as_array().ok_or(UNAVAILABLE)? {
         for item in turn["items"].as_array().ok_or(UNAVAILABLE)? {
@@ -341,7 +352,10 @@ pub(crate) fn inspect(
             }
         }
     }
-    Ok((messages, settings(&reply)?))
+    Ok((
+        messages,
+        settings(&reply).map_err(|_| "codex_settings_unavailable")?,
+    ))
 }
 
 pub(crate) fn recover(workspace: &Path, id: &str, turn: &str) -> Result<String, String> {

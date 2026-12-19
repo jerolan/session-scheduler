@@ -633,8 +633,10 @@ impl State {
                 head == released
                     && access::codex_handoff(native_id, &workspace).as_ref() == Some(&release)
             };
-            let Ok((messages, settings)) = codex::inspect(&workspace, native_id, authorized) else {
-                return result(json!({"status":"attach_unavailable"}), true);
+            // Only static adapter status codes cross MCP, never native errors or payloads.
+            let (messages, settings) = match codex::inspect(&workspace, native_id, authorized) {
+                Ok(imported) => imported,
+                Err(reason) => return result(json!({"status":reason}), true),
             };
             if settings != release.settings {
                 return result(json!({"status":"codex_settings_changed"}), true);

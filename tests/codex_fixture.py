@@ -77,6 +77,9 @@ for line in sys.stdin:
     elif method == "thread/resume":
         assert params == dict(threadId=thread["id"])
         thread["status"]["type"] = "idle"
+        if case == "resume-error":
+            send(id=req["id"],error={"code":-32600,"message":"private error detail"})
+            continue
         if case == "cold-on-resume":
             thread["status"]["type"] = "notLoaded"
         elif case == "busy-on-resume":
