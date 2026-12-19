@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import {spawn} from 'node:child_process'
 import {createHmac,randomBytes} from 'node:crypto'
-import {mkdir,mkdtemp,writeFile} from 'node:fs/promises'
+import {mkdir,mkdtemp,readFile,writeFile} from 'node:fs/promises'
 import {createServer} from 'node:http'
 import {once} from 'node:events'
 import {tmpdir} from 'node:os'
@@ -21,6 +21,8 @@ await mkdir(workspace)
 const access=join(root,'access.json')
 const token=randomBytes(32).toString('hex'), password=randomBytes(32).toString('hex')
 const key=randomBytes(32), events=[]
+const subscriptions=new Map(), attempts=[]
+let generation=0
 const listen=async handler=>{
   const s=createServer(handler).listen(0,'127.0.0.1')
   await once(s,'listening')
@@ -41,6 +43,14 @@ const receiver=await listen(async(req,res)=>{
   if(body.type!=='verification'){
     assert.equal(body.eventId,id)
     events.push(body)
+    if(fixture){
+      const subscription=req.headers['x-mcp-subscription-id']
+      console.log(JSON.stringify({generation,subscription,id,name:body.name,...body.data}))
+      assert.equal(subscription,subscriptions.get(body.name))
+      attempts.push([generation,body.name])
+      // Keep the first POST open until the Scheduler is stopped before the 2xx.
+      if(generation===1 && body.name==='question.asked')return
+    }
   }
   res.end(JSON.stringify({challenge:body.challenge}))
 })
@@ -77,7 +87,23 @@ async function call(name,args,error=false){
   assert.equal(result.isError,error,name+' '+(result.isError?result.content[0].text:''))
   return JSON.parse(result.content[0].text)
 }
+async function state(name){
+  return JSON.parse(await readFile(join(root,'state',name+'.json'),'utf8'))
+}
+async function receipt(event){
+  const sub=(await state('event-subscriptions')).find(s=>s.id===subscriptions.get(event.name))
+  // Never include the subscription secret in diagnostics.
+  return {delivered:sub.delivered_questions??[],accepted:sub.accepted??[]}
+}
+async function waitAccepted(event){
+  await until(async()=>!(await state('pending-events')).length)
+  const saved=await receipt(event)
+  console.log(JSON.stringify({pending:0,id:event.eventId,...saved}))
+  assert.deepEqual(saved.accepted,[[event.data.session_id,event.eventId]])
+  if(event.name.startsWith('question.'))assert.deepEqual(saved.delivered,[event.eventId])
+}
 async function start(){
+  generation++
   core=spawn(scheduler,[],{...opts,env:{...isolated,SESSION_SCHEDULER_HTTP_PORT:port,
     SESSION_SCHEDULER_STATE_DIR:join(root,'state'),SESSION_SCHEDULER_ACCOUNT:'trial',
     SESSION_SCHEDULER_ACCESS_FILE:access,SESSION_SCHEDULER_BEARER_TOKEN:token,
@@ -126,11 +152,31 @@ try{
   await writeFile(access,JSON.stringify({workspaces:[workspace],start:true,continue:true,answer:true}))
   await call('delegate',{...args,workspace:root},true)
   for(const name of ['turn.completed','question.asked','question.resolved']){
-    await rpc('events/subscribe',{name,arguments:{},delivery:{mode:'webhook',url:callback,secret:'whsec_'+key.toString('base64')}})
+    const sub=await rpc('events/subscribe',{name,arguments:{},delivery:{mode:'webhook',url:callback,secret:'whsec_'+key.toString('base64')}})
+    subscriptions.set(name,sub.id)
   }
   const ids=await call('delegate',args)
   if(fixture){
     await until(()=>events.some(e=>e.name==='question.asked'))
+    await stop(core)
+    const [asked]=events
+    const pending=await state('pending-events')
+    assert.equal(pending.length,1)
+    const {subscription_id,event_id,session_id,turn_id,request_id,timestamp}=pending[0]
+    assert.equal(subscription_id,subscriptions.get(asked.name))
+    assert.equal(event_id,asked.eventId)
+    assert.equal(timestamp,asked.timestamp)
+    assert.deepEqual({session_id,turn_id,request_id},asked.data)
+    assert.equal(request_id,'frm_trial')
+    const before=await receipt(asked)
+    console.log(JSON.stringify({pending:event_id,...before}))
+    assert.deepEqual(before,{delivered:[],accepted:[]})
+
+    await start()
+    await until(()=>events.length>=2)
+    assert.deepEqual(events[1],asked)
+    await waitAccepted(asked)
+    // Restart again with the same unanswered form, now after durable acceptance.
     await stop(core)
     await start()
     assert.deepEqual(await call('delegate',args),ids)
@@ -146,7 +192,15 @@ try{
     assert.equal(e.data.turn_id,ids.turn_id)
   }
   if(fixture){
-    assert.deepEqual(events.map(e=>e.name),['question.asked','question.resolved','turn.completed'])
+    await waitAccepted(events.at(-1))
+    assert.deepEqual(attempts,[[1,'question.asked'],[2,'question.asked'],[3,'question.resolved'],[3,'turn.completed']])
+    assert.equal(events[3].data.reason,'end_turn')
+    assert.deepEqual(events[2].data,events[0].data)
+    await waitAccepted(events[2])
+    assert.equal(new Set(events.map(e=>e.eventId)).size,3)
+    assert.deepEqual(row.messages.filter(m=>m.kind).map(m=>[m.kind,m.request_id,m.turn_id,m.author]),[
+      ['question','frm_trial',ids.turn_id,'Agent'],['question.resolved','frm_trial',ids.turn_id,'Dot']
+    ])
     assert.equal(replies,1)
     assert.equal(prompts,1)
     assert.equal(row.question.answered_by,'Dot')
@@ -165,6 +219,10 @@ try{
   assert.equal((await confirmed.json()).confirmed_event,event_id)
   await writeFile(access,JSON.stringify({revoked:true}))
   await call('inspect_session',ids,true)
+  if(fixture){
+    await stop(core)
+    assert.equal(attempts.length,4)
+  }
   console.log(JSON.stringify({root,source:cli??(opencode?'OpenCode isolated':'fixture'),reason:row.unavailable_reason,...ids,native:row.native_session_id,run:row.native_run_id,status:row.status,events:events.map(e=>[e.name,e.eventId])}))
 }finally{
   await stop(core)
