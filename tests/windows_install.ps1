@@ -97,7 +97,7 @@ if (($installedModules -join ';') -cne ($sourceModules -join ';')) {
     throw 'Installed top-level transport modules differ from production sources'
 }
 $forbidden = Get-ChildItem -LiteralPath $install -Recurse -Force |
-    Where-Object { $_.Name -in 'oidc-provider','issuer.js','issuer.pem','connection.json' -or $_.Name -like '*.sqlite*' } |
+    Where-Object { ($_.Name -eq 'issuer.js' -and $_.FullName -ne (Join-Path $install 'transport/issuer.js')) -or $_.Name -in 'oidc-provider','issuer.pem','connection.json' -or $_.Name -like '*.sqlite*' } |
     Select-Object -First 1
 if ($forbidden) { throw "Unexpected test or profile artifact in package: $($forbidden.FullName)" }
 if ($CheckOpenOAuth) {

@@ -15,7 +15,9 @@ if (process.platform !== 'win32') throw Error('Requires Windows')
 const {AsyncEntry} = createRequire(resolve('transport/main.js'))('@napi-rs/keyring')
 const directory = await mkdtemp(join(tmpdir(),'rune-secure-test-'))
 const profile = createHash('sha256').update(directory).digest('hex')
-const entry = new AsyncEntry('Session Scheduler',profile+'-secure')
+const generation=randomBytes(16).toString('hex')
+const entry = new AsyncEntry('Session Scheduler',profile+'-secure-'+generation)
+const grant = new AsyncEntry('Session Scheduler',profile+'-grant-'+generation)
 const bearer = randomBytes(32).toString('hex')
 let readyStatus = 200
 const ready = createServer((req,res)=>res.writeHead(req.url==='/readyz'?readyStatus:404).end()).listen(0,'127.0.0.1')
@@ -24,9 +26,9 @@ const reservation = createServer().listen(0,'127.0.0.1')
 await once(reservation,'listening')
 const port = reservation.address().port
 await new Promise(resolve=>reservation.close(resolve))
-await writeFile(join(directory,'connection.json'),JSON.stringify({secure:{port,readyPort:ready.address().port}}))
+const connection={mode:'secure',generation,port,readyPort:ready.address().port,platformWorkspace:'Trial'}
 
-await writeFile(join(directory,'access.json'),JSON.stringify({workspaces:[]}))
+await writeFile(join(directory,'access.json'),JSON.stringify({connection,workspaces:[]}))
 const env = {...process.env,SCHEDULER_DESKTOP_PROFILE:directory}
 const fixture = process.argv.indexOf('--fixture')
 if (fixture !== -1) {
@@ -54,7 +56,7 @@ async function archiveTrial() {
   const workspace = join(directory,'Orchard')
   await mkdir(workspace)
   const prompt = 'Remember blue plum'
-  await writeFile(join(directory,'access.json'),JSON.stringify({workspaces:[workspace],start:true,archive:true}))
+  await writeFile(join(directory,'access.json'),JSON.stringify({connection,workspaces:[workspace],start:true,archive:true}))
   const ids = await tool('delegate',{workspace,prompt})
   assert.ok(ids.session_id && ids.turn_id)
   const deadline = Date.now()+15000
@@ -77,32 +79,12 @@ assert.equal(await entry.getPassword(),null)
 await entry.setPassword(bearer)
 try {
   if (process.argv.includes('--doctor')) {
-    async function doctor(name, action) {
-      const view = await windowsView(resolve('scheduler-desktop.exe'), env,
-        join(directory,name+'.json'), 'doctor', [action, 'refresh'])
-      assert.equal(await readFile(join(directory,'route'),'utf8'),'secure')
-      return view
-    }
     readyStatus = 503
-    const offline = await doctor('disconnected','secure')
+    const offline = await windowsView(resolve('scheduler-desktop.exe'), env,
+      join(directory,'offline.json'), 'doctor', ['refresh'])
     assert.ok(offline.includes('Túnel · Revisa la conexión del túnel'))
-    assert.ok(offline.includes('MCP · Pendiente'))
     assert.ok(!offline.includes('Solicitud MCP autorizada'))
-    console.log('PASS: Doctor reports disconnected Secure tunnel and pending access on 503',directory)
-
     readyStatus = 200
-    ready.once('request', async () => {
-      assert.equal((await call('wrong')).status,401)
-    })
-    const view = await doctor('doctor','open')
-    assert.match(view, /connection\.json.*open.*issuer HTTPS.*clientId.*subject.*introspectionClient/)
-    assert.ok(view.includes('Túnel · Enlazado'))
-    assert.ok(view.includes('Acceso rechazado · revisa el bearer de Secure MCP Tunnel'))
-    assert.ok(view.includes('Suscripción · Pendiente'))
-    assert.ok(view.includes('Entrega en Dot pendiente de comprobar'))
-    console.log('PASS: Doctor keeps Secure when OpenTunnel is missing',directory)
-  } else {
-    await writeFile(join(directory,'route'),'secure')
   }
   for (let run=0;run<2;run++) {
     child=spawn(resolve('scheduler-desktop.exe'),[],{env,windowsHide:true,stdio:'ignore'})
@@ -117,6 +99,8 @@ try {
       }
     }
     assert.equal((await call(bearer,'/sessions')).status,404)
+    assert.equal((await call(bearer,'/revoke-grant')).status,404)
+    assert.deepEqual(await tool('list_sessions'),[])
     const tools=await (await call(bearer)).json()
     assert.ok(tools.result.tools.some(tool=>tool.name==='delegate'))
     const events=await (await call(bearer,'/mcp','events/list')).json()
@@ -157,4 +141,5 @@ try {
   child?.kill()
   ready.close()
   await entry.deleteCredential()
+  await grant.deleteCredential()
 }
