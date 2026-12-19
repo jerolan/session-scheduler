@@ -1,4 +1,5 @@
 use crate::{events::Events, launch, State};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     env,
@@ -78,8 +79,12 @@ fn start_local_reader(
                 let mut snapshot = json!({"sessions":rows});
                 if crate::access::scoped() {
                     snapshot["access"] = crate::access::snapshot();
-                    if let Some(id) = events.confirmed() {
+                    let (confirmed, receipt) = events.confirmations();
+                    if let Some(id) = confirmed {
                         snapshot["confirmed_event"] = json!(id);
+                    }
+                    if let Some(receipt) = receipt {
+                        snapshot["receipt"] = json!(receipt);
                     }
                 }
                 if let Some(status) = *events.last_delivery.lock().unwrap() {
@@ -94,6 +99,12 @@ fn start_local_reader(
     Ok(())
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RevokeGrant {
+    grant: String,
+}
+
 pub fn serve() -> io::Result<()> {
     let port: u16 = env::var("SESSION_SCHEDULER_HTTP_PORT")
         .ok()
@@ -106,6 +117,8 @@ pub fn serve() -> io::Result<()> {
         .ok_or_else(|| io::Error::other("missing bearer token"))?;
     let events = Arc::new(Events::from_env()?);
     let state = Arc::new(State::new(Some(events.clone()))?);
+    // Recover turn outcomes from the queue before finishing any interrupted revocation.
+    events.resume_revocations()?;
     let server = Server::http(("127.0.0.1", port)).map_err(io::Error::other)?;
     start_local_reader(state.local_clients.clone(), state.sessions.clone(), events.clone(), &token)?;
     crate::native::restore(&state);
@@ -129,6 +142,7 @@ pub fn serve() -> io::Result<()> {
     });
     for mut request in server.incoming_requests() {
         let state = state.clone();
+        let events = events.clone();
         let token = token.clone();
         thread::spawn(move || {
             let header = |name: &str| {
@@ -148,7 +162,8 @@ pub fn serve() -> io::Result<()> {
                 let _ = request.respond(response(403, String::new()));
                 return;
             }
-            if request.url() != "/mcp" {
+            let revocation = request.url() == "/revoke-grant";
+            if request.url() != "/mcp" && !revocation {
                 let _ = request.respond(response(404, String::new()));
                 return;
             }
@@ -170,15 +185,33 @@ pub fn serve() -> io::Result<()> {
                 let _ = request.respond(response(400, String::new()));
                 return;
             }
+            let maximum = if revocation { 1024 } else { 1_048_576 };
             let mut body = Vec::new();
             if request
                 .as_reader()
-                .take(1_048_577)
+                .take(maximum + 1)
                 .read_to_end(&mut body)
                 .is_err()
-                || body.len() > 1_048_576
+                || body.len() as u64 > maximum
             {
                 let _ = request.respond(response(413, String::new()));
+                return;
+            }
+            if revocation {
+                let command = serde_json::from_slice::<RevokeGrant>(&body);
+                let (status, body) = match command {
+                    Ok(command)
+                        if command.grant.len() == 64
+                            && command.grant.bytes().all(|b| b.is_ascii_hexdigit()) =>
+                    {
+                        match events.revoke_grant(&command.grant) {
+                            Ok(()) => (200, json!({"revoked": true}).to_string()),
+                            Err(_) => (500, String::new()),
+                        }
+                    }
+                    _ => (400, String::new()),
+                };
+                let _ = request.respond(response(status, body));
                 return;
             }
             let parsed = serde_json::from_slice::<Value>(&body);

@@ -1,6 +1,6 @@
 # Session Scheduler
 
-Consulta la [guía de Rune y Dot](docs/dot-windows.md) para configurar Codex, OpenCode y Claude Code en Windows. La [matriz de proveedores](docs/proveedores.md) explica qué admite cada integración y cómo añadir un agente ACP local opcional. Dot usa el mismo MCP y recibe `turn.completed` cuando Scheduler confirma el desenlace del turno.
+Consulta el [alta de Dot](desktop/README.md) y la [guía de agentes](docs/dot-windows.md) para configurar Codex, OpenCode y Claude Code en Windows. La [matriz de proveedores](docs/proveedores.md) explica qué admite cada integración y cómo añadir un agente ACP local opcional. Dot usa el mismo MCP y recibe `turn.completed` cuando Scheduler confirma el desenlace del turno.
 
 ## Confianza del workspace por MCP
 
@@ -224,8 +224,7 @@ de entrada a `/mcp`.
   su credencial de ejecución y acceso al servidor local. Conserva la
   autenticación del scheduler. [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
 - **HTTPS alcanzable desde ChatGPT.** La URL debe llegar a `/mcp` con un
-  certificado confiable para ChatGPT y autenticación compatible. La validación
-  de esta ruta para Session Scheduler está en triage. La confianza de Windows
+  certificado confiable para ChatGPT y autenticación compatible. Usa OpenTunnel integrado o un dominio estable propio. La confianza de Windows
   en un certificado autofirmado solo cubre a los clientes que usan esa
   configuración local. [Issue #10](https://github.com/jerolan/session-scheduler/issues/10)
 

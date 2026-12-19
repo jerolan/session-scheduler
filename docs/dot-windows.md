@@ -1,10 +1,10 @@
 # Colaboración local con Dot en Windows
 
-Rune usa la conexión MCP del perfil para los tres agentes. La instalación deja intacto `SessionSchedulerLocal`. Una conexión que sigue apuntando al ejecutable anterior seguirá usando su catálogo anterior. No cambies la ruta ni copies credenciales de uso habitual para probar esta versión.
+Session Scheduler usa la conexión MCP del perfil para los tres agentes. La instalación deja intacto `SessionSchedulerLocal`. Una conexión que sigue apuntando al ejecutable anterior seguirá usando su catálogo anterior. No cambies la ruta ni copies credenciales de uso habitual para probar esta versión.
 
 ## Acceso local
 
-En el perfil elegido por `SCHEDULER_DESKTOP_PROFILE`, guarda `access.json` junto a `connection.json`. Usa una carpeta privada fuera del workspace del agente. Para dar lectura a una sola carpeta existente basta con la propiedad `workspaces`. Las operaciones se conceden por separado. Por ejemplo, este perfil permite colaborar en un único proyecto de prueba.
+Usa [Conexiones](../desktop/README.md) para guardar el alcance. El siguiente ejemplo describe la política del core para ensayos locales. No reemplaces el `access.json` de una conexión activa. Usa una carpeta privada fuera del workspace del agente. Para dar lectura a una sola carpeta existente basta con la propiedad `workspaces`. Las operaciones se conceden por separado. Por ejemplo, este perfil permite colaborar en un único proyecto de prueba.
 
 ```json
 {
@@ -15,13 +15,13 @@ En el perfil elegido por `SCHEDULER_DESKTOP_PROFILE`, guarda `access.json` junto
 }
 ```
 
-La ruta canónica debe coincidir exactamente. `start` permite iniciar e importar por las vías generales, `continue` permite continuar y recuperar. Los hilos Codex importados requieren la cesión específica descrita abajo. El permiso `answer` permite responder formularios. `cancel` y `archive` habilitan esas operaciones para sesiones ACP compatibles. Sin archivo, Rune no concede escrituras ni selecciona carpetas. El MCP de escritorio no acepta aprobar carpetas por chat. Usa reemplazo atómico del archivo para evitar lecturas parciales. Con `{"revoked":true}` se bloquean llamadas de sesión y suscripciones. El proceso retira las suscripciones en su ciclo de entrega y conserva el historial local. Para retirar también la autorización de transporte revoca el enlace en su cliente. El core no administra cuentas externas.
+La ruta canónica debe coincidir exactamente. `start` permite iniciar e importar por las vías generales, `continue` permite continuar y recuperar. Los hilos Codex importados requieren la cesión específica descrita abajo. El permiso `answer` permite responder formularios. `cancel` y `archive` habilitan esas operaciones para sesiones ACP compatibles. Sin archivo, Session Scheduler no concede escrituras ni selecciona carpetas. El MCP de escritorio no acepta aprobar carpetas por chat. Usa reemplazo atómico del archivo para evitar lecturas parciales. Con `{"revoked":true}` se bloquean llamadas de sesión y suscripciones. El proceso retira las suscripciones en su ciclo de entrega y conserva el historial local. Para retirar también la autorización de transporte revoca el enlace en su cliente. El core no administra cuentas externas.
 
-El registro SQLite privado guarda mensajes, respuestas, campos de formularios, configuración efectiva de Codex, identidad nativa, estado y claves de reintento de las sesiones nativas. El historial textual de ACP sigue en memoria. Los eventos firmados solo contienen identificadores y, para el cierre, motivo. Consulta el contenido mediante `inspect_session` o en Rune. Mantén el perfil fuera de Git.
+El registro SQLite privado guarda mensajes, respuestas, campos de formularios, configuración efectiva de Codex, identidad nativa, estado y claves de reintento de las sesiones nativas. El historial textual de ACP sigue en memoria. Los eventos firmados solo contienen identificadores y, para el cierre, motivo. Consulta el contenido mediante `inspect_session` o en Session Scheduler. Mantén el perfil fuera de Git.
 
 ## Agentes
 
-Configura en el proceso que inicia Rune únicamente los agentes de prueba disponibles. Las variables se leen al arrancar.
+Configura en el proceso que inicia Session Scheduler únicamente los agentes de prueba disponibles. Las variables se leen al arrancar.
 
 - OpenCode V2 usa `SCHEDULER_DESKTOP_V2_URL` con la raíz HTTP de un servidor existente en 127.0.0.1 o [::1] y `SCHEDULER_DESKTOP_V2_PASSWORD` con su secreto local. Usa el usuario opencode. No publiques este puerto. La API 2.6.4 puede entregar solo la marca de sincronización del log. El adaptador consulta también los mensajes desde el ID enviado hasta el siguiente cierre y reconcilia los formularios de la sesión. Se admiten campos simples y multiselección. Los permisos de herramientas se muestran para resolución local. Los formularios externos, ocultos o condicionales no se contestan.
 - Codex usa `SCHEDULER_DESKTOP_CODEX_COMMAND` con la ruta absoluta de codex.exe. Para adjuntar un hilo existente sigue el procedimiento de cesión de abajo. Se comprueban carpeta, identidad, modelo y proveedor. La referencia es la configuración original registrada por el propietario antes de ceder el hilo. Se coteja en la importación y antes de enviar. Las solicitudes interactivas y aprobaciones no se responden. El adaptador ACP incluido sigue disponible para sesiones propias. Con acceso limitado, una importación de Codex requiere el CLI nativo.
@@ -83,7 +83,7 @@ Usa solo una cuenta de ensayo autorizada. El argumento opcional `--login` inicia
 2. Llama a `delegate` con `agent`, `workspace`, `prompt` y una clave única `request_id`. Reutiliza esa clave al reintentar exactamente la misma operación. Para continuar usa `follow_up` con `session_id`, `prompt` y una clave nueva. Sin clave no hay deduplicación de dos solicitudes independientes.
 3. Cuando Dot reciba la pregunta, consulta la sesión. Envía `answer_question` con `session_id`, `turn_id`, el ID del formulario como `request_id` y `answer` como objeto de claves y valores. Verifica el rechazo de otro ID y de una opción inválida. Para OpenCode, reinicia con el formulario pendiente antes de contestar. Para Claude, contesta con el callback vivo y ensaya la pérdida del proceso por separado. Comprueba que hay una sola respuesta y un solo turno.
 4. Registra en Dot los ID observados en cada aviso automático. Tras recibirlo, llama a `confirm_event` con `session_id` y `event_id` del aviso. Doctor distingue el acuse explícito del HTTP del receptor. Se aceptan los últimos 32 eventos por suscripción activa y se conserva la confirmación mientras la suscripción exista. El acuse del cliente es una declaración de recepción. La evidencia de aceptación requiere observar el aviso automático en Dot.
-5. Repite con los otros agentes y registra límites. Revoca el acceso de ensayo con entregas pendientes, comprueba el rechazo de lecturas y renovaciones y revisa el historial en Rune. Solo después de la aceptación atribuye y retira los recursos temporales.
+5. Repite con los otros agentes y registra límites. Revoca el acceso de ensayo con entregas pendientes, comprueba el rechazo de lecturas y renovaciones y revisa el historial en Session Scheduler. Solo después de la aceptación atribuye y retira los recursos temporales.
 
 ## Prueba local sin credenciales personales
 
@@ -93,7 +93,7 @@ Usa solo una cuenta de ensayo autorizada. El argumento opcional `--login` inicia
 
 El [cliente de Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) recoge solicitudes y las dirige al servidor configurado. En el entorno observado, v0.0.21 tiene un único destino MCP habitual, sin canal separado de ensayo. El cliente admite destinos por canal, pero añadir otro exige configuración y encaminamiento adicionales. Un segundo consumidor de la misma cola no garantiza qué versión atenderá cada llamada. No lo arranques.
 
-Con el enlace intacto se puede verificar la continuidad del servicio habitual y realizar las pruebas del candidato por stdio. Los avisos del hilo de implementación solo acreditan el servicio habitual. El catálogo previo carece de `answer_question` y `confirm_event`. Para atribuir un aviso al candidato exige también una sesión creada en su perfil y los mismos ID de turno y evento en Rune y Dot. El HTTP del receptor por sí solo es insuficiente.
+Con el enlace intacto se puede verificar la continuidad del servicio habitual y realizar las pruebas del candidato por stdio. Los avisos del hilo de implementación solo acreditan el servicio habitual. El catálogo previo carece de `answer_question` y `confirm_event`. Para atribuir un aviso al candidato exige también una sesión creada en su perfil y los mismos ID de turno y evento en Session Scheduler y Dot. El HTTP del receptor por sí solo es insuficiente.
 
 ### Punto de control local
 
