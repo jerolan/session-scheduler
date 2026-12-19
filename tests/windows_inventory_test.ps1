@@ -11,9 +11,12 @@ Set-Content -LiteralPath "$outside/sessions.sqlite" $bytes
 $linkType = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
 $link = New-Item -ItemType $linkType -Path (Join-Path $state 'registry') -Target $outside
 try {
-    $stream = [IO.File]::Open("$outside/sessions.sqlite", 'Open', 'Read', 'None')
-    try { $json = & "$PSScriptRoot/../packaging/windows-inventory.ps1" -TrialRoot $root }
-    finally { $stream.Dispose() }
+    $database = [IO.File]::Open("$outside/sessions.sqlite", 'Open', 'Read', 'None')
+    try {
+        $subscriptions = [IO.File]::Open("$state/event-subscriptions.json", 'Open', 'Read', 'None')
+        try { $json = & "$PSScriptRoot/../packaging/windows-inventory.ps1" -TrialRoot $root }
+        finally { $subscriptions.Dispose() }
+    } finally { $database.Dispose() }
     $report = $json | ConvertFrom-Json
     $artifacts = $report.artifacts | Where-Object scope -EQ 'legacy-service'
     function Assert-Artifact($Name, $Expected) {
