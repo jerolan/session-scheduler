@@ -103,9 +103,10 @@ impl Draft {
     }
 }
 
-fn card(title: &str) -> El {
+fn card(key: &'static str, title: &str) -> El {
     let k = rune_theme_opencode::kit(true);
     col()
+        .key(key)
         .w_full()
         .padding(14.0)
         .gap(8.0)
@@ -129,7 +130,7 @@ fn field(
     edit: impl for<'a> Fn(&'a mut State) -> Option<&'a mut TextEdit> + 'static,
 ) -> El {
     let k = rune_theme_opencode::kit(true);
-    col().w_full().gap(4.0).child(detail(title)).child(
+    col().key(format!("field-{key}")).w_full().gap(4.0).child(detail(title)).child(
         text_input(value, k.ty.ui)
             .key(key)
             .label(title)
@@ -171,14 +172,14 @@ fn select_route(id: &'static str, route: Route, selected: bool) -> El {
 
 fn show_destination(destination: &str) -> El {
     let target = destination.to_owned();
-    col().w_full().gap(4.0)
+    col().key("dot-target").w_full().gap(4.0)
         .child(detail(format!("Destino MCP local · {destination}")))
         .child(button_face("dot-copy-target", "Copiar destino local", false)
             .on_press(move |_: &mut State, tx: &mut Tx| tx.copy(target.clone())))
 }
 
 fn draft_form(draft: &Draft, error: Option<&str>) -> El {
-    let mut panel = card("Conectar Dot · 1. Publicar")
+    let mut panel = card("dot-draft", "Conectar Dot · 1. Publicar")
         .child(note("Elige cómo llegará Dot a este equipo. La publicación empieza solo al confirmar."))
         .child(row().gap(8.0)
             .child(button("dot-managed", "Configurar por mí", !draft.bring_own, |s| {
@@ -198,7 +199,7 @@ fn draft_form(draft: &Draft, error: Option<&str>) -> El {
                 s.connections.feedback = None;
             })));
     if draft.bring_own {
-        panel = panel.child(col().role("radiogroup").label("Ruta propia").gap(4.0)
+        panel = panel.child(col().key("dot-external-routes").role("radiogroup").label("Ruta propia").gap(4.0)
             .child(select_route("dot-https", Route::Https, draft.route == Route::Https))
             .child(select_route("dot-secure", Route::Secure, draft.route == Route::Secure)));
     }
@@ -238,7 +239,7 @@ fn draft_form(draft: &Draft, error: Option<&str>) -> El {
             |d| d.native_open_code = !d.native_open_code))
         .child(note("Session Scheduler usa la CLI oficial de OpenCode para el acceso local. Si activas esta opción, cierra y vuelve a abrir Session Scheduler antes del primer turno de OpenCode."));
     if let Some(error) = error {
-        panel = panel.child(detail(error));
+        panel = panel.child(detail(error).key("dot-form-error"));
     }
     panel.child(row().gap(8.0)
             .child(button("dot-review", "Revisar publicación", true, review))
@@ -264,7 +265,7 @@ fn confirm_publication(config: &Value, draft: &Draft) -> El {
             operations.push(operation);
         }
     }
-    let mut panel = card("1. Confirmar publicación")
+    let mut panel = card("dot-confirmation", "1. Confirmar publicación")
         .child(detail(draft.route.title()))
         .child(detail(format!("Workspace local · {}", config["workspace"].as_str().unwrap_or_default())))
         .child(detail(format!("Operaciones · {}", operations.join(", "))));
@@ -329,9 +330,9 @@ fn consent(state: &mut State, handle: &str, approve: bool) {
 
 fn authorization(state: &State, transport: &Transport) -> El {
     if transport.authorized {
-        return card("2. Autorizar Dot").child(detail("Autorización vigente"));
+        return card("dot-authorization", "2. Autorizar Dot").child(detail("Autorización vigente"));
     }
-    let mut panel = card("2. Autorizar Dot");
+    let mut panel = card("dot-authorization", "2. Autorizar Dot");
     if transport.mode == "secure" {
         panel = panel.child(note("Confirma en Platform que el túnel esté asociado al workspace de ChatGPT. La comprobación local de readiness no confirma esa asociación."))
             .child(note("Apunta el cliente de Secure MCP Tunnel a este destino con el bearer MCP. En ChatGPT, añade un servidor MCP llamado Session Scheduler y selecciona ese mismo túnel."))
@@ -379,7 +380,7 @@ fn authorization(state: &State, transport: &Transport) -> El {
 
 fn verification(state: &State, transport: &Transport) -> El {
     let reading = if transport.verified { "Comprobada" } else { "Pendiente de comprobar" };
-    let mut panel = card("3. Verificar")
+    let mut panel = card("dot-verification", "3. Verificar")
         .child(detail(format!("Lectura MCP · {reading}")))
         .child(note(transport.access))
         .child(detail(format!("Suscripción · {}", transport.subscription)));
@@ -406,7 +407,7 @@ fn revoke(state: &mut State) {
 }
 
 fn manage(state: &State, transport: &Transport) -> El {
-    let mut panel = card("4. Administrar");
+    let mut panel = card("dot-management", "4. Administrar");
     if state.connections.confirm_revoke {
         panel = panel.child(note("Se corta el acceso de Dot y se cancelan los avisos pendientes. El historial local y tu túnel externo se conservan."))
             .child(row().gap(8.0)
@@ -435,7 +436,7 @@ fn has_publication(transport: &Transport) -> bool {
 
 pub(super) fn view(state: &State) -> El {
     let status = if state.rows.is_ok() { "En línea" } else { "No disponible" };
-    let mut overview = card("Estado de la conexión").child(detail(format!("Servicio local · {status}")));
+    let mut overview = card("dot-overview", "Estado de la conexión").child(detail(format!("Servicio local · {status}")));
     let Some(server) = &state.server else {
         if let Err(message) = &state.rows {
             overview = overview.child(note(*message));
@@ -454,10 +455,10 @@ pub(super) fn view(state: &State) -> El {
         _ => None,
     };
     if let Some(phase) = phase {
-        overview = overview.child(detail(phase));
+        overview = overview.child(detail(phase).key("dot-phase"));
     }
     if let Some(message) = transport.notice {
-        overview = overview.child(note(message));
+        overview = overview.child(note(message).key("dot-feedback"));
     }
     let mut content = col().w_full().gap(12.0);
     if !has_publication(transport) {
@@ -465,7 +466,7 @@ pub(super) fn view(state: &State) -> El {
         return content.child(overview).child(match (&state.connections.draft, &state.connections.review) {
             (Some(draft), Some(config)) => confirm_publication(config, draft),
             (Some(draft), None) => draft_form(draft, state.connections.feedback),
-            _ => card("Dot")
+            _ => card("dot-local", "Dot")
                 .child(note("Conecta Dot para leer sesiones del workspace que elijas y recibir avisos de finalización."))
                 .child(button("dot-connect", "Conectar Dot", true, |s| {
                     s.connections.draft = Some(Draft { port: TextEdit::new("49211"), ..Draft::default() });
@@ -490,7 +491,7 @@ pub(super) fn view(state: &State) -> El {
         overview = overview.child(detail(format!("URL MCP · {resource}")));
     }
     if let Some(message) = state.connections.feedback {
-        overview = overview.child(note(message));
+        overview = overview.child(note(message).key("dot-feedback"));
     }
     content = content.child(overview).child(authorization(state, transport));
     content.child(verification(state, transport)).child(manage(state, transport))

@@ -83,6 +83,7 @@ fn button_face(id: &'static str, title: &'static str, selected: bool) -> El {
         .role("button")
         .label(title)
         .focusable(true)
+        .press_on_return()
         .h(36.0)
         .px(12.0)
         .radius(6.0)
