@@ -86,11 +86,8 @@ impl Local {
         });
         let mut command = Command::new(binary);
         for name in env::vars_os().map(|(name, _)| name) {
-            if name
-                .to_string_lossy()
-                .to_ascii_uppercase()
-                .starts_with("SESSION_SCHEDULER_")
-            {
+            let upper = name.to_string_lossy().to_ascii_uppercase();
+            if upper.starts_with("SESSION_SCHEDULER_") || upper == "SCHEDULER_DESKTOP_LOCAL_ACP" {
                 command.env_remove(name);
             }
         }
@@ -116,14 +113,15 @@ impl Local {
         }
         for agent in [
             "ACP_COMMAND",
+            "LOCAL_ACP",
             "OPENCODE_COMMAND",
             "V2_URL",
             "V2_PASSWORD",
             "CLAUDE_COMMAND",
             "CODEX_COMMAND",
         ] {
-            if let Some(path) = env::var_os(format!("SCHEDULER_DESKTOP_{agent}")) {
-                command.env(format!("SESSION_SCHEDULER_{agent}"), path);
+            if let Some(value) = env::var_os(format!("SCHEDULER_DESKTOP_{agent}")) {
+                command.env(format!("SESSION_SCHEDULER_{agent}"), value);
             }
         }
         #[cfg(windows)]

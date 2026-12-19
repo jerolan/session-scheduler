@@ -225,6 +225,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
             }
         }
         Ok(snapshot) => {
+            content = content.child(muted(snapshot.dot_permissions()).w_full().wrap());
             const PAGE: usize = 4;
             let visible: Vec<_> = snapshot
                 .sessions
@@ -256,8 +257,14 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                     .radius(8.0)
                     .fill(k.c.surface_base)
                     .child(label(format!("{}  /  {project}{archived}", session.agent)))
-                    .child(muted(&session.session_id))
-                    .child(label(format!("{}{outcome}", session.status)));
+                    .child(muted(&session.session_id));
+                if let Some(turn_id) = &session.turn_id {
+                    card = card.child(muted(format!("Turno · {turn_id}")).w_full().wrap());
+                }
+                card = card.child(label(format!("{}{outcome}", session.status)));
+                for line in session.capability_lines() {
+                    card = card.child(muted(line).w_full().wrap());
+                }
                 for line in session.conversation() {
                     card = card.child(label(line).w_full().wrap());
                 }

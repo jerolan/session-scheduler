@@ -120,7 +120,10 @@ impl Transport {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        command.env_remove("SCHEDULER_DESKTOP_V2_PASSWORD");
+        command
+            .env_remove("SCHEDULER_DESKTOP_V2_PASSWORD")
+            .env_remove("SCHEDULER_DESKTOP_LOCAL_ACP")
+            .env_remove("SESSION_SCHEDULER_LOCAL_ACP");
         command.env_remove("NODE_OPTIONS").env_remove("NODE_PATH");
         #[cfg(windows)]
         {

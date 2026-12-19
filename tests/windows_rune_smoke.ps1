@@ -3,7 +3,9 @@ param(
     [Parameter(Mandatory)][string]$DesktopExe,
     [Parameter(Mandatory)][string]$EvidenceDir,
     [string]$ExpectedSession,
-    [string]$ExpectedOutcome
+    [string]$ExpectedOutcome,
+    [string]$ExpectedTurn,
+    [switch]$ExpectedLocalAcp
 )
 $ErrorActionPreference = 'Stop'
 $DesktopExe = (Resolve-Path -LiteralPath $DesktopExe).Path
@@ -17,12 +19,20 @@ function Save-RuneView([string]$Scene, [string]$Executable = $DesktopExe) {
 }
 $view = Save-RuneView sessions
 if (!$view.Contains('Sesiones') -or !$view.Contains('En línea')) { throw 'Scheduler unavailable' }
+if (!$view.Contains('Permisos de Dot ·')) { throw 'Missing Dot permissions in sessions view' }
 foreach ($expected in @($ExpectedSession, $ExpectedOutcome)) {
     if ($expected -and !$view.Contains($expected)) { throw 'Missing trial metadata' }
 }
 $history = Save-RuneView history
 if (!$history.Contains('Historial') -or ($ExpectedSession -and !$history.Contains($ExpectedSession))) {
     throw 'Missing history after restart'
+}
+if ($ExpectedTurn) {
+    $turn = "Turno · $ExpectedTurn"
+    if ($ExpectedSession) { $turn = "$ExpectedSession`n$turn" }
+    if (!$view.Contains($turn) -or !$history.Contains($turn)) {
+        throw 'Missing trial turn in sessions or history'
+    }
 }
 $first = Start-Process -FilePath $DesktopExe -WindowStyle Hidden -PassThru
 try {
@@ -41,6 +51,9 @@ try {
 if (!$servers[0].WaitForExit(5000)) { throw 'Orphaned trial server' }
 $doctor = Save-RuneView doctor
 if (!$doctor.Contains('Operativo')) { throw 'Local read failed after restart' }
+if ($ExpectedLocalAcp -and $doctor -notmatch '(?m)Agentes disponibles · (?:[^\r\n]*, )?acp(?:, |\r?$)') {
+    throw 'Configured ACP provider is missing from diagnostics'
+}
 $missing = [IO.Directory]::CreateDirectory((Join-Path $root 'missing-core')).FullName
 $copy = Join-Path $missing 'scheduler-desktop.exe'
 Copy-Item -LiteralPath $DesktopExe -Destination $copy

@@ -3,6 +3,7 @@ use serde::Deserialize;
 #[derive(Deserialize)]
 pub struct Session {
     pub session_id: String,
+    pub turn_id: Option<String>,
     pub agent: String,
     pub workspace: String,
     pub status: String,
@@ -103,20 +104,36 @@ impl Session {
                 lines.push(format!("Respondió {}", author(by)));
             }
         }
-        if let Some(c) = &self.capabilities {
-            let unavailable = available(
-                &[
-                    (!c.r#continue, "continuar"),
-                    (!c.answer, "responder"),
-                    (!c.attach, "reconectar"),
-                ],
-                "",
-            );
-            if !unavailable.is_empty() {
-                lines.push(format!("No disponible · {unavailable}"));
-            }
-        }
         lines
+    }
+
+    pub fn capability_lines(&self) -> Vec<String> {
+        let unknown = Capabilities::default();
+        let capabilities = self.capabilities.as_ref().unwrap_or(&unknown);
+        let operations = [
+            (capabilities.start, "iniciar"),
+            (capabilities.r#continue, "continuar"),
+            (capabilities.answer, "responder"),
+            (capabilities.cancel, "cancelar"),
+            (capabilities.attach, "adjuntar"),
+            (capabilities.reconnect, "reconectar"),
+            (capabilities.archive, "archivar"),
+            (capabilities.change_model, "cambiar modelo"),
+        ];
+        [
+            (Some(true), "Capacidades de la sesión"),
+            (Some(false), "No disponible"),
+            (None, "Capacidad sin confirmar"),
+        ]
+        .into_iter()
+        .filter_map(|(state, heading)| {
+            let names: Vec<_> = operations
+                .iter()
+                .filter_map(|(support, name)| (*support == state).then_some(*name))
+                .collect();
+            (!names.is_empty()).then(|| format!("{heading} · {}", names.join(", ")))
+        })
+        .collect()
     }
 }
 
@@ -142,6 +159,22 @@ fn available(operations: &[(bool, &str)], empty: &str) -> String {
 }
 
 impl Snapshot {
+    pub fn dot_permissions(&self) -> String {
+        let permissions = match &self.access {
+            None => "sin información".into(),
+            Some(access) if access.revoked => "acceso revocado".into(),
+            Some(access) => available(
+                &[
+                    (access.start, "iniciar"),
+                    (access.r#continue, "continuar"),
+                    (access.answer, "responder"),
+                ],
+                "solo lectura",
+            ),
+        };
+        format!("Permisos de Dot · {permissions}")
+    }
+
     pub fn doctor(&self) -> Vec<String> {
         let mut lines = Vec::new();
         if let Some(access) = &self.access {
@@ -151,22 +184,8 @@ impl Snapshot {
                 access.harnesses.join(", ")
             };
             lines.push(format!("Agentes disponibles · {harnesses}"));
-            let permissions = if access.revoked {
-                "acceso revocado".into()
-            } else {
-                available(
-                    &[
-                        (access.start, "iniciar"),
-                        (access.r#continue, "continuar"),
-                        (access.answer, "responder"),
-                    ],
-                    "solo lectura",
-                )
-            };
-            lines.push(format!("Permisos de Dot · {permissions}"));
-        } else {
-            lines.push("Permisos de Dot · sin información".into());
         }
+        lines.push(self.dot_permissions());
         lines.push("Última entrega del Scheduler local · puede pertenecer a otra ruta".into());
         lines.push(
             match self.delivery.as_deref() {
@@ -186,27 +205,70 @@ impl Snapshot {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Capabilities {
-    r#continue: bool,
-    answer: bool,
-    attach: bool,
+    start: Option<bool>,
+    r#continue: Option<bool>,
+    answer: Option<bool>,
+    cancel: Option<bool>,
+    attach: Option<bool>,
+    reconnect: Option<bool>,
+    archive: Option<bool>,
+    change_model: Option<bool>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn unavailable_operations_and_revocation_are_explicit() {
-        let view: Snapshot = serde_json::from_str(r#"{"sessions":[{"session_id":"s","agent":"codex","workspace":"w","status":"idle","archived":false,"capabilities":{"continue":true,"answer":false,"attach":true}}],"access":{"start":true,"continue":true,"answer":true,"revoked":true,"harnesses":[]}}"#).unwrap();
+    fn reports_each_capability_from_the_row_independently_of_agent_and_dot_access() {
+        let view: Snapshot = serde_json::from_str(r#"{"sessions":[
+            {"session_id":"s1","agent":"acp","workspace":"w","status":"idle","archived":false,
+             "capabilities":{"start":true,"continue":false,"answer":false,"cancel":true,"attach":true,"reconnect":false,"archive":false,"change_model":true}},
+            {"session_id":"s2","agent":"acp","workspace":"w","status":"idle","archived":false,
+             "capabilities":{"start":false,"continue":true,"answer":true,"cancel":false,"attach":false,"reconnect":true,"archive":true,"change_model":false}}
+        ],"access":{"start":true,"continue":true,"answer":true,"revoked":true,"harnesses":["acp"]}}"#).unwrap();
         assert_eq!(
-            view.sessions[0].conversation(),
-            ["No disponible · responder"]
+            view.sessions[0].capability_lines(),
+            [
+                "Capacidades de la sesión · iniciar, cancelar, adjuntar, cambiar modelo",
+                "No disponible · continuar, responder, reconectar, archivar",
+            ]
         );
-        assert!(
-            view.doctor()
-                .contains(&"Permisos de Dot · acceso revocado".to_owned())
+        assert_eq!(
+            view.sessions[1].capability_lines(),
+            [
+                "Capacidades de la sesión · continuar, responder, reconectar, archivar",
+                "No disponible · iniciar, cancelar, adjuntar, cambiar modelo",
+            ]
         );
+        assert_eq!(view.dot_permissions(), "Permisos de Dot · acceso revocado");
+        assert_eq!(
+            &view.doctor()[..2],
+            ["Agentes disponibles · acp", "Permisos de Dot · acceso revocado"]
+        );
+    }
+
+    #[test]
+    fn missing_capabilities_are_unknown_and_legacy_rows_stay_readable() {
+        let view: Snapshot = serde_json::from_str(r#"{"sessions":[
+            {"session_id":"s1","agent":"codex","workspace":"w","status":"idle","archived":false,
+             "capabilities":{"continue":true,"answer":false,"attach":true}},
+            {"session_id":"s2","agent":"codex","workspace":"w","status":"idle","archived":false}
+        ]}"#).unwrap();
+        assert_eq!(
+            view.sessions[0].capability_lines(),
+            [
+                "Capacidades de la sesión · continuar, adjuntar",
+                "No disponible · responder",
+                "Capacidad sin confirmar · iniciar, cancelar, reconectar, archivar, cambiar modelo",
+            ]
+        );
+        assert_eq!(
+            view.sessions[1].capability_lines(),
+            ["Capacidad sin confirmar · iniciar, continuar, responder, cancelar, adjuntar, reconectar, archivar, cambiar modelo"]
+        );
+        assert_eq!(view.dot_permissions(), "Permisos de Dot · sin información");
     }
 
     #[test]
@@ -227,16 +289,19 @@ mod tests {
     #[test]
     fn history_keeps_native_authorship_and_pending_question() {
         let view: Snapshot = serde_json::from_str(r#"{"sessions":[{
-            "session_id":"s1","agent":"opencode","workspace":"w","archived":true,"status":"waiting",
+            "session_id":"s1","turn_id":"t1","agent":"opencode","workspace":"w","archived":true,"status":"waiting",
+            "permission_pending":true,
             "messages":[{"author":"User","text":"Hola"},{"author":"Dot","text":"Revisa"},{"author":"Agent","text":"Listo"}],
             "question":{"id":"q1","questions":[{"question":"¿Continuar?","options":[{"label":"Sí"},{"label":"No"}]}],"status":"pending","answered_by":null}
         }]}"#).unwrap();
+        assert_eq!(view.sessions[0].turn_id.as_deref(), Some("t1"));
         assert_eq!(
             view.sessions[0].conversation(),
             [
                 "Tú · Hola",
                 "Dot · Revisa",
                 "Agente · Listo",
+                "Permiso pendiente · revisa el agente local. Dot no puede aprobarlo.",
                 "Pregunta q1 · pending",
                 "¿Continuar?",
                 "Opciones · Sí, No"
