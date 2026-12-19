@@ -6,7 +6,7 @@ Suscripción, challenge, entrega firmada, reintento tras reinicio y confirmació
 
 ## How to get to it (user POV)
 
-Desde la app de ensayo habilitada en Dot, consulta `events/list`. Conserva las suscripciones existentes. Solo con permiso, suscribe `question.asked`, `question.resolved` y `turn.completed` antes de delegar. Para una sesión ya conocida limita el alcance con `arguments.session_id`.
+Desde la app de ensayo habilitada en Dot, consulta `events/list`. Ese catálogo muestra tipos de evento. Identifica las suscripciones existentes en el cliente y consérvalas. Para [ACP local](providers.md) suscribe solo `turn.completed` y pasa al acuse del paso 4 cuando llegue el aviso. Para una pregunta nativa, con permiso, suscribe `question.asked`, `question.resolved` y `turn.completed` antes de delegar. Para una sesión ya conocida limita el alcance con `arguments.session_id`.
 
 ## Driving it with MCP Events
 
@@ -17,4 +17,4 @@ Desde la app de ensayo habilitada en Dot, consulta `events/list`. Conserva las s
 
 ## Gotchas
 
-Un HTTP 2xx acredita aceptación del callback, no reacción de Dot. El acuse se conserva en la suscripción activa y admite los últimos 32 eventos de ella. `turn.recovery_required` no confirma un cierre. Si falta un aviso, separa DNS/TLS, challenge, entrega, reacción y acuse.
+Un HTTP 2xx acredita aceptación del callback, no reacción de Dot. Cada suscripción activa conserva hasta 32 entregas aceptadas pendientes de acuse. Confirmar consume el ID: repetirlo devuelve `confirmed: false`. `turn.recovery_required` no confirma un cierre. Si falta un aviso, separa DNS/TLS, challenge, entrega, reacción y acuse.

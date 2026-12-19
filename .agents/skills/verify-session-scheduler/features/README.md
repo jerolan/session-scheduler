@@ -9,3 +9,4 @@ Ejecuta [la verificación local](../SKILL.md) desde la raíz. Cada ficha indica 
 | [Cesión de Codex](codex.md) | `native_codex` | Hilo persistente liberado por su propietario |
 | [Preguntas nativas](questions.md) | `forms`, `windows_dot31` | OpenCode V2 y Claude autenticados por separado |
 | [Avisos y acuse](events.md) | `windows_dot31` | Aviso automático en Dot y acuse en Diagnóstico |
+| [Proveedores y ACP local](providers.md) | `providers`, `local_acp` en Rust | Agente real, continuidad, cambio de modelo y aviso a Dot |

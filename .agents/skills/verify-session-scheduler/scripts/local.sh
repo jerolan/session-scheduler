@@ -13,7 +13,7 @@ if [[ -n $(git status --porcelain -- Cargo.toml Cargo.lock src tests) ]]; then
 fi
 git archive "$revision" | tar -x -C "$work"
 cd "$work"
-export TMPDIR="$work"
+export TMPDIR="$work" CARGO_TARGET_DIR="$work/target"
 printf '%s\n' "$revision" > "$proof/revision"
 echo 'Compilando el core sin red…' >&2
 cargo build --locked --offline -j2 --config profile.dev.debug=0 --config profile.dev.incremental=false >&2
@@ -28,7 +28,11 @@ run() {
     }
 }
 run doctor python3 -B tests/http_events.py -v HttpEvents.test_authenticated_discovery
-for suite in dot_access forms native_codex revocation acceptance http_events; do
+echo 'Verificando el protocolo ACP local…' >&2
+cargo test --locked --offline --bin session-scheduler local_acp:: \
+    --config profile.test.debug=0 --config profile.test.incremental=false > "$proof/local_acp.log" 2>&1
+grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$proof/local_acp.log"
+for suite in providers dot_access forms native_codex revocation acceptance http_events; do
     run "$suite" python3 -B "tests/$suite.py" -v
 done
 run windows_dot31 node tests/windows_dot31.mjs target/debug/session-scheduler

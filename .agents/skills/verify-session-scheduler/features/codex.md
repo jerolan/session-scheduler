@@ -10,7 +10,7 @@ El propietario confirma el último cierre y libera el hilo persistente. Sin excl
 
 ## Driving it with MCP
 
-1. `native_codex.py` simula el proveedor. En un ensayo real, llama a `import_session` con `agent: codex`, `workspace` y `native_session_id`. Comprueba carpeta, último turno, historial y ausencia de envíos. No concedas `start` ni `continue` generales.
+1. `native_codex.py` simula el proveedor. En un ensayo real, llama a `import_session` con `agent: codex`, `workspace` y `native_session_id`. En una importación nueva exige `idle`. Usa el `session_id` devuelto en `inspect_session` para cotejar `workspace`, `native_session_id` y `messages`. Comprueba el último turno en Codex: la cesión es privada. Importar puede llamar a `thread/resume`, pero no a `turn/start`. No concedas `start` ni `continue` generales.
 2. El operador añade `continue_session_id` a la cesión con el ID devuelto por Scheduler. Dot llama a `follow_up` con ese `session_id`, `prompt` y un `request_id` nuevo. Comprueba un solo turno nuevo en el mismo hilo. Si el resultado es ambiguo, inspecciona antes de reintentar con la misma clave.
 3. Tras el cierre retira solo esa cesión. El fixture comprueba que el reintento y la importación se rechazan. No provoques otro turno real para probar el rechazo sin permiso.
 

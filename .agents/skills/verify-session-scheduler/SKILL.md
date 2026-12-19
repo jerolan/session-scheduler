@@ -1,6 +1,6 @@
 ---
 name: verify-session-scheduler
-description: Verifica Session Scheduler por MCP y en Rune para Windows. Úsala para probar permisos, turnos, cesión de Codex, preguntas de OpenCode o Claude, recuperación, avisos de Dot y acuses.
+description: Verifica Session Scheduler por MCP y en Rune para Windows. Úsala para probar proveedores ACP, opciones, permisos, turnos, cesión de Codex, preguntas de OpenCode o Claude, recuperación, avisos de Dot y acuses.
 ---
 
 # Verificar Session Scheduler
@@ -20,6 +20,8 @@ export PATH=$CARGO_HOME/bin:$HOME/.local/share/mise/installs/node/24.22.0/bin:/u
 .agents/skills/verify-session-scheduler/scripts/local.sh
 ```
 
+Si `/run/user` no tiene espacio, usa `XDG_RUNTIME_DIR="$HOME" .agents/skills/verify-session-scheduler/scripts/local.sh` en lugar de la última línea. El script crea una carpeta privada y no cambia la configuración de otras sesiones.
+
 El script verifica **HEAD**, no cambios de producto sin commit. Exporta ese árbol a una carpeta temporal privada, compila con Cargo bloqueado y sin red y ejecuta cada prueba en un proceso independiente. Los fixtures crean estado vacío, carpetas y puertos efímeros. No necesitan una cuenta ni un daemon previo. No reutilices un perfil personal.
 
 ## Doctor
@@ -30,7 +32,7 @@ Para un perfil Windows autorizado, comprueba ruta y versión del ejecutable, ACL
 
 ## Drive
 
-- Local: `scripts/local.sh` ejecuta los cinco [recorridos](features/README.md) en serie. El nombre `windows_dot31.mjs` no implica una prueba de Windows: sin argumentos de proveedor simula V2 y el receptor. No pases credenciales ni un CLI real a esa variante.
+- Local: `scripts/local.sh` ejecuta los [recorridos](features/README.md) en serie. El nombre `windows_dot31.mjs` no implica una prueba de Windows: sin argumentos de proveedor simula V2 y el receptor. No pases credenciales ni un CLI real a esa variante.
 - Windows: en un entorno de pruebas ya preparado, define `$desktopExe` como la ruta absoluta del candidato y `$trial` como directorio privado nuevo. Desde la raíz del árbol de pruebas, `pwsh -NoProfile -File tests/windows_rune_smoke.ps1 -DesktopExe $desktopExe -EvidenceDir $trial` abre Rune con perfil propio. Para comprobar el historial real usa el perfil del ensayo con un solo propietario. No arranques otro core contra ese estado. Recorre Sesiones, Historial y Diagnóstico en serie.
 - Para Codex Desktop verifica el registro, el helper de headers y la aprobación local. Para Dot verifica cuenta, app, permisos y [ruta de conexión](../../../README.md#registro-de-la-mcp-app-en-chatgpt-y-dot). Sigue el [procedimiento de Windows](../../../docs/dot-windows.md). No redirijas Secure Tunnel ni arranques otro consumidor de su cola. Si solo hay acceso de lectura, termina en Doctor para ese destino.
 
@@ -42,7 +44,7 @@ Para el [smoke test de eventos en Windows](../../../tests/windows_private_events
 
 ## Evidence
 
-Conserva la ruta `evidence` del JSON final en Linux. En `$HOME/verify-session-scheduler.*` quedan `revision`, `binary.sha256`, `doctor.log`, un log por suite Python y `windows_dot31.log` con las entregas y el resultado. Comprueba salida cero, casos ejecutados y `status: completed` del turno. Los resultados de fixture no prueban recepción externa.
+Conserva la ruta `evidence` del JSON final en Linux. En `$HOME/verify-session-scheduler.*` quedan `revision`, `binary.sha256`, `doctor.log`, `local_acp.log` con las pruebas Rust del protocolo, un log por suite Python y `windows_dot31.log` con las entregas y el resultado. Comprueba salida cero, casos ejecutados y `status: completed` del turno. Los resultados de fixture no prueban recepción externa.
 
 En Windows guarda fuera del perfil un registro privado de acciones, hora UTC, versión, estado antes y después, IDs correlacionados y efectos observados. Contrasta mensajes con historial nativo y acuse con Rune. Verifica qué modificó incluso un modo de ensayo. Comparte solo alias y categorías de error, nunca credenciales, headers, firmas, challenges, URLs privadas, volcados ni estado completo.
 
