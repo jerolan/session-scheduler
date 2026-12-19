@@ -6,6 +6,10 @@ mod events;
 mod forms;
 mod http;
 mod native;
+mod local;
+mod local_acp;
+mod providers;
+use providers::Provider;
 mod opencode_owner;
 mod session_registry;
 mod state_files;
@@ -294,6 +298,7 @@ struct Launch {
     cancel_writers: CancelWriters,
 }
 enum Action {
+    Local(local::Pending),
     Native(Option<Box<codex::Ready>>),
     Start {
         workspace: PathBuf,
@@ -329,6 +334,10 @@ impl Drop for Launch {
 }
 fn launch(mut job: Launch) {
     match job.action.take().unwrap() {
+        Action::Local(turn) => {
+            turn.register(&job.id);
+            thread::spawn(move || turn.execute(&job));
+        }
         Action::Native(prepared) => {
             thread::spawn(move || {
                 native::execute(
@@ -413,6 +422,7 @@ struct WorkspaceTrust {
 }
 
 struct State {
+    local_clients: local::Pool,
     configured: Vec<PathBuf>,
     workspace_trust: Mutex<WorkspaceTrust>,
     trust_store: Option<state_files::StateFiles>,
@@ -426,6 +436,7 @@ struct State {
 }
 impl Drop for State {
     fn drop(&mut self) {
+        local::shutdown(&self.local_clients);
         let mut registry = self.children.lock().unwrap();
         registry.stopping = true;
         for child in registry.children.values().flatten() {
@@ -505,6 +516,7 @@ impl State {
             }
         }
         Ok(Self {
+            local_clients: Default::default(),
             configured,
             workspace_trust: Mutex::new(WorkspaceTrust {
                 decisions,
@@ -658,7 +670,7 @@ impl State {
                 return result(json!({"session_id":id,"status":row["status"]}), false);
             }
             let id = Uuid::new_v4().to_string();
-            let record = json!({"session_id":id,"agent":"codex","workspace":workspace,"native_adapter":true,"native_session_id":native_id,"codex_handoff":released,"native_settings":settings,"status":"idle","archived":false,"messages":messages,"requests":{},"capabilities":{"continue":true,"answer":false,"attach":true}});
+            let record = json!({"session_id":id,"agent":"codex","workspace":workspace,"native_adapter":true,"native_session_id":native_id,"codex_handoff":released,"native_settings":settings,"status":"idle","archived":false,"messages":messages,"requests":{},"capabilities":Provider::Codex.capabilities()});
             self.sessions.lock().unwrap().insert(id.clone(), record);
             return result(json!({"session_id":id,"status":"idle"}), false);
         }
@@ -914,14 +926,18 @@ impl State {
         let Some(workspace) = resolve_workspace(args) else {
             return (result(json!({"status":"invalid_workspace"}), true), None);
         };
-        if native::available(args["agent"].as_str().unwrap_or("codex")) {
+        let Some(provider) = args.get("agent").map(Provider::parse).unwrap_or(Some(Provider::Codex)) else {
+            return (result(json!({"status":"unknown_provider"}), true), None);
+        };
+        if provider.configured() {
             return self.native_turn(args, false);
         }
-        let (kind, executable) = match args.get("agent") {
-            None => (AgentKind::Codex, &self.codex_command),
-            Some(agent) if agent == "codex" => (AgentKind::Codex, &self.codex_command),
-            Some(agent) if agent == "opencode" => (AgentKind::OpenCode, &self.opencode_command),
-            Some(_) => return (result(json!("Unknown agent"), true), None),
+        let Some(kind) = provider.legacy() else {
+            return (result(json!({"status":"adapter_unavailable"}), true), None);
+        };
+        let executable = match kind {
+            AgentKind::Codex => &self.codex_command,
+            AgentKind::OpenCode => &self.opencode_command,
         };
         let (Some(executable), Some(prompt)) = (
             executable.clone(),
@@ -1529,8 +1545,19 @@ impl State {
                         "inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"turn_id":{"type":"string"},"request_id":{"type":"string"},"answer":{"type":"object"}},"required":["session_id","request_id","answer"],"additionalProperties":false}
                     }));
                 }
+                catalog["tools"].as_array_mut().unwrap().push(json!({
+                    "name":"list_providers", "description":"List adapters and supported operations, not access grants. Inspect a session for negotiated options.",
+                    "inputSchema":{"type":"object","properties":{},"additionalProperties":false}
+                }));
+                let local = Provider::Acp.configured();
+                if local {
+                    catalog["tools"][0]["inputSchema"]["properties"]["agent"]["enum"].as_array_mut().unwrap().push(json!("acp"));
+                }
                 for tool in catalog["tools"].as_array_mut().unwrap() {
                     if matches!(tool["name"].as_str(), Some("delegate" | "follow_up")) {
+                        if local {
+                            tool["inputSchema"]["properties"]["options"] = json!({"type":"object","properties":{"model":{"type":"string","description":"ACP only: exact model ID advertised by the agent. Omit to inherit."}},"additionalProperties":false});
+                        }
                         tool["inputSchema"]["properties"]["request_id"] = json!({"type":"string","description":"Stable key for retries of a native turn"});
                     }
                 }
@@ -1549,7 +1576,7 @@ impl State {
             "tools/call" => {
                 let args = &request["params"]["arguments"];
                 let name = request["params"]["name"].as_str().unwrap_or("");
-                let (native_session, legacy_codex_import, exact_follow) = args["session_id"]
+                let (native_session, legacy_codex_import, exact_follow, local_session, unsupported) = args["session_id"]
                     .as_str()
                     .and_then(|id| {
                         sessions.lock().unwrap().get(id).map(|r| {
@@ -1563,6 +1590,8 @@ impl State {
                                     && r["agent"] == "codex"
                                     && r["codex_created"] != true)
                                     .then(|| access::released_session(r)),
+                                r["agent"] == "acp",
+                                r["native_adapter"] == true && !providers::supports(r, name),
                             )
                         })
                     })
@@ -1575,7 +1604,12 @@ impl State {
                         None,
                     );
                 }
+                let local = if name == "delegate" { args["agent"] == "acp" } else { local_session };
                 match name {
+                    "list_providers" => result(json!(Provider::catalog(&self.local_clients)), false),
+                    _ if !providers::validate(name,args,local) => result(json!({"status":"unsupported_option"}),true),
+                    _ if unsupported =>
+                        result(json!({"status":"operation_unavailable"}),true),
                     "follow_up"|"reconnect_session"|"reconcile_session" if legacy_codex_import =>
                         result(json!({"status":"attach_unavailable"}),true),
                     "confirm_event"=>{
@@ -1601,7 +1635,8 @@ impl State {
                         .and_then(|id| sessions.lock().unwrap().get(id).cloned())
                     {
                         Some(mut s) => {
-                            if let Some(row)=s.as_object_mut(){row.remove("requests"); row.remove("question_event_pending");row.remove("native_settings");row.remove("codex_handoff");row.remove("codex_created");}
+                            local::refresh(&self.local_clients, &mut s);
+                            providers::public_session(&mut s);
                             result(s, false)
                         },
                         None => result(json!("Session not found"), true),

@@ -131,6 +131,11 @@ fn load_records(
         }
         record["restart_blocked"] = json!(active || unresolved);
         if record["native_adapter"] == true {
+            if record["agent"] == "acp" {
+                record["restart_blocked"] = json!(true);
+                record["capabilities"]["continue"] = json!(false);
+                record["capabilities"]["change_model"] = json!(false);
+            }
             // Older registries duplicated prompt text in each idempotency entry.
             if let Some(requests) = record["requests"].as_object_mut() {
                 for entry in requests.values_mut().filter_map(Value::as_object_mut) {
@@ -156,6 +161,10 @@ fn registry_metadata(record: &Value) -> Value {
             "native_adapter",
             "native_session_id",
             "native_settings",
+            "effective_options",
+            "protocol_version",
+            "version",
+            "models",
             "codex_handoff",
             "codex_created",
             "native_cursor",

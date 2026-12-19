@@ -1,14 +1,5 @@
 use super::*;
 
-pub(super) fn available(agent: &str) -> bool {
-    match agent {
-        "opencode" => v2::configured(),
-        "claude" => claude::configured(),
-        "codex" => codex::configured(),
-        _ => false,
-    }
-}
-
 fn prompt_for<'a>(record: &'a Value, turn: &Value) -> Option<&'a str> {
     record["messages"]
         .as_array()?
@@ -46,9 +37,9 @@ impl State {
         let agent = previous.as_ref().unwrap_or(args)["agent"]
             .as_str()
             .unwrap_or("codex");
-        if !available(agent) {
+        let Some(provider) = Provider::parse(&json!(agent)).filter(|p| p.configured()) else {
             return denied("adapter_unavailable");
-        }
+        };
         let Some(workspace) = resolve_workspace(previous.as_ref().unwrap_or(args)) else {
             return denied("invalid_workspace");
         };
@@ -70,6 +61,7 @@ impl State {
                         || record["agent"] != agent
                         || prompt_for(record, &entry["turn_id"]) != Some(prompt)
                         || entry["follow"] != follow
+                        || entry["model"] != args["options"]["model"]
                         || (follow && record["session_id"] != args["session_id"])
                     {
                         return denied("request_conflict");
@@ -99,9 +91,27 @@ impl State {
             }
             old.clone()
         } else {
-            json!({"session_id":Uuid::new_v4(),"agent":agent,"workspace":workspace,"messages":[],"requests":{},"native_adapter":true,"archived":false,"capabilities":{"continue":true,"answer":agent=="opencode" || (agent=="claude" && claude::interactive()),"attach":agent=="codex"}})
+            json!({"session_id":Uuid::new_v4(),"agent":agent,"workspace":workspace,"messages":[],"requests":{},"native_adapter":true,"archived":false,"capabilities":provider.capabilities()})
         };
-        if !follow && agent == "codex" {
+        let local = if provider == Provider::Acp {
+            drop(sessions);
+            let ready = match local::Pending::prepare(&self.local_clients, &mut row, args, &workspace, follow) {
+                Ok(ready) => ready,
+                Err(code) => return denied(code),
+            };
+            sessions = self.sessions.lock().unwrap();
+            if !access::permits(if follow { "follow_up" } else { "delegate" }, args) {
+                return denied("access_denied");
+            }
+            if follow && sessions.get(row["session_id"].as_str().unwrap()) != previous.as_ref() {
+                return denied("session_unavailable");
+            }
+            if !follow && sessions.values().any(|old| old["agent"] == agent && old["native_session_id"] == row["native_session_id"]) {
+                return denied("acp_identity_conflict");
+            }
+            Some(ready)
+        } else { None };
+        if !follow && provider == Provider::Codex {
             row["codex_created"] = json!(true);
         }
         let id = row["session_id"].as_str().unwrap().to_owned();
@@ -144,7 +154,10 @@ impl State {
         };
         let tid = Uuid::new_v4().to_string();
         if let Some(key) = request {
-            row["requests"][key] = json!({"turn_id":tid,"follow":follow})
+            row["requests"][key] = json!({"turn_id":tid,"follow":follow});
+            if let Some(model) = args["options"].get("model") {
+                row["requests"][key]["model"] = model.clone();
+            }
         }
         for key in [
             "native_cursor",
@@ -168,7 +181,7 @@ impl State {
             .push(json!({"author":"Dot","text":prompt,"turn_id":tid}));
         sessions.insert(id.clone(), row);
         let job = Launch {
-            action: Some(Action::Native(prepared)),
+            action: Some(local.map(Action::Local).unwrap_or(Action::Native(prepared))),
             sessions: self.sessions.clone(),
             id: id.clone(),
             turn_id: tid.clone(),

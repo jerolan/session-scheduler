@@ -1,9 +1,6 @@
 # Session Scheduler
 
-En Windows, consulta la [guía de Rune y Dot](docs/dot-windows.md) para configurar el acceso local a OpenCode V2, Codex y Claude Code. Las siguientes secciones describen el contrato ACP independiente.
-
-Session Scheduler delega turnos a Codex CLI y OpenCode mediante ACP y ofrece el evento
-`turn.completed` para avisar a Dot cuando el turno tiene un desenlace confirmado.
+Consulta la [guía de Rune y Dot](docs/dot-windows.md) para configurar Codex, OpenCode y Claude Code en Windows. La [matriz de proveedores](docs/proveedores.md) explica qué admite cada integración y cómo añadir un agente ACP local opcional. Dot usa el mismo MCP y recibe `turn.completed` cuando Scheduler confirma el desenlace del turno.
 
 ## Confianza del workspace por MCP
 

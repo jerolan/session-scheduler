@@ -62,7 +62,7 @@ pub fn permits(name: &str, args: &Value) -> bool {
     }
     let session = || args["session_id"].as_str().is_some_and(allows_session);
     match name {
-        "list_sessions" => true,
+        "list_sessions" | "list_providers" => true,
         "confirm_event" | "inspect_session" => session(),
         "import_session" if args["agent"] == "codex" => {
             args["native_session_id"].as_str().is_some_and(|id| {
@@ -135,9 +135,9 @@ pub fn released_session(row: &Value) -> bool {
 
 pub fn snapshot() -> Value {
     let p = policy();
-    let harnesses: Vec<_> = ["opencode", "codex", "claude"]
+    let harnesses: Vec<_> = ["opencode", "codex", "claude", "acp"]
         .into_iter()
-        .filter(|name| native::available(name))
+        .filter(|name| Provider::parse(&json!(name)).is_some_and(Provider::configured))
         .collect();
     json!({"start":p["start"]==true,"continue":p["continue"]==true,"answer":p["answer"]==true,"revoked":p["revoked"]==true,"harnesses":harnesses})
 }

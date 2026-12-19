@@ -20,6 +20,7 @@ fn response(status: u16, body: String) -> Response<std::io::Cursor<Vec<u8>>> {
     r
 }
 fn start_local_reader(
+    clients: crate::local::Pool,
     sessions: crate::session_registry::Sessions,
     events: Arc<Events>,
     mcp_token: &str,
@@ -69,6 +70,7 @@ fn start_local_reader(
                             row["permission_pending"]=json!(s["permission_pending"]==true);
                             row["unavailable_reason"]=s["unavailable_reason"].clone();
                             for key in ["question","capabilities"]{if s[key].is_object(){row[key]=s[key].clone();}}
+                            crate::local::refresh(&clients, &mut row);
                         }
                         row
                     })
@@ -105,7 +107,7 @@ pub fn serve() -> io::Result<()> {
     let events = Arc::new(Events::from_env()?);
     let state = Arc::new(State::new(Some(events.clone()))?);
     let server = Server::http(("127.0.0.1", port)).map_err(io::Error::other)?;
-    start_local_reader(state.sessions.clone(), events.clone(), &token)?;
+    start_local_reader(state.local_clients.clone(), state.sessions.clone(), events.clone(), &token)?;
     crate::native::restore(&state);
     let server = Arc::new(server);
     if env::var("SESSION_SCHEDULER_PARENT_PIPE").as_deref() == Ok("1") {
@@ -207,5 +209,6 @@ pub fn serve() -> io::Result<()> {
             }
         });
     }
+    crate::local::shutdown(&state.local_clients);
     Ok(())
 }
