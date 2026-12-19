@@ -12,6 +12,23 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  codex-handoff:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'integration/dot-31'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify Codex handoff over MCP with a local app-server fixture
+        run: |
+          cargo build --locked
+          cargo test --locked --test codex
+          python3 tests/native_codex.py -v
+
   windows-package:
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
@@ -41,6 +58,7 @@ jobs:
           choco install nsis --version=3.11 -y --no-progress
           $env:Path = "${env:ProgramFiles(x86)}\NSIS;$env:Path"
           makensis.exe /VERSION
+          cargo test --release --locked --bin session-scheduler codex::tests::secondary_reader_requires_a_durable_close_before_resumption -- --exact
           ./packaging/windows.ps1
           rustc --edition=2021 tests/acp_fixture_windows.rs -o target/acp_fixture_windows.exe
       - name: Exercise signed events and restart with an isolated native fixture

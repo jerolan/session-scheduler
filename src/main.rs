@@ -294,7 +294,7 @@ struct Launch {
     cancel_writers: CancelWriters,
 }
 enum Action {
-    Native,
+    Native(Option<Box<codex::Ready>>),
     Start {
         workspace: PathBuf,
         start: Start,
@@ -329,7 +329,7 @@ impl Drop for Launch {
 }
 fn launch(mut job: Launch) {
     match job.action.take().unwrap() {
-        Action::Native => {
+        Action::Native(prepared) => {
             thread::spawn(move || {
                 native::execute(
                     job.sessions.clone(),
@@ -337,6 +337,7 @@ fn launch(mut job: Launch) {
                     job.id.clone(),
                     job.turn_id.clone(),
                     false,
+                    prepared,
                 )
             });
         }
@@ -579,6 +580,12 @@ impl State {
             );
         }
 
+        if agent == "codex"
+            && !codex::configured()
+            && (access::scoped() || env::var_os("SESSION_SCHEDULER_CODEX_COMMAND").is_some())
+        {
+            return result(json!({"status":"attach_unavailable"}), true);
+        }
         if agent == "codex" && codex::configured() {
             let existing = || {
                 self.sessions
@@ -601,14 +608,22 @@ impl State {
                     false,
                 );
             }
-            let Ok((messages, settings)) = codex::inspect(&workspace, native_id) else {
+            let Some(released) = access::codex_handoff(native_id) else {
                 return result(json!({"status":"attach_unavailable"}), true);
             };
-            if !access::permits("import_session", args) {
+            let authorized = |head: &str| {
+                head == released
+                    && access::permits("import_session", args)
+                    && access::codex_handoff(native_id).as_deref() == Some(head)
+            };
+            let Ok((messages, settings)) = codex::inspect(&workspace, native_id, authorized) else {
+                return result(json!({"status":"attach_unavailable"}), true);
+            };
+            if !authorized(&released) {
                 return result(json!({"status":"access_denied"}), true);
             }
             let id = Uuid::new_v4().to_string();
-            let record = json!({"session_id":id,"agent":"codex","workspace":workspace,"native_adapter":true,"native_session_id":native_id,"native_settings":settings,"status":"idle","archived":false,"messages":messages,"requests":{},"capabilities":{"continue":true,"answer":false,"attach":true}});
+            let record = json!({"session_id":id,"agent":"codex","workspace":workspace,"native_adapter":true,"native_session_id":native_id,"codex_handoff":released,"native_settings":settings,"status":"idle","archived":false,"messages":messages,"requests":{},"capabilities":{"continue":true,"answer":false,"attach":true}});
             self.sessions.lock().unwrap().insert(id.clone(), record);
             return result(json!({"session_id":id,"status":"idle"}), false);
         }
@@ -1538,7 +1553,7 @@ impl State {
                         .and_then(|id| sessions.lock().unwrap().get(id).cloned())
                     {
                         Some(mut s) => {
-                            if let Some(row)=s.as_object_mut(){row.remove("requests"); row.remove("question_event_pending");row.remove("native_settings");}
+                            if let Some(row)=s.as_object_mut(){row.remove("requests"); row.remove("question_event_pending");row.remove("native_settings");row.remove("codex_handoff");}
                             result(s, false)
                         },
                         None => result(json!("Session not found"), true),

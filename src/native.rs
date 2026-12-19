@@ -21,6 +21,17 @@ fn denied(reason: &str) -> (Value, Option<Launch>) {
     (result(json!({"status":reason}), true), None)
 }
 
+fn can_continue_codex(row: &Value) -> bool {
+    access::permits("follow_up", row)
+        && row["codex_handoff"].as_str().is_none_or(|released| {
+            row["native_session_id"]
+                .as_str()
+                .and_then(access::codex_handoff)
+                .as_deref()
+                == Some(released)
+        })
+}
+
 impl State {
     pub(super) fn native_turn(&self, args: &Value, follow: bool) -> (Value, Option<Launch>) {
         let Some(prompt) = args["prompt"].as_str().filter(|s| !s.trim().is_empty()) else {
@@ -80,6 +91,10 @@ impl State {
         let mut row = if let Some(old) = &previous {
             if old["native_adapter"] != true
                 || old["archived"] == true
+                || old["restart_blocked"] == true
+                || old["unresolved_turn_ids"]
+                    .as_array()
+                    .is_some_and(|ids| !ids.is_empty())
                 || old["workspace"] != json!(workspace)
                 || !matches!(old["status"].as_str(), Some("completed" | "idle"))
                 || !old["native_session_id"].is_string()
@@ -91,6 +106,34 @@ impl State {
             json!({"session_id":Uuid::new_v4(),"agent":agent,"workspace":workspace,"messages":[],"requests":{},"native_adapter":true,"archived":false,"capabilities":{"continue":true,"answer":agent=="opencode" || (agent=="claude" && claude::interactive()),"attach":agent=="codex"}})
         };
         let id = row["session_id"].as_str().unwrap().to_owned();
+        // Reject a busy or unowned thread before reserving a turn or recording
+        // a prompt. Keep the admission lock, but never block registry readers on IO.
+        let prepared = if follow && agent == "codex" {
+            let Some(head) = row["native_run_id"]
+                .as_str()
+                .or_else(|| row["codex_handoff"].as_str())
+            else {
+                return denied("attach_unavailable");
+            };
+            drop(sessions);
+            let ready = codex::prepare(
+                &workspace,
+                row["native_session_id"].as_str(),
+                &row["native_settings"],
+                |observed| observed == head && can_continue_codex(&row),
+            );
+            let ready = match ready {
+                Ok(ready) => ready,
+                Err(reason) => return denied(&reason),
+            };
+            sessions = self.sessions.lock().unwrap();
+            if sessions.get(&id) != Some(&row) {
+                return denied("session_unavailable");
+            }
+            Some(Box::new(ready))
+        } else {
+            None
+        };
         let tid = Uuid::new_v4().to_string();
         if let Some(key) = request {
             row["requests"][key] = json!({"turn_id":tid,"follow":follow})
@@ -117,7 +160,7 @@ impl State {
             .push(json!({"author":"Dot","text":prompt,"turn_id":tid}));
         sessions.insert(id.clone(), row);
         let job = Launch {
-            action: Some(Action::Native),
+            action: Some(Action::Native(prepared)),
             sessions: self.sessions.clone(),
             id: id.clone(),
             turn_id: tid.clone(),
@@ -138,6 +181,7 @@ pub(super) fn execute(
     id: String,
     tid: String,
     recover: bool,
+    prepared: Option<Box<codex::Ready>>,
 ) {
     let Some(row) = sessions.lock().unwrap().get(&id).cloned() else {
         return;
@@ -176,14 +220,14 @@ pub(super) fn execute(
             .ok_or_else(|| "opencode_recovery_required".to_owned())
             .and_then(|n| v2::resume(workspace, n, &tid, &row["question"], emit)),
         Some("codex") if recover => Err("codex_recovery_required".into()),
-        Some("codex") if !recover => codex::run(
-            workspace,
-            native,
-            prompt,
-            &tid,
-            &row["native_settings"],
-            emit,
-        ),
+        Some("codex") if !recover => {
+            let ready = match (native, prepared) {
+                (None, None) => codex::prepare(workspace, None, &Value::Null, |_| false),
+                (Some(_), Some(ready)) if can_continue_codex(&row) => Ok(*ready),
+                _ => Err("codex_unavailable".into()),
+            };
+            ready.and_then(|ready| ready.send(prompt, emit))
+        }
         Some("claude") if !recover => claude::run(workspace, native, prompt, &tid, emit),
         Some("opencode") => v2::run(workspace, native, prompt, &tid, emit),
         _ => Err("adapter_unavailable".into()),
@@ -457,7 +501,7 @@ pub(super) fn restore(state: &State) {
         let sessions = state.sessions.clone();
         let events = state.events.clone();
         update(&sessions, &id, |r| r["status"] = json!("recovering"));
-        thread::spawn(move || execute(sessions, events, id, tid, true));
+        thread::spawn(move || execute(sessions, events, id, tid, true, None));
     }
 }
 
@@ -492,7 +536,7 @@ impl State {
             json!({"session_id":id,"turn_id":tid,"status":"recovering"}),
             false,
         );
-        thread::spawn(move || execute(sessions, events, id, tid, true));
+        thread::spawn(move || execute(sessions, events, id, tid, true, None));
         reply
     }
 }

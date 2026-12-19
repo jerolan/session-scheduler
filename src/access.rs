@@ -77,6 +77,19 @@ pub fn permits(name: &str, args: &Value) -> bool {
         _ => false,
     }
 }
+// Only the local operator can attest release by the previous owner. MCP
+// input and a generic workspace grant cannot supply this evidence.
+pub fn codex_handoff(thread: &str) -> Option<String> {
+    let grant = policy();
+    if grant["revoked"] == true {
+        return None;
+    }
+    grant["codex_handoffs"][thread]
+        .as_str()
+        .filter(|id| !id.trim().is_empty())
+        .map(str::to_owned)
+}
+
 pub fn snapshot() -> Value {
     let p = policy();
     let harnesses: Vec<_> = ["opencode", "codex", "claude"]

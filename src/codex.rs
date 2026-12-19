@@ -168,42 +168,66 @@ fn settings(reply: &Value) -> Result<Value, String> {
     }
     Ok(snapshot)
 }
-pub(crate) fn run(
+// Only a validated, still-open app-server can dispatch the continuation.
+pub(crate) struct Ready {
+    server: Server,
+    thread: String,
+    snapshot: Value,
+}
+
+pub(crate) fn prepare(
     workspace: &Path,
     native: Option<&str>,
-    prompt: &str,
-    _turn_id: &str,
     expected: &Value,
-    mut emit: impl FnMut(Value) -> bool,
-) -> Result<String, String> {
+    authorized: impl Fn(&str) -> bool,
+) -> Result<Ready, String> {
     let mut server = Server::open(workspace)?;
     let cwd = workspace.to_str().ok_or(UNAVAILABLE)?;
     #[cfg(windows)]
     let cwd = cwd.strip_prefix(r"\\?\").unwrap_or(cwd);
     let reply = match native {
-        Some(id) => server.resume(workspace, id)?.0,
+        Some(id) => server.resume(workspace, id, authorized)?.0,
         None => server.call(2, "thread/start", json!({"cwd":cwd}))?,
     };
     check_workspace(workspace, &reply["cwd"])?;
     check_workspace(workspace, &reply["thread"]["cwd"])?;
-    let thread = reply["thread"]["id"].as_str().ok_or(UNAVAILABLE)?;
+    let thread = reply["thread"]["id"]
+        .as_str()
+        .ok_or(UNAVAILABLE)?
+        .to_owned();
     let snapshot = settings(&reply)?;
     if native.is_some() && expected != &snapshot {
         return Err("codex_settings_changed".into());
     }
-    if !emit(json!({"native_session_id":thread,"native_settings":snapshot})) {
-        return Err("codex_cancelled".into());
+    Ok(Ready {
+        server,
+        thread,
+        snapshot,
+    })
+}
+
+impl Ready {
+    pub(crate) fn send(
+        mut self,
+        prompt: &str,
+        mut emit: impl FnMut(Value) -> bool,
+    ) -> Result<String, String> {
+        let thread = &self.thread;
+        let snapshot = &self.snapshot;
+        if !emit(json!({"native_session_id":thread,"native_settings":snapshot})) {
+            return Err("codex_cancelled".into());
+        }
+        let started = self.server.call(
+            4,
+            "turn/start",
+            json!({"threadId":thread,"input":[{"type":"text","text":prompt}]}),
+        )?;
+        let turn = started["turn"]["id"].as_str().ok_or(RECOVER)?;
+        if !emit(json!({"native_run_id":turn})) {
+            return Err(RECOVER.into());
+        }
+        self.server.follow(thread, turn)
     }
-    let started = server.call(
-        4,
-        "turn/start",
-        json!({"threadId":thread,"input":[{"type":"text","text":prompt}]}),
-    )?;
-    let turn = started["turn"]["id"].as_str().ok_or(RECOVER)?;
-    if !emit(json!({"native_run_id":turn})) {
-        return Err(RECOVER.into());
-    }
-    server.follow(thread, turn)
 }
 
 fn check_workspace(workspace: &Path, cwd: &Value) -> Result<(), String> {
@@ -217,55 +241,84 @@ fn check_workspace(workspace: &Path, cwd: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn check_thread(workspace: &Path, id: &str, thread: &Value) -> Result<(), String> {
+// A cold reader can project an in-progress turn as interrupted. Terminal
+// labels alone are not durable evidence of completion or authority to resume.
+fn check_thread<'a>(workspace: &Path, id: &str, thread: &'a Value) -> Result<&'a str, String> {
     check_workspace(workspace, &thread["cwd"])?;
     if thread["id"] != id
-        || thread["ephemeral"] == true
+        || thread["ephemeral"] != false
         || !matches!(
             thread["status"]["type"].as_str(),
             Some("idle" | "notLoaded")
         )
-        || thread["turns"]
-            .as_array()
-            .ok_or(UNAVAILABLE)?
-            .iter()
-            .any(|t| {
-                !matches!(
-                    t["status"].as_str(),
-                    Some("completed" | "interrupted" | "failed")
-                )
-            })
     {
         return Err(UNAVAILABLE.into());
     }
-    Ok(())
+    let turns = thread["turns"].as_array().ok_or(UNAVAILABLE)?;
+    let mut seen = std::collections::HashSet::new();
+    for turn in turns {
+        let tid = turn["id"].as_str().ok_or(UNAVAILABLE)?;
+        let closed = turn["completedAt"].as_u64().ok_or(UNAVAILABLE)?;
+        if tid.trim().is_empty()
+            || !seen.insert(tid)
+            || closed == 0
+            || (!turn["startedAt"].is_null()
+                && !turn["startedAt"].as_u64().is_some_and(|t| t <= closed))
+            || !matches!(
+                turn["status"].as_str(),
+                Some("completed" | "interrupted" | "failed")
+            )
+            || turn["itemsView"] != "full"
+            || !turn["items"].is_array()
+        {
+            return Err(UNAVAILABLE.into());
+        }
+    }
+    turns
+        .last()
+        .and_then(|t| t["id"].as_str())
+        .ok_or_else(|| UNAVAILABLE.into())
 }
 
 impl Server {
-    fn resume(&mut self, workspace: &Path, id: &str) -> Result<(Value, Value), String> {
+    fn resume(
+        &mut self,
+        workspace: &Path,
+        id: &str,
+        authorized: impl Fn(&str) -> bool,
+    ) -> Result<(Value, Value), String> {
         let read = self.call(2, "thread/read", json!({"threadId":id,"includeTurns":true}))?;
         let before = &read["thread"];
-        check_thread(workspace, id, before)?;
-        let reply = self.call(3, "thread/resume", json!({"threadId":id}))?;
-        check_thread(workspace, id, &reply["thread"])?;
-        check_workspace(workspace, &reply["cwd"])?;
-        if !before["model"].is_string()
-            || before["model"] != reply["model"]
-            || before["modelProvider"] != reply["modelProvider"]
+        let head = check_thread(workspace, id, before)?;
+        if !before["model"].is_string() || !before["modelProvider"].is_string() || !authorized(head)
         {
+            return Err(UNAVAILABLE.into());
+        }
+        let reply = self.call(3, "thread/resume", json!({"threadId":id}))?;
+        let after = &reply["thread"];
+        if check_thread(workspace, id, after)? != head
+            || after["status"]["type"] != "idle"
+            || after["turns"] != before["turns"]
+            || !authorized(head)
+        {
+            return Err(UNAVAILABLE.into());
+        }
+        check_workspace(workspace, &reply["cwd"])?;
+        if before["model"] != reply["model"] || before["modelProvider"] != reply["modelProvider"] {
             return Err("codex_settings_changed".into());
         }
         Ok((reply, read))
     }
 }
 
-pub(crate) fn inspect(workspace: &Path, native: &str) -> Result<(Vec<Value>, Value), String> {
-    let (reply, read) = Server::open(workspace)?.resume(workspace, native)?;
+pub(crate) fn inspect(
+    workspace: &Path,
+    native: &str,
+    authorized: impl Fn(&str) -> bool,
+) -> Result<(Vec<Value>, Value), String> {
+    let (reply, read) = Server::open(workspace)?.resume(workspace, native, authorized)?;
     let mut messages = vec![];
     for turn in read["thread"]["turns"].as_array().ok_or(UNAVAILABLE)? {
-        if turn["itemsView"].is_string() && turn["itemsView"] != "full" {
-            return Err(UNAVAILABLE.into());
-        }
         for item in turn["items"].as_array().ok_or(UNAVAILABLE)? {
             match item["type"].as_str() {
                 Some("userMessage") => {
@@ -318,5 +371,29 @@ pub(crate) fn recover(workspace: &Path, id: &str, turn: &str) -> Result<String, 
         Some("failed") => Err("codex_failed".into()),
         Some("interrupted") => Err("codex_cancelled".into()),
         _ => Err(RECOVER.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secondary_reader_requires_a_durable_close_before_resumption() {
+        let cwd = std::env::current_dir().unwrap();
+        let mut thread = json!({
+            "id":"existing", "cwd":cwd, "ephemeral":false, "status":{"type":"notLoaded"},
+            "turns":[
+                {"id":"previous","status":"completed","startedAt":1,"completedAt":2,"itemsView":"full","items":[]},
+                {"id":"latest","status":"interrupted","startedAt":3,"completedAt":null,"itemsView":"full","items":[]}
+            ]
+        });
+        assert!(check_thread(&cwd, "existing", &thread).is_err());
+        thread["status"]["type"] = json!("idle");
+        assert!(check_thread(&cwd, "existing", &thread).is_err());
+        thread["turns"][1]["completedAt"] = json!(4);
+        assert_eq!(check_thread(&cwd, "existing", &thread).unwrap(), "latest");
+        thread["status"]["type"] = json!("active");
+        assert!(check_thread(&cwd, "existing", &thread).is_err());
     }
 }

@@ -1,16 +1,23 @@
 #!/usr/bin/env python3
 import json, os, sys
+from pathlib import Path
+
+scenario = Path("codex-scenario")
+case = scenario.read_text() if scenario.exists() else None
 
 assert sys.argv[1:] == ["app-server"]
 def send(**msg):
     print(json.dumps(msg), flush=True)
 
-thread = dict(id="native-thread", cwd=os.getcwd(), status=dict(type="idle"), turns=[], model="fixture", modelProvider="openai")
+thread = dict(ephemeral=False, id="native-thread", cwd=os.getcwd(), status=dict(type="idle"), turns=[], model="fixture", modelProvider="openai")
 settings = dict(thread=thread, model="fixture", modelProvider="openai", cwd=os.getcwd(),
                 approvalPolicy="on-request", sandbox=dict(type="readOnly",networkAccess=False))
 for line in sys.stdin:
     req = json.loads(line)
     method, params = req["method"], req["params"]
+    if case:
+        with Path("methods").open("a") as trace:
+            print(method, file=trace)
     if method == "initialized":
         continue
     if method == "initialize":
@@ -25,12 +32,57 @@ for line in sys.stdin:
             thread.update(id=tid,cwd="/other")
         if tid == "active":
             thread.update(id=tid,status=dict(type="active"))
-        thread.update(turns=[dict(id="finished",status="completed",items=[
+        thread.update(turns=[dict(id="finished",status="completed",startedAt=100,completedAt=110,itemsView="full",items=[
             dict(type="userMessage",content=[dict(type="text",text="before")]),
             dict(type="agentMessage",text="after")])])
+        if case:
+            thread["status"]["type"] = "notLoaded"
+            tail = thread["turns"][-1]
+            thread["turns"].insert(0, dict(id="prior",status="completed",startedAt=80,
+                                           completedAt=90,itemsView="full",items=[]))
+            if case == "secondary-reader":
+                # The owner is running. A second app-server projects the open turn
+                # as interrupted without a closing timestamp, even with full items.
+                tail.update(status="interrupted",completedAt=None)
+                tail["items"].pop()
+            elif case == "older-incomplete":
+                thread["turns"][0].update(completedAt=None)
+            elif case == "duplicate":
+                thread["turns"][0].update(id="finished")
+            elif case == "no-items":
+                del tail["items"]
+            elif case == "no-view":
+                del tail["itemsView"]
+            elif case == "active":
+                thread["status"]["type"] = "active"
+            elif case == "in-progress":
+                tail.update(status="inProgress")
+            elif case == "partial":
+                tail.update(itemsView="summary")
+            elif case == "missing-close":
+                del tail["completedAt"]
+            elif case == "invalid-close":
+                tail.update(completedAt=99)
+            elif case == "empty":
+                thread["turns"] = []
+            elif case == "other-head":
+                tail.update(id="elsewhere")
+            elif case == "revoke-read":
+                Path("grant.json").write_text('{"revoked":true}')
         result = dict(thread=thread)
     elif method == "thread/resume":
         assert params == dict(threadId=thread["id"])
+        thread["status"]["type"] = "idle"
+        if case == "cold-on-resume":
+            thread["status"]["type"] = "notLoaded"
+        elif case == "busy-on-resume":
+            thread["status"]["type"] = "active"
+        elif case == "changed-on-resume":
+            thread["turns"][-1]["id"] = "competing-turn"
+        elif case == "partial-on-resume":
+            thread["turns"][-1].update(status="interrupted",completedAt=None)
+        elif case == "revoke-resume":
+            Path("grant.json").write_text('{"revoked":true}')
         result = settings
     elif method == "turn/start":
         prompt = params["input"][0]["text"]

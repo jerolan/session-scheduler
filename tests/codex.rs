@@ -3,6 +3,16 @@
 mod codex;
 use serde_json::json;
 
+fn run(
+    workspace: &std::path::Path,
+    native: Option<&str>,
+    prompt: &str,
+    expected: &serde_json::Value,
+    emit: impl FnMut(serde_json::Value) -> bool,
+) -> Result<String, String> {
+    codex::prepare(workspace, native, expected, |head| head == "finished")?.send(prompt, emit)
+}
+
 fn fixture() -> std::path::PathBuf {
     static INIT: std::sync::Once = std::sync::Once::new();
     let workspace = std::env::current_dir().unwrap();
@@ -20,17 +30,10 @@ fn codex_retains_the_native_thread_and_filters_events_by_turn() {
     let workspace = fixture();
     assert!(codex::configured());
     let mut patches = vec![];
-    let answer = codex::run(
-        &workspace,
-        None,
-        "hello",
-        "scheduler-turn",
-        &json!(null),
-        |p| {
-            patches.push(p);
-            true
-        },
-    )
+    let answer = run(&workspace, None, "hello", &json!(null), |p| {
+        patches.push(p);
+        true
+    })
     .unwrap();
     assert_eq!(answer, "world");
     assert_eq!(patches[0]["native_session_id"], "native-thread");
@@ -40,7 +43,8 @@ fn codex_retains_the_native_thread_and_filters_events_by_turn() {
 #[test]
 fn attach_reads_history_and_refuses_policy_drift_before_dispatch() {
     let workspace = fixture();
-    let (messages, settings) = codex::inspect(&workspace, "native-thread").unwrap();
+    let (messages, settings) =
+        codex::inspect(&workspace, "native-thread", |head| head == "finished").unwrap();
     assert_eq!(
         messages,
         vec![
@@ -49,11 +53,10 @@ fn attach_reads_history_and_refuses_policy_drift_before_dispatch() {
         ]
     );
     assert_eq!(
-        codex::run(
+        run(
             &workspace,
             Some("native-thread"),
             "hello",
-            "scheduler-turn",
             &settings,
             |_| true
         )
@@ -68,11 +71,10 @@ fn attach_reads_history_and_refuses_policy_drift_before_dispatch() {
         let mut saved = settings.clone();
         saved[field] = value;
         assert_eq!(
-            codex::run(
+            run(
                 &workspace,
                 Some("native-thread"),
                 "hello",
-                "scheduler-turn",
                 &saved,
                 |_| panic!("unexpected dispatch")
             )
@@ -81,7 +83,7 @@ fn attach_reads_history_and_refuses_policy_drift_before_dispatch() {
         );
     }
     for id in ["wrong-workspace", "active", "wrong-thread"] {
-        assert!(codex::inspect(&workspace, id).is_err());
+        assert!(codex::inspect(&workspace, id, |_| true).is_err());
     }
 }
 
@@ -94,15 +96,7 @@ fn unsupported_requests_are_never_answered_as_prompts() {
         ("disconnect", "codex_recovery_required"),
     ] {
         assert_eq!(
-            codex::run(
-                &workspace,
-                None,
-                prompt,
-                "scheduler-turn",
-                &json!(null),
-                |_| true
-            )
-            .unwrap_err(),
+            run(&workspace, None, prompt, &json!(null), |_| true).unwrap_err(),
             reason
         );
     }
