@@ -397,7 +397,7 @@ for line in sys.stdin:
                 self.assertEqual(call('delegate', {'workspace':str(configured), 'prompt':'hello'})[1]['status'], 'approval_required')
 
     @contextmanager
-    def workspace_mcp(self, state, configured, adapter=FIXTURE):
+    def workspace_mcp(self, state, configured, adapter=FIXTURE, read_port=None, extra=None):
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0))
             port = sock.getsockname()[1]
@@ -408,6 +408,12 @@ for line in sys.stdin:
                    SESSION_SCHEDULER_WORKSPACES=str(configured),
                    SESSION_SCHEDULER_ACP_COMMAND=str(adapter),
                    SESSION_SCHEDULER_OPENCODE_COMMAND=str(adapter))
+
+        env.update(extra or {})
+        if read_port:
+            env.update(SESSION_SCHEDULER_LOCAL_READ_PORT=str(read_port),
+                       SESSION_SCHEDULER_LOCAL_READ_TOKEN='reader')
+            self.mcp_port = port
 
         def rpc(method, params, authenticated=True):
             headers = {'Content-Type': 'application/json'}
@@ -441,6 +447,65 @@ for line in sys.stdin:
                 yield rpc, call
             finally:
                 process.kill()
+
+    def test_desktop_server_stops_when_its_owner_disappears(self):
+        with tempfile.TemporaryDirectory() as root, socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            port = sock.getsockname()[1]
+            sock.close()
+            env = dict(PATH=os.defpath, SESSION_SCHEDULER_HTTP_PORT=str(port),
+                       SESSION_SCHEDULER_BEARER_TOKEN='owner-test',
+                       SESSION_SCHEDULER_ACCOUNT='test-account',
+                       SESSION_SCHEDULER_STATE_DIR=root,
+                       SESSION_SCHEDULER_PARENT_PIPE='1')
+            with subprocess.Popen([BIN], stdin=subprocess.PIPE, env=env) as process:
+                try:
+                    for _ in range(100):
+                        try:
+                            with socket.create_connection(('127.0.0.1', port), timeout=1):
+                                break
+                        except OSError:
+                            time.sleep(.02)
+                    else:
+                        self.fail('server unavailable')
+                    process.stdin.close()
+                    self.assertEqual(process.wait(timeout=3), 0)
+                finally:
+                    process.kill()
+
+    def test_desktop_reads_only_session_metadata_including_archived_outcomes(self):
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            port = sock.getsockname()[1]
+
+        def request(path='/sessions', token='reader', method='GET', destination=port):
+            conn = http.client.HTTPConnection('127.0.0.1', destination, timeout=3)
+            try:
+                conn.request(method, path, headers={'Authorization': 'Bearer ' + token})
+                response = conn.getresponse()
+                return response.status, response.read()
+            finally:
+                conn.close()
+
+        with tempfile.TemporaryDirectory() as root:
+            with self.workspace_mcp(root, root, read_port=port) as (_, call):
+                self.assertEqual(request(token='test-token')[0], 401)
+                self.assertEqual(request(method='POST')[0], 405)
+                self.assertEqual(request('/mcp')[0], 404)
+                self.assertEqual(request(token='test-token', destination=self.mcp_port)[0], 404)
+                self.assertEqual(request('/mcp', destination=self.mcp_port)[0], 401)
+                self.assertEqual(json.loads(request()[1]), {'sessions': []})
+                error, ids = call('delegate', {'workspace': root, 'prompt': 'hello'})
+                self.assertFalse(error, ids)
+                self.workspace_session(call, ids, 'completed')
+                expected = dict(session_id=ids['session_id'], turn_id=ids['turn_id'],
+                                workspace=root, agent='codex', status='completed',
+                                archived=False, stop_reason='end_turn')
+                self.assertEqual(json.loads(request()[1]), {'sessions': [expected]})
+                self.assertFalse(call('archive_session', ids)[0])
+                self.assertEqual(call('list_sessions', {}), (False, []))
+            with self.workspace_mcp(root, root, read_port=port):
+                self.assertEqual(json.loads(request()[1]), {'sessions': [dict(expected, archived=True)]})
 
     def workspace_session(self, call, ids, status):
         deadline = time.monotonic() + 5
@@ -795,7 +860,11 @@ for line in sys.stdin:
                 status, data=post({'jsonrpc':'2.0','id':2,'method':'events/list','params':{}})
                 self.assertEqual(status, 200)
                 events=json.loads(data)['result']['events']
-                self.assertEqual([event['name'] for event in events], ['turn.completed', 'turn.recovery_required'])
+                self.assertEqual([event['name'] for event in events], ['turn.completed', 'turn.recovery_required', 'question.asked', 'question.resolved'])
+                for event in events:
+                    self.assertIn('session_id', event['inputSchema']['properties'])
+                for event in events[2:]:
+                    self.assertEqual(set(event['payloadSchema']['required']), {'session_id','turn_id','request_id'})
                 self.assertEqual(events[0]['delivery'], ['webhook'])
                 self.assertEqual(set(events[0]['payloadSchema']['required']), {'session_id','turn_id','reason'})
                 self.assertEqual(post({'jsonrpc':'2.0','method':'notifications/initialized'})[0],202)
@@ -807,7 +876,7 @@ for line in sys.stdin:
             finally:
                 p.kill(); p.wait(); conn.close()
     @contextmanager
-    def recovery_mcp(self):
+    def recovery_mcp(self, guard=None):
         with ExitStack() as cleanup:
             receiver = cleanup.enter_context(ThreadingHTTPServer(('127.0.0.1', 0), Receiver))
             receiver.messages = queue.Queue()
@@ -827,6 +896,8 @@ for line in sys.stdin:
                        SESSION_SCHEDULER_TEST_LOOPBACK_CALLBACK='1',
                        SESSION_SCHEDULER_WORKSPACES=state,
                        SESSION_SCHEDULER_ACP_COMMAND=FIXTURE)
+            if guard:
+                env['SESSION_SCHEDULER_DELIVERY_PORT'] = str(guard.server_port)
             scheduler = cleanup.enter_context(subprocess.Popen([BIN], env=env))
             cleanup.callback(scheduler.kill)
 
@@ -869,6 +940,7 @@ for line in sys.stdin:
             self.assertIn('reconnect_session', [tool['name'] for tool in rpc('tools/list', {})['tools']])
             for name in ('turn.completed', 'turn.recovery_required'):
                 subscriptions[name] = rpc('events/subscribe', {
+                    **({'_schedulerGrant': 'test-grant'} if guard else {}),
                     'name': name, 'arguments': {},
                     'delivery': {'mode': 'webhook', 'url': callback, 'secret': SECRET},
                 })['id']
@@ -879,6 +951,35 @@ for line in sys.stdin:
             self.assertNotEqual(*subscriptions.values())
 
             yield state, call, expect_event, receiver
+
+    def test_desktop_rechecks_the_grant_before_sending_each_notification(self):
+        class Guard(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers['Content-Length']))
+                check = json.loads(body)
+                self.server.checked.put(check['grant'])
+                proof = hmac.digest(b'test-token', body, 'sha256').hex().encode()
+                self.send_response(200 if self.server.active else 403)
+                self.end_headers()
+                self.wfile.write(proof)
+            def log_message(self, *args):
+                pass
+
+        with ThreadingHTTPServer(('127.0.0.1', 0), Guard) as guard:
+            guard.active = True
+            guard.checked = queue.Queue()
+            threading.Thread(target=guard.serve_forever, daemon=True).start()
+            self.addCleanup(guard.shutdown)
+            with self.recovery_mcp(guard) as (root, call, expect_event, receiver):
+                _, ids = call('delegate', {'workspace': root, 'prompt': 'hello'})
+                expect_event('turn.completed', ids, 'end_turn')
+                self.assertEqual(guard.checked.get(timeout=2), 'test-grant')
+                guard.active = False
+                _, ids = call('delegate', {'workspace': root, 'prompt': 'hello'})
+                self.workspace_session(call, ids, 'completed')
+                self.assertEqual(guard.checked.get(timeout=3), 'test-grant')
+                with self.assertRaises(queue.Empty):
+                    receiver.messages.get(timeout=1.2)
 
     def test_recovery_events_and_explicit_reconnection_correlate_with_original_turn(self):
         with self.recovery_mcp() as (state, call, expect_event, receiver):

@@ -1,5 +1,7 @@
 # Session Scheduler
 
+En Windows, consulta la [guía de Rune y Dot](docs/dot-windows.md) para configurar el acceso local a OpenCode V2, Codex y Claude Code. Las siguientes secciones describen el contrato ACP independiente.
+
 Session Scheduler delega turnos a Codex CLI y OpenCode mediante ACP y ofrece el evento
 `turn.completed` para avisar a Dot cuando el turno tiene un desenlace confirmado.
 
@@ -103,7 +105,7 @@ una sesión de OpenCode gestionada por el Scheduler, el archivado espera el
 cierre del proceso de OpenCode. Si el cierre no se confirma, la sesión sigue
 visible y se puede volver a intentar el archivado.
 
-El MCP HTTP conserva los metadatos del registro de sesiones en SQLite.
+Para ACP, el MCP HTTP conserva los metadatos del registro de sesiones en SQLite.
 Tras reiniciar, la inspección conserva los identificadores y el último estado
 conocido. El historial y los resultados observados durante la ejecución viven
 en memoria. La cola de eventos pendientes se conserva por separado y continúa

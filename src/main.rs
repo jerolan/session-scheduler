@@ -1,9 +1,15 @@
+mod access;
 mod acp;
+mod claude;
+mod codex;
 mod events;
+mod forms;
 mod http;
+mod native;
 mod opencode_owner;
 mod session_registry;
 mod state_files;
+mod v2;
 use acp::{AcpJob, Start};
 use events::TurnEvent;
 use serde::{Deserialize, Serialize};
@@ -288,6 +294,7 @@ struct Launch {
     cancel_writers: CancelWriters,
 }
 enum Action {
+    Native(Option<Box<codex::Ready>>),
     Start {
         workspace: PathBuf,
         start: Start,
@@ -322,6 +329,18 @@ impl Drop for Launch {
 }
 fn launch(mut job: Launch) {
     match job.action.take().unwrap() {
+        Action::Native(prepared) => {
+            thread::spawn(move || {
+                native::execute(
+                    job.sessions.clone(),
+                    job.events.clone(),
+                    job.id.clone(),
+                    job.turn_id.clone(),
+                    false,
+                    prepared,
+                )
+            });
+        }
         Action::Start {
             workspace,
             start,
@@ -454,6 +473,9 @@ impl State {
         let executable =
             |name| env::var_os(name).and_then(|p| PathBuf::from(p).canonicalize().ok());
         let sessions = Arc::new(SessionRegistry::new(events.is_some())?);
+        for record in sessions.lock().unwrap().values() {
+            access::index(record);
+        }
         if let Some(events) = &events {
             for (id, turn_id, reason) in events.persisted_completions() {
                 let mut records = sessions.lock().unwrap();
@@ -501,7 +523,8 @@ impl State {
     fn is_workspace_trusted(&self, decisions: &WorkspaceDecisions, workspace: &Path) -> bool {
         (self.events.is_none() || self.trust_store.is_some())
             && !decisions.revoked.contains(workspace)
-            && (decisions.approved.contains(workspace)
+            && ((access::scoped() && access::allows_workspace(&access::policy(), workspace))
+                || decisions.approved.contains(workspace)
                 || self.configured.iter().any(|path| path == workspace))
     }
 
@@ -557,6 +580,88 @@ impl State {
             );
         }
 
+        if agent == "codex"
+            && !codex::configured()
+            && (access::scoped() || env::var_os("SESSION_SCHEDULER_CODEX_COMMAND").is_some())
+        {
+            return result(json!({"status":"attach_unavailable"}), true);
+        }
+        if agent == "codex" && codex::configured() {
+            let existing = self
+                .sessions
+                .lock()
+                .unwrap()
+                .values()
+                .find(|r| {
+                    r["agent"] == agent
+                        && (r["native_session_id"] == native_id || r["acp_session_id"] == native_id)
+                })
+                .cloned();
+            let Some(release) = access::codex_handoff(native_id, &workspace) else {
+                return result(json!({"status":"attach_unavailable"}), true);
+            };
+            let released = release.turn_id.as_str();
+            if let Some(r) = &existing {
+                if r["workspace"] != json!(workspace)
+                    || r["native_adapter"] != true
+                    || r["codex_created"] == true
+                    || r["archived"] == true
+                    || r["restart_blocked"] == true
+                    || r["native_settings"] != release.settings
+                    || !matches!(r["status"].as_str(), Some("completed" | "idle"))
+                {
+                    return result(json!({"status":"attach_unavailable"}), true);
+                }
+                if let Some(known) = r["codex_handoff"].as_str() {
+                    if known != released {
+                        return result(json!({"status":"attach_unavailable"}), true);
+                    }
+                    return result(
+                        json!({"session_id":r["session_id"],"status":r["status"]}),
+                        false,
+                    );
+                }
+            }
+            if existing
+                .as_ref()
+                .and_then(|r| r["native_run_id"].as_str())
+                .is_some_and(|known| known != released)
+            {
+                return result(json!({"status":"attach_unavailable"}), true);
+            }
+            let authorized = |head: &str| {
+                head == released
+                    && access::codex_handoff(native_id, &workspace).as_ref() == Some(&release)
+            };
+            // Only static adapter status codes cross MCP, never native errors or payloads.
+            let (messages, settings) = match codex::inspect(&workspace, native_id, authorized) {
+                Ok(imported) => imported,
+                Err(reason) => return result(json!({"status":reason}), true),
+            };
+            if settings != release.settings {
+                return result(json!({"status":"codex_settings_changed"}), true);
+            }
+            if !authorized(released) {
+                return result(json!({"status":"access_denied"}), true);
+            }
+            if let Some(old) = existing {
+                // Preserve the identity, messages and policy baseline of legacy imports.
+                let mut rows = self.sessions.lock().unwrap();
+                let id = old["session_id"].as_str().unwrap_or_default();
+                let Some(row) = rows.get_mut(id) else {
+                    return result(json!({"status":"attach_unavailable"}), true);
+                };
+                if *row != old || row["native_settings"] != settings {
+                    return result(json!({"status":"attach_unavailable"}), true);
+                }
+                row["codex_handoff"] = json!(released);
+                return result(json!({"session_id":id,"status":row["status"]}), false);
+            }
+            let id = Uuid::new_v4().to_string();
+            let record = json!({"session_id":id,"agent":"codex","workspace":workspace,"native_adapter":true,"native_session_id":native_id,"codex_handoff":released,"native_settings":settings,"status":"idle","archived":false,"messages":messages,"requests":{},"capabilities":{"continue":true,"answer":false,"attach":true}});
+            self.sessions.lock().unwrap().insert(id.clone(), record);
+            return result(json!({"session_id":id,"status":"idle"}), false);
+        }
         let workspace_json = json!(workspace);
         let references_native = |record: &&Value| {
             record["agent"] == agent
@@ -809,6 +914,9 @@ impl State {
         let Some(workspace) = resolve_workspace(args) else {
             return (result(json!({"status":"invalid_workspace"}), true), None);
         };
+        if native::available(args["agent"].as_str().unwrap_or("codex")) {
+            return self.native_turn(args, false);
+        }
         let (kind, executable) = match args.get("agent") {
             None => (AgentKind::Codex, &self.codex_command),
             Some(agent) if agent == "codex" => (AgentKind::Codex, &self.codex_command),
@@ -1324,6 +1432,15 @@ impl State {
             return (None, None);
         };
         let method = request["method"].as_str().unwrap_or("");
+        if access::scoped() && method.starts_with("events/") && access::policy()["revoked"] == true
+        {
+            return (
+                Some(
+                    json!({"jsonrpc":"2.0","id":id,"error":{"code":-32001,"message":"Access revoked"}}),
+                ),
+                None,
+            );
+        }
         if let Some(events) = &self.events {
             if let Some(response) = events.dispatch(method, &request["params"]) {
                 return (
@@ -1400,17 +1517,81 @@ impl State {
                         )
                     });
                 }
+                if access::scoped() {
+                    catalog["tools"].as_array_mut().unwrap().push(json!({
+                        "name":"confirm_event","description":"After receiving an automatic event in Dot, acknowledge its exact eventId and session_id. Never infer receipt from tool output.",
+                        "inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"event_id":{"type":"string"}},"required":["session_id","event_id"],"additionalProperties":false}
+                    }));
+                    catalog["tools"][0]["inputSchema"]["properties"]["agent"]["enum"] =
+                        json!(["codex", "opencode", "claude"]);
+                    catalog["tools"].as_array_mut().unwrap().push(json!({
+                        "name":"answer_question","description":"Answer a pending native form using its field keys. Claude requires turn_id. Cannot approve tools.",
+                        "inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"turn_id":{"type":"string"},"request_id":{"type":"string"},"answer":{"type":"object"}},"required":["session_id","request_id","answer"],"additionalProperties":false}
+                    }));
+                }
+                for tool in catalog["tools"].as_array_mut().unwrap() {
+                    if matches!(tool["name"].as_str(), Some("delegate" | "follow_up")) {
+                        tool["inputSchema"]["properties"]["request_id"] = json!({"type":"string","description":"Stable key for retries of a native turn"});
+                    }
+                }
+                if access::scoped() {
+                    catalog["tools"][0]["description"] =
+                        json!("Start a turn in a locally authorized workspace.");
+                    catalog["tools"].as_array_mut().unwrap().retain(|t| {
+                        !matches!(
+                            t["name"].as_str(),
+                            Some("approve_workspace" | "revoke_workspace")
+                        )
+                    });
+                }
                 catalog
             }
             "tools/call" => {
                 let args = &request["params"]["arguments"];
-                match request["params"]["name"].as_str().unwrap_or("") {
+                let name = request["params"]["name"].as_str().unwrap_or("");
+                let (native_session, legacy_codex_import, exact_follow) = args["session_id"]
+                    .as_str()
+                    .and_then(|id| {
+                        sessions.lock().unwrap().get(id).map(|r| {
+                            (
+                                r["native_adapter"] == true,
+                                r["agent"] == "codex"
+                                    && r["native_id_verified"] == true
+                                    && access::scoped(),
+                                (name == "follow_up"
+                                    && r["native_adapter"] == true
+                                    && r["agent"] == "codex"
+                                    && r["codex_created"] != true)
+                                    .then(|| access::released_session(r)),
+                            )
+                        })
+                    })
+                    .unwrap_or_default();
+                if !exact_follow.unwrap_or_else(|| access::permits(name, args)) {
+                    return (
+                        Some(
+                            json!({"jsonrpc":"2.0","id":id,"result":result(json!({"status":"access_denied"}),true)}),
+                        ),
+                        None,
+                    );
+                }
+                match name {
+                    "follow_up"|"reconnect_session"|"reconcile_session" if legacy_codex_import =>
+                        result(json!({"status":"attach_unavailable"}),true),
+                    "confirm_event"=>{
+                        let confirmed=self.events.as_ref().is_some_and(|e|e.confirm(args,request["params"]["_schedulerGrant"].as_str()));
+                        result(json!({"confirmed":confirmed}),!confirmed)
+                    }
+                    "answer_question"=>self.answer_question(args),
+                    "follow_up" if native_session=>{let (response,job)=self.native_turn(args,true);launch=job;response}
+                    "reconnect_session" if native_session=>self.observe_native(args),
+                    "cancel_turn"|"reconcile_session"|"archive_session" if native_session=>result(json!({"status":"operation_unavailable"}),true),
                     "list_sessions" => result(
                         json!(sessions
                             .lock()
                             .unwrap()
                             .values()
-                            .filter(|s| s["archived"] != true)
+                            .filter(|s| s["archived"] != true && access::allows_session(s["session_id"].as_str().unwrap_or_default()))
                             .map(|s| json!({"session_id":s["session_id"],"turn_id":s["turn_id"],"workspace":s["workspace"],"status":s["status"]}))
                             .collect::<Vec<_>>()),
                         false,
@@ -1419,7 +1600,10 @@ impl State {
                         .as_str()
                         .and_then(|id| sessions.lock().unwrap().get(id).cloned())
                     {
-                        Some(s) => result(s, false),
+                        Some(mut s) => {
+                            if let Some(row)=s.as_object_mut(){row.remove("requests"); row.remove("question_event_pending");row.remove("native_settings");row.remove("codex_handoff");row.remove("codex_created");}
+                            result(s, false)
+                        },
                         None => result(json!("Session not found"), true),
                     },
                     "approve_workspace" if self.events.is_some() => self.approve_workspace(args),

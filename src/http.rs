@@ -19,6 +19,79 @@ fn response(status: u16, body: String) -> Response<std::io::Cursor<Vec<u8>>> {
     r.add_header(Header::from_bytes("Content-Type", "application/json").unwrap());
     r
 }
+fn start_local_reader(
+    sessions: crate::session_registry::Sessions,
+    events: Arc<Events>,
+    mcp_token: &str,
+) -> io::Result<()> {
+    let port = env::var_os("SESSION_SCHEDULER_LOCAL_READ_PORT");
+    let token = env::var_os("SESSION_SCHEDULER_LOCAL_READ_TOKEN");
+    if port.is_none() && token.is_none() {
+        return Ok(());
+    }
+    let port = port
+        .and_then(|s| s.to_str()?.parse::<u16>().ok())
+        .filter(|port| *port != 0)
+        .ok_or_else(|| io::Error::other("invalid local reader port"))?;
+    let token = token
+        .and_then(|s| s.into_string().ok())
+        .filter(|s| !s.is_empty() && s != mcp_token && s.bytes().all(|b| b.is_ascii_graphic()))
+        .ok_or_else(|| io::Error::other("local reader requires a separate credential"))?;
+    let server = Server::http(("127.0.0.1", port)).map_err(io::Error::other)?;
+    let expected = format!("Bearer {token}");
+    thread::spawn(move || {
+        for request in server.incoming_requests() {
+            let authorized = request.headers().iter().any(|h| {
+                h.field.equiv("Authorization") && equal(h.value.as_bytes(), expected.as_bytes())
+            });
+            let reply = if !authorized {
+                response(401, String::new())
+            } else if request.headers().iter().any(|h| h.field.equiv("Origin")) {
+                response(403, String::new())
+            } else if request.url() != "/sessions" {
+                response(404, String::new())
+            } else if request.method() != &Method::Get {
+                response(405, String::new())
+            } else {
+                let rows: Vec<_> = sessions
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .map(|s| {
+                        let mut row=json!({
+                            "session_id": s["session_id"], "turn_id": s["turn_id"],
+                            "workspace": s["workspace"], "agent": s["agent"],
+                            "status": s["status"], "stop_reason": s["stop_reason"],
+                            "archived": s["archived"] == true,
+                        });
+                        if crate::access::scoped(){
+                            row["messages"]=s["messages"].as_array().cloned().map(Value::Array).unwrap_or_else(||Value::Array(s["history"].as_array().into_iter().flatten().map(|m|json!({"author":if m["role"]=="agent" {"Agent"}else{"User"},"text":m["text"]})).collect()));
+                            row["permission_pending"]=json!(s["permission_pending"]==true);
+                            row["unavailable_reason"]=s["unavailable_reason"].clone();
+                            for key in ["question","capabilities"]{if s[key].is_object(){row[key]=s[key].clone();}}
+                        }
+                        row
+                    })
+                    .collect();
+                let mut snapshot = json!({"sessions":rows});
+                if crate::access::scoped() {
+                    snapshot["access"] = crate::access::snapshot();
+                    if let Some(id) = events.confirmed() {
+                        snapshot["confirmed_event"] = json!(id);
+                    }
+                }
+                if let Some(status) = *events.last_delivery.lock().unwrap() {
+                    snapshot["delivery"] = json!(status);
+                }
+                response(200, snapshot.to_string())
+                    .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap())
+            };
+            let _ = request.respond(reply);
+        }
+    });
+    Ok(())
+}
+
 pub fn serve() -> io::Result<()> {
     let port: u16 = env::var("SESSION_SCHEDULER_HTTP_PORT")
         .ok()
@@ -32,6 +105,16 @@ pub fn serve() -> io::Result<()> {
     let events = Arc::new(Events::from_env()?);
     let state = Arc::new(State::new(Some(events.clone()))?);
     let server = Server::http(("127.0.0.1", port)).map_err(io::Error::other)?;
+    start_local_reader(state.sessions.clone(), events.clone(), &token)?;
+    crate::native::restore(&state);
+    let server = Arc::new(server);
+    if env::var("SESSION_SCHEDULER_PARENT_PIPE").as_deref() == Ok("1") {
+        let listener = server.clone();
+        thread::spawn(move || {
+            let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+            listener.unblock();
+        });
+    }
     let worker_events = events.clone();
     thread::spawn(move || loop {
         if let Err(error) = worker_events.cleanup() {

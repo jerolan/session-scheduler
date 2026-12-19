@@ -39,6 +39,7 @@ impl SessionGuard<'_> {
     }
     pub(crate) fn insert(&mut self, id: String, record: Value) -> Option<Value> {
         self.remember(&id);
+        crate::access::index(&record);
         self.records.insert(id, record)
     }
     pub(crate) fn remove(&mut self, id: &str) -> Option<Value> {
@@ -124,15 +125,59 @@ fn load_records(
         );
         if active {
             record["status"] = json!("pending_confirmation");
+            if record["native_adapter"] == true && record["agent"] == "claude" {
+                crate::claude::expire(&mut record);
+            }
         }
         record["restart_blocked"] = json!(active || unresolved);
-        record["history"] = json!([]);
-        record["result"] = json!("");
+        if record["native_adapter"] == true {
+            // Older registries duplicated prompt text in each idempotency entry.
+            if let Some(requests) = record["requests"].as_object_mut() {
+                for entry in requests.values_mut().filter_map(Value::as_object_mut) {
+                    entry.remove("prompt");
+                }
+            }
+        } else {
+            record["history"] = json!([]);
+            record["result"] = json!("");
+        }
         records.insert(id, record);
     }
     Ok(records)
 }
 fn registry_metadata(record: &Value) -> Value {
+    if record["native_adapter"] == true {
+        let mut metadata = json!({});
+        for key in [
+            "session_id",
+            "turn_id",
+            "workspace",
+            "agent",
+            "native_adapter",
+            "native_session_id",
+            "native_settings",
+            "codex_handoff",
+            "codex_created",
+            "native_cursor",
+            "native_message_id",
+            "native_run_id",
+            "messages",
+            "requests",
+            "status",
+            "stop_reason",
+            "result",
+            "archived",
+            "capabilities",
+            "unavailable_reason",
+            "question",
+            "question_event_pending",
+        ] {
+            if let Some(value) = record.get(key) {
+                metadata[key] = value.clone();
+            }
+        }
+        return metadata;
+    }
     json!({
         "session_id": record["session_id"], "turn_id": record["turn_id"],
         "workspace": record["workspace"], "agent": record["agent"],
