@@ -99,7 +99,10 @@ async function waitAccepted(event){
   await until(async()=>!(await state('pending-events')).length)
   const saved=await receipt(event)
   console.log(JSON.stringify({pending:0,id:event.eventId,...saved}))
-  assert.deepEqual(saved.accepted,[[event.data.session_id,event.eventId]])
+  const expected=event.name==='turn.completed'
+    ? {session_id:event.data.session_id,turn_id:event.data.turn_id,event_id:event.eventId}
+    : [event.data.session_id,event.eventId]
+  assert.deepEqual(saved.accepted,[expected])
   if(event.name.startsWith('question.'))assert.deepEqual(saved.delivered,[event.eventId])
 }
 async function start(){
@@ -212,11 +215,14 @@ try{
   assert.equal(snapshot.sessions[0].session_id,ids.session_id)
   assert.equal(snapshot.sessions[0].status,row.status)
   assert.equal(snapshot.confirmed_event,undefined)
+  assert.equal(snapshot.receipt,undefined)
   await call('confirm_event',{session_id:ids.session_id,event_id:'evt_wrong'},true)
   const event_id=events.at(-1).eventId
   await call('confirm_event',{session_id:ids.session_id,event_id})
   const confirmed=await fetch('http://127.0.0.1:'+localPort+'/sessions',{headers:{authorization:'Bearer '+password+'-reader'}})
-  assert.equal((await confirmed.json()).confirmed_event,event_id)
+  const received=await confirmed.json()
+  assert.equal(received.confirmed_event,event_id)
+  assert.deepEqual(received.receipt,{session_id:ids.session_id,turn_id:ids.turn_id,event_id})
   await writeFile(access,JSON.stringify({revoked:true}))
   await call('inspect_session',ids,true)
   if(fixture){

@@ -20,9 +20,17 @@ pub struct Session {
 #[derive(Deserialize)]
 pub struct Snapshot {
     pub sessions: Vec<Session>,
+    pub receipt: Option<Receipt>,
     delivery: Option<String>,
     confirmed_event: Option<String>,
     access: Option<Access>,
+}
+
+#[derive(Deserialize)]
+pub struct Receipt {
+    pub session_id: String,
+    pub turn_id: String,
+    pub event_id: String,
 }
 
 #[derive(Deserialize)]
@@ -269,6 +277,23 @@ mod tests {
             ["Capacidad sin confirmar · iniciar, continuar, responder, cancelar, adjuntar, reconectar, archivar, cambiar modelo"]
         );
         assert_eq!(view.dot_permissions(), "Permisos de Dot · sin información");
+    }
+
+    #[test]
+    fn decodes_a_completion_receipt_and_keeps_legacy_snapshots_readable() {
+        let snapshot: Snapshot = serde_json::from_str(
+            r#"{"sessions":[],"confirmed_event":"evt_1","receipt":{"session_id":"session_1","turn_id":"turn_1","event_id":"evt_1"}}"#,
+        ).unwrap();
+        let receipt = snapshot.receipt.unwrap();
+        assert_eq!(receipt.session_id, "session_1");
+        assert_eq!(receipt.turn_id, "turn_1");
+        assert_eq!(receipt.event_id, "evt_1");
+
+        let legacy: Snapshot = serde_json::from_str(
+            r#"{"sessions":[],"confirmed_event":"evt_legacy"}"#,
+        ).unwrap();
+        assert!(legacy.receipt.is_none());
+        assert_eq!(legacy.doctor().last().unwrap(), "Último aviso confirmado en Dot · evt_legacy");
     }
 
     #[test]

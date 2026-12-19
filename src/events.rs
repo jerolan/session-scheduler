@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     env,
     io::{self, Read},
     net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs},
@@ -57,6 +57,29 @@ const ROTATION_SECONDS: i64 = 300;
 const VERIFICATION_SECONDS: i64 = 3600;
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Receipt {
+    session_id: String,
+    turn_id: String,
+    event_id: String,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum AcceptedEvent {
+    Completion(Receipt),
+    Legacy(String, String),
+}
+
+impl AcceptedEvent {
+    fn matches(&self, session: &str, event: &str) -> bool {
+        match self {
+            Self::Completion(receipt) => receipt.session_id == session && receipt.event_id == event,
+            Self::Legacy(session_id, event_id) => session_id == session && event_id == event,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Subscription {
     #[serde(default)]
     event: TurnEvent,
@@ -76,9 +99,11 @@ struct Subscription {
     #[serde(default, skip_serializing_if = "HashSet::is_empty")]
     delivered_questions: HashSet<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    accepted: Vec<(String, String)>,
+    accepted: Vec<AcceptedEvent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     confirmed: Option<(DateTime<Utc>, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    receipt: Option<(DateTime<Utc>, Receipt)>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -86,6 +111,8 @@ struct PendingEvent {
     #[serde(default)]
     event: TurnEvent,
     subscription_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grant: Option<String>,
     event_id: String,
     timestamp: String,
     session_id: String,
@@ -119,6 +146,8 @@ struct PendingEvents {
     publish_after_sync: Vec<Box<dyn FnOnce() + Send>>,
 }
 
+type RevokedGrants = HashMap<String, HashSet<String>>;
+
 pub struct Events {
     account: String,
     state: StateFiles,
@@ -129,6 +158,8 @@ pub struct Events {
     delivery_port: Option<u16>,
     pub(crate) last_delivery: Mutex<Option<&'static str>>,
     subscriptions: Mutex<Vec<Subscription>>,
+    revoked_grants: Mutex<RevokedGrants>,
+    delivery: Mutex<()>,
     pending: Mutex<PendingEvents>,
 }
 
@@ -256,6 +287,10 @@ impl Events {
             Some(file) => serde_json::from_reader(file).map_err(io::Error::other)?,
             None => Vec::new(),
         };
+        let revoked_grants = match state.read(StateFile::RevokedGrants)? {
+            Some(file) => serde_json::from_reader(file).map_err(io::Error::other)?,
+            None => RevokedGrants::new(),
+        };
         let callback = env::var("SESSION_SCHEDULER_CALLBACK_URL").ok();
         let ip = env::var("SESSION_SCHEDULER_CALLBACK_IP")
             .ok()
@@ -293,6 +328,8 @@ impl Events {
                 .map(|s| s.parse::<u16>().map_err(io::Error::other))
                 .transpose()?,
             subscriptions: Mutex::new(subscriptions),
+            revoked_grants: Mutex::new(revoked_grants),
+            delivery: Mutex::new(()),
             pending: Mutex::new(PendingEvents {
                 entries: pending,
                 publish_after_sync: Vec::new(),
@@ -340,6 +377,67 @@ impl Events {
             serde_json::to_writer(file, subs).map_err(io::Error::other)
         })
     }
+    pub fn revoke_grant(&self, grant: &str) -> io::Result<()> {
+        // Wait for a callback already in flight before acknowledging revocation.
+        let _delivery = self.delivery.lock().unwrap();
+        let mut subscriptions = self.subscriptions.lock().unwrap();
+        let mut revoked = self.revoked_grants.lock().unwrap();
+        // Record the revocation before changing either file so restart can finish the purge.
+        if !revoked.contains_key(grant) {
+            let mut next = revoked.clone();
+            // Keep the subscription IDs so old queue entries without a grant can be removed.
+            let ids = subscriptions
+                .iter()
+                .filter(|sub| sub.grant.as_deref() == Some(grant))
+                .map(|sub| sub.id.clone())
+                .collect();
+            next.insert(grant.to_owned(), ids);
+            self.state.replace(StateFile::RevokedGrants, |file| {
+                serde_json::to_writer(file, &next).map_err(io::Error::other)
+            })?;
+            *revoked = next;
+        }
+        self.purge_revocations(&mut subscriptions, &revoked)
+    }
+
+    pub fn resume_revocations(&self) -> io::Result<()> {
+        let mut subscriptions = self.subscriptions.lock().unwrap();
+        let revoked = self.revoked_grants.lock().unwrap();
+        self.purge_revocations(&mut subscriptions, &revoked)
+    }
+
+    fn purge_revocations(
+        &self,
+        subscriptions: &mut Vec<Subscription>,
+        revoked: &RevokedGrants,
+    ) -> io::Result<()> {
+        if revoked.is_empty() {
+            return Ok(());
+        }
+        let mut pending = self.pending.lock().unwrap();
+        self.sync_pending(&mut pending)?;
+        let mut next = pending.entries.clone();
+        next.retain(|event| {
+            !event.grant.as_ref().is_some_and(|grant| revoked.contains_key(grant))
+                && !revoked.values().any(|ids| ids.contains(&event.subscription_id))
+        });
+        if next.len() != pending.entries.len() {
+            self.persist_pending(&next)?;
+            pending.entries = next;
+        }
+        let mut next = subscriptions.clone();
+        next.retain(|sub| !sub.grant.as_ref().is_some_and(|grant| revoked.contains_key(grant)));
+        if next.len() != subscriptions.len() {
+            self.persist(&next)?;
+            *subscriptions = next;
+        }
+        Ok(())
+    }
+
+    fn is_revoked(&self, grant: Option<&str>) -> bool {
+        grant.is_some_and(|grant| self.revoked_grants.lock().unwrap().contains_key(grant))
+    }
+
     pub fn cleanup(&self) -> io::Result<()> {
         let mut lock = self
             .subscriptions
@@ -461,30 +559,48 @@ impl Events {
             return false;
         }
         let mut lock = self.subscriptions.lock().unwrap();
+        if self.is_revoked(grant) {
+            return false;
+        }
         let mut next = lock.clone();
-        let Some(sub) = next.iter_mut().find(|sub| {
-            sub.grant.as_deref() == grant
-                && sub.expires > Utc::now()
-                && sub.accepted.iter().any(|(s, e)| s == session && e == event)
+        let now = Utc::now();
+        let Some((sub, index)) = next.iter_mut().find_map(|sub| {
+            if sub.grant.as_deref() != grant || sub.expires <= now {
+                return None;
+            }
+            let index = sub
+                .accepted
+                .iter()
+                .position(|accepted| accepted.matches(session, event))?;
+            Some((sub, index))
         }) else {
             return false;
         };
-        sub.accepted.retain(|(_, e)| e != event);
-        sub.confirmed = Some((Utc::now(), event.to_owned()));
+        let accepted = sub.accepted.remove(index);
+        sub.accepted.retain(|accepted| !accepted.matches(session, event));
+        if let AcceptedEvent::Completion(receipt) = accepted {
+            sub.receipt = Some((now, receipt));
+        }
+        sub.confirmed = Some((now, event.to_owned()));
         if self.persist(&next).is_err() {
             return false;
         }
         *lock = next;
         true
     }
-    pub fn confirmed(&self) -> Option<String> {
-        self.subscriptions
-            .lock()
-            .unwrap()
+    pub fn confirmations(&self) -> (Option<String>, Option<Receipt>) {
+        let subscriptions = self.subscriptions.lock().unwrap();
+        let confirmed = subscriptions
             .iter()
             .filter_map(|s| s.confirmed.as_ref())
-            .max_by_key(|c| c.0)
-            .map(|c| c.1.clone())
+            .max_by_key(|(time, _)| *time)
+            .map(|(_, id)| id.clone());
+        let receipt = subscriptions
+            .iter()
+            .filter_map(|s| s.receipt.as_ref())
+            .max_by_key(|(time, _)| *time)
+            .map(|(_, receipt)| receipt.clone());
+        (confirmed, receipt)
     }
 
     pub fn dispatch(&self, method: &str, params: &Value) -> Option<Result<Value, Value>> {
@@ -588,8 +704,12 @@ impl Events {
             delivered_questions: HashSet::new(),
             accepted: vec![],
             confirmed: None,
+            receipt: None,
         };
         let mut lock = self.subscriptions.lock().map_err(|_| invalid())?;
+        if self.is_revoked(sub.grant.as_deref()) {
+            return Err(json!({"code":-32001,"message":"Access revoked"}));
+        }
         let cached = lock
             .iter()
             .find(|s| {
@@ -637,6 +757,7 @@ impl Events {
             sub.delivered_questions = old.delivered_questions.clone();
             sub.accepted = old.accepted.clone();
             sub.confirmed = old.confirmed.clone();
+            sub.receipt = old.receipt.clone();
             if old.secret != sub.secret {
                 sub.old_secret = Some(old.secret.clone());
                 sub.old_secret_until = Some(Utc::now() + ChronoDuration::seconds(ROTATION_SECONDS));
@@ -747,6 +868,7 @@ impl Events {
             .filter(|sub| {
                 sub.event == event
                     && sub.expires > now
+                    && !self.is_revoked(sub.grant.as_deref())
                     && sub.session_id.as_deref().is_none_or(|id| id == session_id)
             })
             .filter_map(|sub| {
@@ -760,6 +882,7 @@ impl Events {
                 Some(PendingEvent {
                     event,
                     subscription_id: sub.id.clone(),
+                    grant: sub.grant.clone(),
                     event_id,
                     request_id: request.map(str::to_owned),
                     timestamp: now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
@@ -769,8 +892,8 @@ impl Events {
                 })
             })
             .collect::<Vec<_>>();
-        drop(subscriptions);
         if events.is_empty() {
+            drop(subscriptions);
             publish();
             return Ok(());
         }
@@ -788,6 +911,7 @@ impl Events {
                 pending.entries.push(entry);
             }
         }
+        drop(subscriptions);
         pending.publish_after_sync.push(Box::new(publish));
         self.sync_pending(&mut pending)
     }
@@ -877,7 +1001,11 @@ impl Events {
                     *self.last_delivery.lock().unwrap() = Some("authorization_required");
                     continue;
                 }
-                // The grant check can outlive an unsubscribe, renewal or key rotation.
+                // A permit can arrive after a revocation, unsubscribe, renewal or key rotation.
+                let _delivery = sub.grant.as_ref().map(|_| self.delivery.lock().unwrap());
+                if self.is_revoked(sub.grant.as_deref()) {
+                    continue;
+                }
                 if sub.grant.is_some()
                     && !self
                         .subscriptions
@@ -917,9 +1045,26 @@ impl Events {
                             current.delivered_questions.insert(event.event_id.clone());
                         }
                         if crate::access::scoped() {
-                            current
-                                .accepted
-                                .push((event.session_id.clone(), event.event_id.clone()));
+                            let accepted = if event.event == TurnEvent::Completed {
+                                AcceptedEvent::Completion(Receipt {
+                                    session_id: event.session_id.clone(),
+                                    turn_id: event.turn_id.clone(),
+                                    event_id: event.event_id.clone(),
+                                })
+                            } else {
+                                AcceptedEvent::Legacy(
+                                    event.session_id.clone(),
+                                    event.event_id.clone(),
+                                )
+                            };
+                            let already_accepted = current.accepted.iter().any(|entry| {
+                                entry.matches(&event.session_id, &event.event_id)
+                            });
+                            let already_confirmed = current.confirmed.as_ref()
+                                .is_some_and(|(_, id)| *id == event.event_id);
+                            if !already_accepted && !already_confirmed {
+                                current.accepted.push(accepted);
+                            }
                             if current.accepted.len() > 32 {
                                 current.accepted.remove(0);
                             }

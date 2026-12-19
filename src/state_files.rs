@@ -13,6 +13,7 @@ mod windows;
 
 pub enum StateFile {
     Subscriptions,
+    RevokedGrants,
     PendingEvents,
     Workspaces,
     OpenCodeOwner(Uuid),
@@ -22,6 +23,7 @@ impl StateFile {
     fn name(&self) -> String {
         match self {
             Self::Subscriptions => "event-subscriptions.json".into(),
+            Self::RevokedGrants => "revoked-event-grants.json".into(),
             Self::PendingEvents => "pending-events.json".into(),
             Self::Workspaces => "trusted-workspaces.json".into(),
             Self::OpenCodeOwner(id) => format!("owner-{id}.json"),
