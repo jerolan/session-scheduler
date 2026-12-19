@@ -85,8 +85,12 @@ impl Transport {
         });
         if !configured {
             self.notice = Some(match mode {
-                "secure" => "En connection.json, añade secure con port y readyPort distintos. Inicia el cliente externo.",
-                _ => "En connection.json, añade open con issuer HTTPS, clientId, subject e introspectionClient.",
+                "secure" => {
+                    "En connection.json, añade secure con port y readyPort distintos. Inicia el cliente externo."
+                }
+                _ => {
+                    "En connection.json, añade open con issuer HTTPS, clientId, subject e introspectionClient."
+                }
             });
             return;
         }
@@ -147,17 +151,24 @@ impl Transport {
                 match event.as_str() {
                     "credential_required" => {
                         self.notice = Some(match self.mode {
-                            "secure" => "Guarda el bearer MCP (mín. 32 caracteres) en el llavero Session Scheduler. Usa --entry secure.",
-                            _ => "Guarda el secreto de introspección en el llavero Session Scheduler. Usa --entry open.",
+                            "secure" => {
+                                "Guarda el bearer MCP (mín. 32 caracteres) en el llavero Session Scheduler. Usa --entry secure."
+                            }
+                            _ => {
+                                "Guarda el secreto de introspección en el llavero Session Scheduler. Usa --entry open."
+                            }
                         });
                     }
                     "callback_specific" => {
-                        self.registration = "OAuth · Registra en el emisor la URI de retorno específica de ChatGPT."
+                        self.registration =
+                            "OAuth · Registra en el emisor la URI de retorno específica de ChatGPT."
                     }
                     "callback_stable" => {
                         self.registration = "OAuth · Registra la URI estable de ChatGPT y comprueba que el emisor devuelve iss."
                     }
-                    "oauth_challenge" => self.access = "OAuth solicitado · pendiente de autorización",
+                    "oauth_challenge" => {
+                        self.access = "OAuth solicitado · pendiente de autorización"
+                    }
                     "connected" => self.tunnel = "Enlazado",
                     "unsubscribed" => self.subscription = "Suscripción retirada",
                     "disconnected" | "reconnecting" => self.tunnel = "Revisa la conexión del túnel",
@@ -168,7 +179,9 @@ impl Transport {
                     "accepted" => self.access = "Solicitud MCP autorizada",
                     "core_rejected" => self.access = "Solicitud rechazada por el Scheduler",
                     "unavailable" => self.access = "Revisa el proveedor de autorización",
-                    "subscribed" => self.subscription = "Última suscripción aceptada · challenge confirmado",
+                    "subscribed" => {
+                        self.subscription = "Última suscripción aceptada · challenge confirmado"
+                    }
                     "subscription_failed" => {
                         self.subscription = "Revisa el callback y el challenge firmado"
                     }
@@ -186,7 +199,9 @@ impl Transport {
         {
             self.stop();
             self.tunnel = match self.mode {
-                "secure" => "Revisa los puertos y el cliente externo. Vuelve a pulsar Usar Secure MCP Tunnel.",
+                "secure" => {
+                    "Revisa los puertos y el cliente externo. Vuelve a pulsar Usar Secure MCP Tunnel."
+                }
                 _ => "Revisa el emisor OAuth y la red. Vuelve a pulsar Conectar OpenTunnel.",
             };
             self.access = "Sin conexión";
@@ -236,7 +251,10 @@ mod tests {
         transport.mode = "open";
         let (tx, rx) = mpsc::channel();
         transport.events = Some(rx);
-        for (event, expected) in [("callback_specific", "específica"), ("callback_stable", "iss")] {
+        for (event, expected) in [
+            ("callback_specific", "específica"),
+            ("callback_stable", "iss"),
+        ] {
             tx.send(event.into()).unwrap();
             tx.send("oauth_challenge".into()).unwrap();
             transport.refresh();
@@ -255,6 +273,9 @@ mod tests {
         transport.events = Some(rx);
         tx.send("subscribed".into()).unwrap();
         transport.refresh();
-        assert_eq!(transport.subscription, "Última suscripción aceptada · challenge confirmado");
+        assert_eq!(
+            transport.subscription,
+            "Última suscripción aceptada · challenge confirmado"
+        );
     }
 }
