@@ -94,6 +94,14 @@ for line in sys.stdin:
             continue
         assert params == dict(threadId=thread["id"])
         thread["status"]["type"] = "idle"
+        if case in ("writer-on-resume", "other-writer", "wrong-code", "writer-suffix"):
+            owner = "other-thread" if case == "other-writer" else thread["id"]
+            detail = f"thread {owner} already has an active writer"
+            if case == "writer-suffix":
+                detail += ": private error detail"
+            send(id=req["id"], error={"code": -32603 if case == "wrong-code" else -32600,
+                                      "message": detail})
+            continue
         if case == "resume-error":
             send(id=req["id"],error={"code":-32600,"message":"private error detail"})
             continue

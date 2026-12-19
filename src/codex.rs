@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 const UNAVAILABLE: &str = "codex_unavailable";
+const WRITER_ACTIVE: &str = "codex_writer_active";
 const RECOVER: &str = "codex_recovery_required";
 fn executable() -> Option<PathBuf> {
     std::env::var_os("SESSION_SCHEDULER_CODEX_COMMAND")
@@ -106,6 +107,18 @@ impl Server {
         loop {
             let mut msg = self.next(deadline)?;
             if msg["id"] == id {
+                // Codex 0.171.0 maps writer_lock WouldBlock to InvalidRequest.
+                // Match only the requested thread. Never return native error text.
+                if method == "thread/resume"
+                    && msg.get("result").is_none()
+                    && msg["error"]["code"] == -32600
+                    && params["threadId"].as_str().is_some_and(|thread| {
+                        msg["error"]["message"]
+                            == format!("thread {thread} already has an active writer")
+                    })
+                {
+                    return Err(WRITER_ACTIVE.into());
+                }
                 return if msg["result"].is_object() {
                     Ok(msg["result"].take())
                 } else {
@@ -332,7 +345,10 @@ impl Server {
         }
         let reply = self
             .call(3, "thread/resume", json!({"threadId":id}))
-            .map_err(|_| "codex_resume_failed")?;
+            .map_err(|reason| match reason.as_str() {
+                WRITER_ACTIVE => WRITER_ACTIVE,
+                _ => "codex_resume_failed",
+            })?;
         let after = &reply["thread"];
         let resumed = check_thread(workspace, id, after).map_err(|_| "codex_resume_invalid")?;
         if after["status"]["type"] != "idle" {

@@ -314,6 +314,11 @@ class NativeCodex(unittest.TestCase):
                               "partial-on-resume":"codex_resume_invalid", "revoke-resume":"access_denied"}[case]
                     self.assertEqual(call("import_session", args),(True,{"status":reason}),case)
                     self.assertEqual(commands(), ["thread/resume"], case)
+                for case in ("writer-on-resume", "other-writer", "wrong-code", "writer-suffix"):
+                    prepare(case)
+                    status = "codex_writer_active" if case == "writer-on-resume" else "codex_resume_failed"
+                    self.assertEqual(call("import_session", args), (True, {"status": status}), case)
+                    self.assertEqual(commands(), ["thread/resume"], case)
                 grant.pop("codex_handoffs")
                 prepare("closed")
                 self.assertTrue(call("import_session", dict(args, codex_handoffs={"native-thread":"finished"}))[0])
@@ -332,10 +337,12 @@ class NativeCodex(unittest.TestCase):
                 grant["codex_handoffs"]["native-thread"]["continue_session_id"] = sid
             with self.workspace_mcp(state, "", extra=extra) as (_, call):
                 for case in ("secondary-reader", "active", "other-head", "revoke-read", "cold-on-resume",
-                             "busy-on-resume", "partial-on-resume", "changed-on-resume", "revoke-resume", "closed"):
+                             "busy-on-resume", "partial-on-resume", "changed-on-resume", "revoke-resume", "writer-on-resume", "closed"):
                     prepare(case)
                     error, reply = call("follow_up", dict(session_id=sid, prompt="hello", request_id=case))
                     self.assertEqual(error, case != "closed", case)
+                    if case == "writer-on-resume":
+                        self.assertEqual(reply, {"status": "codex_writer_active"})
                     if not error:
                         for _ in range(150):
                             denied, result = call("inspect_session", reply)
