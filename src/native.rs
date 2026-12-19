@@ -1,0 +1,556 @@
+use super::*;
+
+pub(super) fn available(agent: &str) -> bool {
+    match agent {
+        "opencode" => v2::configured(),
+        "claude" => claude::configured(),
+        "codex" => codex::configured(),
+        _ => false,
+    }
+}
+
+fn prompt_for<'a>(record: &'a Value, turn: &Value) -> Option<&'a str> {
+    record["messages"]
+        .as_array()?
+        .iter()
+        .find(|m| m["author"] == "Dot" && m["turn_id"] == *turn && m["kind"].is_null())?["text"]
+        .as_str()
+}
+
+fn denied(reason: &str) -> (Value, Option<Launch>) {
+    (result(json!({"status":reason}), true), None)
+}
+
+fn can_continue_codex(row: &Value) -> bool {
+    if row["codex_created"] == true {
+        return access::permits("follow_up", row);
+    }
+    access::released_session(row)
+}
+
+impl State {
+    pub(super) fn native_turn(&self, args: &Value, follow: bool) -> (Value, Option<Launch>) {
+        let Some(prompt) = args["prompt"].as_str().filter(|s| !s.trim().is_empty()) else {
+            return denied("invalid_prompt");
+        };
+        let trust = self.workspace_trust.lock().unwrap();
+        let mut sessions = self.sessions.lock().unwrap();
+        let previous = if follow {
+            let Some(record) = args["session_id"].as_str().and_then(|id| sessions.get(id)) else {
+                return denied("session_unavailable");
+            };
+            Some(record.clone())
+        } else {
+            None
+        };
+        let agent = previous.as_ref().unwrap_or(args)["agent"]
+            .as_str()
+            .unwrap_or("codex");
+        if !available(agent) {
+            return denied("adapter_unavailable");
+        }
+        let Some(workspace) = resolve_workspace(previous.as_ref().unwrap_or(args)) else {
+            return denied("invalid_workspace");
+        };
+        if !self.is_workspace_trusted(&trust.decisions, &workspace)
+            || (access::scoped() && !access::allows_workspace(&access::policy(), &workspace))
+        {
+            return denied("workspace_not_trusted");
+        }
+        let request = args["request_id"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 128);
+        if args.get("request_id").is_some() && request.is_none() {
+            return denied("invalid_request");
+        }
+        if let Some(key) = request {
+            for record in sessions.values() {
+                if let Some(entry) = record["requests"].get(key) {
+                    if record["workspace"] != json!(workspace)
+                        || record["agent"] != agent
+                        || prompt_for(record, &entry["turn_id"]) != Some(prompt)
+                        || entry["follow"] != follow
+                        || (follow && record["session_id"] != args["session_id"])
+                    {
+                        return denied("request_conflict");
+                    }
+                    return (
+                        result(
+                            json!({"session_id":record["session_id"],"turn_id":entry["turn_id"]}),
+                            false,
+                        ),
+                        None,
+                    );
+                }
+            }
+        }
+        let mut row = if let Some(old) = &previous {
+            if old["native_adapter"] != true
+                || old["archived"] == true
+                || old["restart_blocked"] == true
+                || old["unresolved_turn_ids"]
+                    .as_array()
+                    .is_some_and(|ids| !ids.is_empty())
+                || old["workspace"] != json!(workspace)
+                || !matches!(old["status"].as_str(), Some("completed" | "idle"))
+                || !old["native_session_id"].is_string()
+            {
+                return denied("session_unavailable");
+            }
+            old.clone()
+        } else {
+            json!({"session_id":Uuid::new_v4(),"agent":agent,"workspace":workspace,"messages":[],"requests":{},"native_adapter":true,"archived":false,"capabilities":{"continue":true,"answer":agent=="opencode" || (agent=="claude" && claude::interactive()),"attach":agent=="codex"}})
+        };
+        if !follow && agent == "codex" {
+            row["codex_created"] = json!(true);
+        }
+        let id = row["session_id"].as_str().unwrap().to_owned();
+        // Reject a busy or unowned thread before reserving a turn or recording
+        // a prompt. Keep the admission lock, but never block registry readers on IO.
+        let prepared = if follow && agent == "codex" {
+            // A retry with the same key was handled above. A new native head
+            // cannot spend the operator's release of an earlier turn again.
+            if !can_continue_codex(&row)
+                || (row["codex_created"] != true
+                    && row["native_run_id"].is_string()
+                    && row["native_run_id"] != row["codex_handoff"])
+            {
+                return denied("attach_unavailable");
+            }
+            let Some(head) = row["native_run_id"]
+                .as_str()
+                .or_else(|| row["codex_handoff"].as_str())
+            else {
+                return denied("attach_unavailable");
+            };
+            drop(sessions);
+            let ready = codex::prepare(
+                &workspace,
+                row["native_session_id"].as_str(),
+                &row["native_settings"],
+                |observed| observed == head && can_continue_codex(&row),
+            );
+            let ready = match ready {
+                Ok(ready) => ready,
+                Err(reason) => return denied(&reason),
+            };
+            sessions = self.sessions.lock().unwrap();
+            if sessions.get(&id) != Some(&row) {
+                return denied("session_unavailable");
+            }
+            Some(Box::new(ready))
+        } else {
+            None
+        };
+        let tid = Uuid::new_v4().to_string();
+        if let Some(key) = request {
+            row["requests"][key] = json!({"turn_id":tid,"follow":follow})
+        }
+        for key in [
+            "native_cursor",
+            "native_message_id",
+            "native_run_id",
+            "question",
+            "stop_reason",
+        ] {
+            row[key] = Value::Null;
+        }
+        if row["agent"] == "claude" {
+            row["capabilities"]["answer"] = json!(claude::interactive());
+        }
+        row["turn_id"] = json!(tid);
+        row["status"] = json!("running");
+        row["restart_blocked"] = json!(false);
+        row["result"] = json!("");
+        row["messages"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"author":"Dot","text":prompt,"turn_id":tid}));
+        sessions.insert(id.clone(), row);
+        let job = Launch {
+            action: Some(Action::Native(prepared)),
+            sessions: self.sessions.clone(),
+            id: id.clone(),
+            turn_id: tid.clone(),
+            previous,
+            events: self.events.clone(),
+            cancel_writers: self.cancel_writers.clone(),
+        };
+        (
+            result(json!({"session_id":id,"turn_id":tid}), false),
+            Some(job),
+        )
+    }
+}
+
+pub(super) fn execute(
+    sessions: Sessions,
+    events: Option<Arc<events::Events>>,
+    id: String,
+    tid: String,
+    recover: bool,
+    prepared: Option<Box<codex::Ready>>,
+) {
+    let Some(row) = sessions.lock().unwrap().get(&id).cloned() else {
+        return;
+    };
+    let workspace = Path::new(row["workspace"].as_str().unwrap());
+    let native = row["native_session_id"].as_str();
+    let prompt = prompt_for(&row, &row["turn_id"]).unwrap_or_default();
+    let emit = |patch: Value| {
+        if let Some(q) = patch.get("question") {
+            let _gate = FORM_GATE.lock().unwrap();
+            return question_update(&sessions, events.as_deref(), &id, &tid, q);
+        }
+        let mut records = sessions.lock().unwrap();
+        let Some(r) = records.get_mut(&id) else {
+            return false;
+        };
+        if r["turn_id"] != tid {
+            return false;
+        }
+        for key in [
+            "permission_pending",
+            "native_settings",
+            "native_session_id",
+            "native_run_id",
+            "native_cursor",
+            "native_message_id",
+        ] {
+            if let Some(v) = patch.get(key) {
+                r[key] = v.clone()
+            }
+        }
+        drop(records);
+        // The initial settings patch is persisted before turn/start. A grant
+        // revoked during that write must still stop the native dispatch.
+        row["agent"] != "codex"
+            || native.is_none()
+            || patch.get("native_settings").is_none()
+            || can_continue_codex(&row)
+    };
+    let mut outcome = match row["agent"].as_str() {
+        Some("opencode") if recover => native
+            .ok_or_else(|| "opencode_recovery_required".to_owned())
+            .and_then(|n| v2::resume(workspace, n, &tid, &row["question"], emit)),
+        Some("codex") if recover => Err("codex_recovery_required".into()),
+        Some("codex") if !recover => {
+            let ready = match (native, prepared) {
+                (None, None) => codex::prepare(workspace, None, &Value::Null, |_| false),
+                (Some(_), Some(ready)) if can_continue_codex(&row) => Ok(*ready),
+                _ => Err("codex_unavailable".into()),
+            };
+            ready.and_then(|ready| ready.send(prompt, emit))
+        }
+        Some("claude") if !recover => claude::run(workspace, native, prompt, &tid, emit),
+        Some("opencode") => v2::run(workspace, native, prompt, &tid, emit),
+        _ => Err("adapter_unavailable".into()),
+    };
+    // A lost acknowledgement can follow an accepted prompt. Only observe the
+    // preassigned native message, never submit the prompt again.
+    for delay in [250, 750, 1500] {
+        if !matches!(
+            outcome.as_ref().err().map(String::as_str),
+            Some("opencode_recovery_required" | "codex_recovery_required")
+        ) {
+            break;
+        }
+        thread::sleep(std::time::Duration::from_millis(delay));
+        let Some(current) = sessions.lock().unwrap().get(&id).cloned() else {
+            return;
+        };
+        let Some(session) = current["native_session_id"].as_str() else {
+            break;
+        };
+        if current["agent"] == "codex" && current["turn_id"] == tid && access::allows_session(&id) {
+            let Some(run) = current["native_run_id"].as_str() else {
+                break;
+            };
+            outcome = codex::recover(workspace, session, run);
+            continue;
+        }
+        if current["turn_id"] != tid
+            || current["native_message_id"] != format!("msg_{tid}")
+            || !access::allows_session(&id)
+        {
+            break;
+        }
+        outcome = v2::resume(workspace, session, &tid, &current["question"], emit);
+    }
+    let (status, reason) =
+        match outcome {
+            Ok(text) => {
+                update(&sessions, &id, |r| {
+                    r["result"] = json!(text);
+                    if r["messages"].as_array().unwrap().iter().any(|m| {
+                        m["turn_id"] == tid && m["author"] == "Agent" && m["kind"].is_null()
+                    }) {
+                        return;
+                    }
+                    r["messages"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"author":"Agent","text":text,"turn_id":tid}));
+                    r["restart_blocked"] = json!(false);
+                });
+                ("completed", "end_turn")
+            }
+            Err(e) if e.ends_with("recovery_required") => {
+                update(&sessions, &id, |r| {
+                    if r["agent"] == "claude" {
+                        claude::expire(r);
+                    }
+                    r["status"] = json!("recovering");
+                    r["restart_blocked"] = json!(true)
+                });
+                return require_recovery(&sessions, events.as_deref(), &id, &tid);
+            }
+            Err(e) if e.ends_with("cancelled") => ("cancelled", "cancelled"),
+            Err(error) => {
+                update(&sessions, &id, |r| {
+                    r["unavailable_reason"] = json!(error);
+                    r["capabilities"]["continue"] = json!(false)
+                });
+                ("failed", "failed")
+            }
+        };
+    finish_turn(
+        &sessions,
+        events.as_deref(),
+        &id,
+        &tid,
+        status,
+        Some(reason),
+        reason,
+    )
+}
+
+// Serialize the native reply with form reconciliation. Never hold the registry
+// while making an HTTP request or while acquiring the durable event queue.
+static FORM_GATE: Mutex<()> = Mutex::new(());
+
+fn question_update(
+    sessions: &Sessions,
+    events: Option<&events::Events>,
+    id: &str,
+    tid: &str,
+    q: &Value,
+) -> bool {
+    let Some(request) = q["id"].as_str() else {
+        return false;
+    };
+    let resolved = q["status"] != "pending";
+    {
+        let mut rows = sessions.lock().unwrap();
+        let Some(row) = rows.get_mut(id) else {
+            return false;
+        };
+        if row["turn_id"] != tid {
+            return false;
+        }
+        let previous = &row["question"];
+        if previous["id"] == request && previous["status"] != "pending" {
+            return true;
+        }
+        let (kind, author, text) = if resolved {
+            (
+                "question.resolved",
+                q["answered_by"]
+                    .as_str()
+                    .unwrap_or(if row["agent"] == "claude" {
+                        "Agent"
+                    } else {
+                        "OpenCode"
+                    }),
+                if q["answer"].is_object() {
+                    q["answer"].to_string()
+                } else {
+                    q["status"].as_str().unwrap_or_default().to_owned()
+                },
+            )
+        } else {
+            (
+                "question",
+                "Agent",
+                q["questions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|field| field["question"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )
+        };
+        let messages = row["messages"].as_array_mut().unwrap();
+        if !messages
+            .iter()
+            .any(|m| m["kind"] == kind && m["request_id"] == request && m["turn_id"] == tid)
+        {
+            messages.push(
+                json!({"turn_id":tid,"request_id":request,"kind":kind,"author":author,"text":text}),
+            );
+        }
+        row["question"] = q.clone();
+        row["question_event_pending"] = json!(true);
+    }
+    flush_question(sessions, events, id, tid, request, resolved)
+}
+
+fn flush_question(
+    sessions: &Sessions,
+    events: Option<&events::Events>,
+    id: &str,
+    tid: &str,
+    request: &str,
+    resolved: bool,
+) -> bool {
+    if events.is_some_and(|e| e.queue_question(id, tid, request, resolved).is_err()) {
+        return false;
+    }
+    update(sessions, id, |row| {
+        row.as_object_mut()
+            .unwrap()
+            .remove("question_event_pending");
+    });
+    true
+}
+
+impl State {
+    pub(super) fn answer_question(&self, args: &Value) -> Value {
+        let _gate = FORM_GATE.lock().unwrap();
+        let id = args["session_id"].as_str().unwrap_or_default();
+        let Some(row) = self.sessions.lock().unwrap().get(id).cloned() else {
+            return result(json!("Session not found"), true);
+        };
+        if !matches!(row["agent"].as_str(), Some("opencode" | "claude"))
+            || row["native_adapter"] != true
+            || !access::scoped()
+            || !access::permits("answer_question", args)
+            || row["question"]["id"] != args["request_id"]
+            || !args["request_id"].is_string()
+            || !args["answer"].is_object()
+            || args.get("turn_id").is_some_and(|t| t != &row["turn_id"])
+        {
+            return result(json!({"status":"question_unavailable"}), true);
+        }
+        if row["question"]["status"] != "pending" {
+            return result(json!({"status":"already_resolved"}), true);
+        }
+        let tid = row["turn_id"].as_str().unwrap_or_default();
+        if row["agent"] == "claude" {
+            if args["turn_id"] == row["turn_id"]
+                && row["status"] == "running"
+                && claude::submit(&row, &args["answer"])
+            {
+                return result(
+                    json!({"status":"submitted","request_id":args["request_id"]}),
+                    false,
+                );
+            }
+            return result(json!({"status":"answer_not_accepted"}), true);
+        }
+        match forms::answer(&row, args) {
+            Ok(q) if question_update(&self.sessions, self.events.as_deref(), id, tid, &q) => {
+                result(q, false)
+            }
+            _ => result(json!({"status":"answer_not_confirmed"}), true),
+        }
+    }
+}
+
+pub(super) fn restore(state: &State) {
+    // Only resume observation of an identified native turn. Never replay a prompt.
+    let rows: Vec<_> = state
+        .sessions
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|r| {
+            r["native_adapter"] == true
+                && matches!(r["agent"].as_str(), Some("opencode" | "codex"))
+                && (r["question_event_pending"] == true
+                    || matches!(
+                        r["status"].as_str(),
+                        Some("pending_confirmation" | "unknown")
+                    ))
+        })
+        .cloned()
+        .collect();
+    for row in rows {
+        let (Some(id), Some(tid)) = (row["session_id"].as_str(), row["turn_id"].as_str()) else {
+            continue;
+        };
+        if !access::allows_session(id)
+            || state
+                .session_workspace(&state.workspace_trust.lock().unwrap().decisions, &row)
+                .is_err()
+        {
+            continue;
+        }
+        if row["question_event_pending"] == true {
+            let Some(request) = row["question"]["id"].as_str() else {
+                continue;
+            };
+            if !flush_question(
+                &state.sessions,
+                state.events.as_deref(),
+                id,
+                tid,
+                request,
+                row["question"]["status"] != "pending",
+            ) {
+                continue;
+            }
+        }
+        if !recoverable(&row, tid)
+            || !matches!(
+                row["status"].as_str(),
+                Some("pending_confirmation" | "unknown")
+            )
+            || !row["native_session_id"].is_string()
+        {
+            continue;
+        }
+        let (id, tid) = (id.to_owned(), tid.to_owned());
+        let sessions = state.sessions.clone();
+        let events = state.events.clone();
+        update(&sessions, &id, |r| r["status"] = json!("recovering"));
+        thread::spawn(move || execute(sessions, events, id, tid, true, None));
+    }
+}
+
+fn recoverable(row: &Value, tid: &str) -> bool {
+    match row["agent"].as_str() {
+        Some("codex") => codex::configured() && row["native_run_id"].is_string(),
+        Some("opencode") => v2::configured() && row["native_message_id"] == format!("msg_{tid}"),
+        _ => false,
+    }
+}
+impl State {
+    pub(super) fn observe_native(&self, args: &Value) -> Value {
+        let id = args["session_id"].as_str().unwrap_or_default();
+        let trust = self.workspace_trust.lock().unwrap();
+        let mut rows = self.sessions.lock().unwrap();
+        let Some(row) = rows.get_mut(id) else {
+            return result(json!("Session not found"), true);
+        };
+        let tid = row["turn_id"].as_str().unwrap_or_default().to_owned();
+        if !matches!(
+            row["status"].as_str(),
+            Some("unknown" | "pending_confirmation")
+        ) || !recoverable(row, &tid)
+            || args.get("turn_id").is_some_and(|v| v != &tid)
+            || self.session_workspace(&trust.decisions, row).is_err()
+        {
+            return result(json!({"status":"recovery_unavailable"}), true);
+        }
+        row["status"] = json!("recovering");
+        let (sessions, events, id) = (self.sessions.clone(), self.events.clone(), id.to_owned());
+        let reply = result(
+            json!({"session_id":id,"turn_id":tid,"status":"recovering"}),
+            false,
+        );
+        thread::spawn(move || execute(sessions, events, id, tid, true, None));
+        reply
+    }
+}

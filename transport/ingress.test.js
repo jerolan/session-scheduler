@@ -1,0 +1,44 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { ingress } from './ingress.js'
+
+test('public MCP requires a live grant for this user, client, resource and scope on every request', async t => {
+  const resource = 'https://trial.example/mcp'
+  const issuer = 'https://issuer.example'
+  const config = {resource, issuer, clientId: 'chatgpt', subject: 'trial'}
+  const valid = {active:true, iss:issuer, aud:resource, client_id:'chatgpt', sub:'trial',
+    scope:'mcp', exp: Math.floor(Date.now()/1000)+60, token_type:'Bearer', grant_id:'trial-grant'}
+  let claims = valid
+  const events = []
+  let calls = 0
+  const server = ingress(config, async () => claims, async request => {
+    calls++
+    assert.equal(request.method, 'tools/list')
+    return new Response('{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}')
+  }, event=>events.push(event))
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const base = 'http://127.0.0.1:' + server.address().port
+  const request = (path='/mcp', token='trial') => fetch(base+path, {
+    method:'POST', headers:{'content-type':'application/json', authorization:token ? 'Bearer '+token : ''},
+    body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})
+  })
+  for (const path of ['/sessions','/doctor','/mcp/../sessions']) assert.equal((await request(path)).status,404)
+  const denied = await request('/mcp','')
+  assert.equal(denied.status,401)
+  assert.match(denied.headers.get('www-authenticate'),/oauth-protected-resource/)
+  assert.equal(events.at(-1),'oauth_challenge')
+  const discovery = await fetch(base+'/.well-known/oauth-protected-resource/mcp')
+  assert.deepEqual((await discovery.json()).authorization_servers,[issuer])
+  for (const change of [{aud:'other'}, {iss:'other'}, {sub:'other'}, {client_id:'other'},
+    {scope:'mcp.read'}, {exp:1}, {active:false}, {nbf:valid.exp}, {token_type:'refresh_token'}]) {
+    claims = {...valid,...change}
+    assert.equal((await request()).status,401)
+    assert.equal(events.at(-1),'denied')
+  }
+  claims=valid
+  assert.equal((await request()).status,200)
+  claims={...valid,active:false}
+  assert.equal((await request()).status,401)
+  assert.equal(calls,1)
+})

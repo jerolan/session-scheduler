@@ -1,0 +1,14 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test contract.js"
+  },
+  "dependencies": {
+    "oidc-provider": "9.16.1"
+  },
+  "name": "rune-issuer-contract-test",
+  "engines": {
+    "node": ">=24"
+  }
+}

@@ -1,0 +1,61 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { execFile, execFileSync } from 'node:child_process'
+import { once } from 'node:events'
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:https'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+
+test('installed OpenTunnel preflight checks discovery without sending credentials or creating an identity', async t=>{
+  const root = await mkdtemp(join(tmpdir(),'scheduler-preflight-'))
+  t.after(()=>rm(root,{recursive:true,force:true}))
+  const profile = join(root,'profile')
+  await mkdir(profile)
+  for (const file of ['main.js','service.js','ingress.js','profile.js','package.json']) {
+    await copyFile(new URL(file,import.meta.url),join(root,file))
+  }
+  async function stub(name,source) {
+    const dir = join(root,'node_modules',name)
+    await mkdir(dir,{recursive:true})
+    await writeFile(join(dir,'index.js'),source)
+  }
+  await stub('@opentunnel/client',"exports.create = () => { throw Error('unexpected tunnel') }")
+  await stub('@napi-rs/keyring',`exports.AsyncEntry = class {
+    constructor(service,name) {
+      if (service !== 'Session Scheduler' || !name.includes('-introspection-')) throw Error()
+    }
+    async getPassword() { return process.env.TEST_SECRET }
+  }`)
+  const cert = join(root,'cert.pem')
+  const key = join(root,'key.pem')
+  execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost',
+    '-addext','subjectAltName=IP:127.0.0.1','-keyout',key,'-out',cert],{stdio:'ignore'})
+  const requests = []
+  const server = createServer({cert:await readFile(cert),key:await readFile(key)},(req,res)=>{
+    requests.push([req.method,req.url,req.headers.authorization])
+    res.end(JSON.stringify({issuer,authorization_endpoint:issuer+'/authorize',token_endpoint:issuer+'/token',
+      introspection_endpoint:issuer+'/check',revocation_endpoint:issuer+'/revoke',response_types_supported:['code'],
+      code_challenge_methods_supported:['S256'],grant_types_supported:['authorization_code','refresh_token']}))
+  }).listen(0,'127.0.0.1')
+  await once(server,'listening')
+  t.after(()=>server.close())
+  const issuer = 'https://127.0.0.1:'+server.address().port+'/tenant'
+  const open = {issuer,subject:'user',clientId:'chatgpt',introspectionClient:'scheduler'}
+  await writeFile(join(profile,'connection.json'),JSON.stringify({open}))
+  const run = secret=>promisify(execFile)(process.execPath,['main.js','--check-open',profile],{
+    cwd:root,timeout:7000,env:{...process.env,NODE_EXTRA_CA_CERTS:cert,TEST_SECRET:secret}
+  })
+  const {stdout,stderr} = await run('sensitive')
+  assert.equal(stdout.trim(),'callback_specific')
+  assert.equal(stderr,'')
+  const fails = status=>error=>error.code === 1 && error.stdout === '' && error.stderr.trim() === status
+  await assert.rejects(run(''),fails('credential_required'))
+  await writeFile(join(profile,'connection.json'),JSON.stringify({open:{...open,subject:' '}}))
+  await assert.rejects(run('sensitive'),fails('profile_invalid'))
+  assert.deepEqual(requests,[['GET','/.well-known/oauth-authorization-server/tenant',undefined]])
+  await writeFile(join(profile,'connection.json'),JSON.stringify({open:{...open,issuer:issuer+'/other'}}))
+  await assert.rejects(run('sensitive'),fails('discovery_failed'))
+  assert.deepEqual(await readdir(profile),['connection.json'])
+})

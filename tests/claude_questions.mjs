@@ -1,0 +1,103 @@
+// Stdio only. --fixture selects a simulated CLI. --login requires an isolated test account.
+import assert from 'node:assert/strict'
+import {spawn} from 'node:child_process'
+import {createInterface} from 'node:readline'
+import {mkdir,mkdtemp,writeFile} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {join,resolve} from 'node:path'
+import {once} from 'node:events'
+import {setTimeout as delay} from 'node:timers/promises'
+const fixture=process.argv[3]==='--fixture'
+const login=process.argv[4]==='--login'
+assert.ok(process.argv[2] && process.argv[3] && (!fixture || process.argv[4]))
+const root=await mkdtemp(join(tmpdir(),'scheduler31-claude-'))
+const workspace=join(root,'workspace')
+await mkdir(workspace)
+const grant=join(root,'access.json')
+const permissions=answer=>writeFile(grant,JSON.stringify({workspaces:[workspace],start:true,continue:true,answer}))
+await permissions(false)
+const cli=resolve(process.argv[fixture?4:3])
+const env={PATH:process.env.PATH,SystemRoot:process.env.SystemRoot,COMSPEC:process.env.COMSPEC,
+  HOME:root,USERPROFILE:root,APPDATA:root,LOCALAPPDATA:root,TEMP:root,TMP:root,TMPDIR:root,
+  CLAUDE_CONFIG_DIR:root,CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1',
+  SESSION_SCHEDULER_CLAUDE_COMMAND:cli,SESSION_SCHEDULER_ACCESS_FILE:grant,SESSION_SCHEDULER_WORKSPACES:workspace}
+if(fixture)env.FIXTURE_NODE=process.execPath
+if(login){
+  assert.ok(!fixture)
+  console.log('Isolated trial',root)
+  const auth=spawn(cli,['auth','login'],{env,cwd:root,stdio:'inherit'})
+  const [code]=await once(auth,'exit')
+  assert.equal(code,0)
+}
+const child=spawn(resolve(process.argv[2]),[],{env,cwd:root,windowsHide:true,stdio:['pipe','pipe','inherit']})
+const lines=createInterface({input:child.stdout})[Symbol.asyncIterator]()
+let seq=0
+async function call(name,args,fail=false){
+  const id=++seq
+  child.stdin.write(JSON.stringify({jsonrpc:'2.0',id,method:'tools/call',params:{name,arguments:args}})+'\n')
+  const {value}=await lines.next()
+  const msg=JSON.parse(value)
+  assert.equal(msg.id,id)
+  assert.equal(msg.result.isError,fail,name+' '+(msg.result.isError?msg.result.content[0].text:''))
+  return JSON.parse(msg.result.content[0].text)
+}
+async function wait(ids,check){
+  for(let i=0;i<(fixture?200:1200);i++){
+    const row=await call('inspect_session',ids)
+    if(check(row))return row
+    assert.ok(['running','recovering'].includes(row.status),row.unavailable_reason??row.status)
+    await delay(100)
+  }
+  throw Error('Timed out')
+}
+try{
+  const ids=await call('delegate',{workspace,agent:'claude',prompt:'Use AskUserQuestion exactly once. Set question to Color? and offer Blue and Red, single selection. After the answer reply with the chosen label only.',request_id:'trial'})
+  if(!fixture){
+    const row=await wait(ids,r=>['completed','failed','unknown'].includes(r.status)||r.question)
+    console.log({root,...ids,native:row.native_session_id,status:row.status,reason:row.unavailable_reason,question:row.question?.id})
+    assert.equal(row.question?.status,'pending','No live Claude question')
+    assert.equal(row.question.questions.length,1)
+    const [field]=row.question.questions
+    assert.equal(field.key,'Color?')
+    assert.equal(field.multiSelect,false)
+    assert.deepEqual(field.options.map(o=>o.label).sort(),['Blue','Red'])
+    await permissions(true)
+    await call('answer_question',{...ids,request_id:row.question.id,answer:{'Color?':'Blue'}})
+    const done=await wait(ids,r=>r.status==='completed')
+    assert.equal(done.native_session_id,row.native_session_id)
+    assert.equal(done.turn_id,ids.turn_id)
+    assert.equal(done.question.answered_by,'Dot')
+    assert.equal(done.result.trim(),'Blue')
+    console.log({status:done.status,native:done.native_session_id,request:done.question.id})
+  }else{
+    const row=await wait(ids,r=>r.question?.status==='pending')
+    assert.equal(row.question.id,'toolu_trial')
+    assert.equal(row.question.questions[0].key,'Color?')
+    assert.equal(row.capabilities.answer,true)
+    const reply={...ids,request_id:row.question.id,answer:{'Color?':'Blue'}}
+    await call('answer_question',reply,true)
+    await permissions(true)
+    for(const bad of [{turn_id:undefined},{request_id:'toolu_bash'},{turn_id:'other'},{session_id:'elsewhere'},{answer:{'Color?':'Green'}},{answer:{'Color?':'Blue',allow:true}}])
+      await call('answer_question',{...reply,...bad},true)
+    await call('answer_question',reply)
+    await call('answer_question',reply,true)
+    const done=await wait(ids,r=>r.status==='completed')
+    assert.equal(done.native_session_id,row.native_session_id)
+    assert.equal(done.turn_id,ids.turn_id)
+    assert.equal(done.question.answered_by,'Dot')
+    assert.equal(done.result,'Blue')
+    assert.deepEqual(done.messages.map(m=>m.author),['Dot','Agent','Dot','Agent'])
+    const next=await call('follow_up',{session_id:ids.session_id,prompt:'continue',request_id:'follow'})
+    const continued=await wait(next,r=>r.question?.status==='pending')
+    assert.equal(continued.native_session_id,row.native_session_id)
+    assert.notEqual(next.turn_id,ids.turn_id)
+    assert.equal(continued.question.questions[0].multiSelect,true)
+    await call('answer_question',reply,true)
+    await call('answer_question',{...reply,...next,answer:{'Color?':['Blue','Blue']}},true)
+    await call('answer_question',{...reply,...next,answer:{'Color?':['Blue','Red']}})
+    const final=await wait(next,r=>r.status==='completed')
+    assert.equal(final.native_session_id,row.native_session_id)
+    assert.equal(final.messages.length,8)
+    console.log({root,...ids,native:done.native_session_id,request:done.question.id,status:done.status,continued:next.turn_id})
+  }
+}finally{child.stdin.end()}
