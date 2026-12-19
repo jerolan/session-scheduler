@@ -50,9 +50,14 @@ struct Draft {
     start: bool,
     resume: bool,
     answer: bool,
+    native_open_code: bool,
 }
 
 impl Draft {
+    fn ingress_port(&self) -> Option<u16> {
+        self.port.text.trim().parse().ok().filter(|port| *port != 0)
+    }
+
     fn config(&self) -> Result<Value, &'static str> {
         let workspace = self.workspace.text.trim();
         if !Path::new(workspace).is_absolute() || !Path::new(workspace).is_dir() {
@@ -60,18 +65,22 @@ impl Draft {
         }
         let mut resource = "";
         let mut platform_workspace = "";
-        let mut port = 0;
+        let port = if self.route == Route::Open {
+            0
+        } else {
+            self.ingress_port().ok_or("Usa un puerto MCP entre 1 y 65535.")?
+        };
         let mut ready_port = 0;
         match self.route {
             Route::Open => {}
             Route::Https => {
                 resource = self.resource.text.trim();
-                port = 49211;
                 if !resource.starts_with("https://")
+                    || !resource.ends_with("/mcp")
                     || resource.contains(['@', '?', '#'])
                     || resource.chars().any(char::is_whitespace)
                 {
-                    return Err("Introduce la URL HTTPS estable de MCP sin credenciales, consulta ni fragmento.");
+                    return Err("Introduce una URL HTTPS estable que termine en /mcp, sin credenciales, consulta ni fragmento.");
                 }
             }
             Route::Secure => {
@@ -79,9 +88,8 @@ impl Draft {
                 if platform_workspace.is_empty() {
                     return Err("Indica el workspace autorizado para el túnel en Platform.");
                 }
-                port = self.port.text.trim().parse::<u16>().unwrap_or(0);
                 ready_port = self.ready_port.text.trim().parse::<u16>().unwrap_or(0);
-                if port == 0 || ready_port == 0 || port == ready_port {
+                if ready_port == 0 || port == ready_port {
                     return Err("Usa dos puertos distintos entre 1 y 65535.");
                 }
             }
@@ -90,7 +98,7 @@ impl Draft {
             "mode": self.route.mode(), "workspace": workspace,
             "start": self.start, "continue": self.resume, "answer": self.answer,
             "resource": resource, "platformWorkspace": platform_workspace,
-            "port": port, "readyPort": ready_port,
+            "port": port, "readyPort": ready_port, "nativeOpenCode": self.native_open_code,
         }))
     }
 }
@@ -161,20 +169,15 @@ fn select_route(id: &'static str, route: Route, selected: bool) -> El {
         })
 }
 
-fn show_destination(transport: &Transport) -> El {
-    let mut panel = col().w_full().gap(4.0);
-    if let Some(destination) = &transport.destination {
-        panel = panel.child(detail(format!("Destino MCP local · {destination}")));
-        let destination = destination.clone();
-        panel = panel.child(button_face("dot-copy-target", "Copiar destino local", false)
-            .on_press(move |_: &mut State, tx: &mut Tx| tx.copy(destination.clone())));
-    } else {
-        panel = panel.child(note("Destino MCP local aún no disponible. Pulsa Actualizar."));
-    }
-    panel
+fn show_destination(destination: &str) -> El {
+    let target = destination.to_owned();
+    col().w_full().gap(4.0)
+        .child(detail(format!("Destino MCP local · {destination}")))
+        .child(button_face("dot-copy-target", "Copiar destino local", false)
+            .on_press(move |_: &mut State, tx: &mut Tx| tx.copy(target.clone())))
 }
 
-fn draft_form(draft: &Draft, transport: &Transport, error: Option<&str>) -> El {
+fn draft_form(draft: &Draft, error: Option<&str>) -> El {
     let mut panel = card("Conectar Dot · 1. Publicar")
         .child(note("Elige cómo llegará Dot a este equipo. La publicación empieza solo al confirmar."))
         .child(row().gap(8.0)
@@ -203,7 +206,6 @@ fn draft_form(draft: &Draft, transport: &Transport, error: Option<&str>) -> El {
         Route::Open => panel.child(note("OpenTunnel integrado · Session Scheduler administra la ruta y recupera el mismo hostname.")),
         Route::Https => panel
             .child(note("Configura tu proxy para apuntar solo a este ingreso. Usa Cloudflare con hostname fijo, Tailscale Funnel, OpenTunnel existente u otro proxy público. Un túnel temporal o privado no sirve."))
-            .child(show_destination(transport))
             .child(field("dot-resource", "URL HTTPS estable de MCP", &draft.resource,
                 |s| s.connections.draft.as_mut().map(|draft| &mut draft.resource))),
         Route::Secure => panel
@@ -214,11 +216,16 @@ fn draft_form(draft: &Draft, transport: &Transport, error: Option<&str>) -> El {
                 }))
             .child(field("dot-platform-workspace", "Workspace autorizado en Platform", &draft.platform_workspace,
                 |s| s.connections.draft.as_mut().map(|draft| &mut draft.platform_workspace)))
-            .child(field("dot-port", "Puerto local del ingreso MCP", &draft.port,
-                |s| s.connections.draft.as_mut().map(|draft| &mut draft.port)))
             .child(field("dot-ready-port", "Puerto de readiness del cliente", &draft.ready_port,
                 |s| s.connections.draft.as_mut().map(|draft| &mut draft.ready_port))),
     };
+    if draft.route != Route::Open {
+        panel = panel.child(field("dot-port", "Puerto local del ingreso MCP", &draft.port,
+            |s| s.connections.draft.as_mut().map(|draft| &mut draft.port)));
+        if let Some(port) = draft.ingress_port() {
+            panel = panel.child(show_destination(&format!("http://127.0.0.1:{port}/mcp")));
+        }
+    }
     panel = panel
         .child(field("dot-workspace", "Ruta absoluta del workspace local", &draft.workspace,
             |s| s.connections.draft.as_mut().map(|draft| &mut draft.workspace)))
@@ -226,7 +233,10 @@ fn draft_form(draft: &Draft, transport: &Transport, error: Option<&str>) -> El {
         .child(toggle("dot-start", "Iniciar sesiones", draft.start, |d| d.start = !d.start))
         .child(toggle("dot-continue", "Continuar sesiones", draft.resume, |d| d.resume = !d.resume))
         .child(toggle("dot-answer", "Responder preguntas", draft.answer, |d| d.answer = !d.answer))
-        .child(note("Responder preguntas no permite aprobar la ejecución de herramientas del agente."));
+        .child(note("Responder preguntas no permite aprobar la ejecución de herramientas del agente."))
+        .child(toggle("dot-native-opencode", "Usar el OpenCode local que ya está en ejecución", draft.native_open_code,
+            |d| d.native_open_code = !d.native_open_code))
+        .child(note("Session Scheduler usa la CLI oficial de OpenCode para el acceso local. Si activas esta opción, cierra y vuelve a abrir Session Scheduler antes del primer turno de OpenCode."));
     if let Some(error) = error {
         panel = panel.child(detail(error));
     }
@@ -258,9 +268,15 @@ fn confirm_publication(config: &Value, draft: &Draft) -> El {
         .child(detail(draft.route.title()))
         .child(detail(format!("Workspace local · {}", config["workspace"].as_str().unwrap_or_default())))
         .child(detail(format!("Operaciones · {}", operations.join(", "))));
+    if draft.native_open_code {
+        panel = panel.child(detail("OpenCode local · activado"))
+            .child(note("Tras publicar, cierra y vuelve a abrir Session Scheduler antes del primer turno de OpenCode."));
+    }
     panel = match draft.route {
         Route::Open => panel,
-        Route::Https => panel.child(detail(format!("URL MCP · {}", draft.resource.text.trim()))),
+        Route::Https => panel
+            .child(detail(format!("URL MCP · {}", draft.resource.text.trim())))
+            .child(detail(format!("Destino MCP local · http://127.0.0.1:{}/mcp", config["port"]))),
         Route::Secure => panel
             .child(detail(format!("Workspace autorizado en Platform · {}", draft.platform_workspace.text.trim())))
             .child(detail(format!("Puerto MCP · {} · Readiness · {}", config["port"], config["readyPort"]))),
@@ -317,8 +333,7 @@ fn authorization(state: &State, transport: &Transport) -> El {
     }
     let mut panel = card("2. Autorizar Dot");
     if transport.mode == "secure" {
-        panel = panel.child(show_destination(transport))
-            .child(note("Confirma en Platform que el túnel esté asociado al workspace de ChatGPT. La comprobación local de readiness no confirma esa asociación."))
+        panel = panel.child(note("Confirma en Platform que el túnel esté asociado al workspace de ChatGPT. La comprobación local de readiness no confirma esa asociación."))
             .child(note("Apunta el cliente de Secure MCP Tunnel a este destino con el bearer MCP. En ChatGPT, añade un servidor MCP llamado Session Scheduler y selecciona ese mismo túnel."))
             .child(button("dot-copy-bearer", "Copiar bearer MCP", false, |s| {
                 if let Some(server) = s.server.as_mut() {
@@ -449,10 +464,12 @@ pub(super) fn view(state: &State) -> El {
         overview = overview.child(detail("Solo local"));
         return content.child(overview).child(match (&state.connections.draft, &state.connections.review) {
             (Some(draft), Some(config)) => confirm_publication(config, draft),
-            (Some(draft), None) => draft_form(draft, transport, state.connections.feedback),
+            (Some(draft), None) => draft_form(draft, state.connections.feedback),
             _ => card("Dot")
                 .child(note("Conecta Dot para leer sesiones del workspace que elijas y recibir avisos de finalización."))
-                .child(button("dot-connect", "Conectar Dot", true, |s| s.connections.draft = Some(Draft::default()))),
+                .child(button("dot-connect", "Conectar Dot", true, |s| {
+                    s.connections.draft = Some(Draft { port: TextEdit::new("49211"), ..Draft::default() });
+                })),
         });
     }
     let route = match transport.mode {
@@ -466,6 +483,9 @@ pub(super) fn view(state: &State) -> El {
         .child(detail(format!("Workspace local · {}", transport.workspace)))
         .child(detail(format!("Alcance · {}", transport.scope)))
         .child(detail(if transport.authorized { "Dot · autorizado" } else { "Dot · sin autorización vigente" }));
+    if let Some(destination) = &transport.destination {
+        overview = overview.child(show_destination(destination));
+    }
     if let Some(resource) = &transport.resource {
         overview = overview.child(detail(format!("URL MCP · {resource}")));
     }
