@@ -68,7 +68,7 @@ export async function oauth(config, vault, report = ()=>{}) {
   }
 }
 
-function deliveryGuard({key, secureBearer, grants, accessEntry, introspect, config, grant, report}) {
+function deliveryGuard({key, permit, report}) {
   return createServer(async (req,res)=>{
     if (req.method !== 'POST' || req.url !== '/permit' || Number(req.headers['content-length']) > 1024) {
       res.writeHead(403).end()
@@ -82,10 +82,7 @@ function deliveryGuard({key, secureBearer, grants, accessEntry, introspect, conf
       }
       const id = JSON.parse(body).grant
       if (!/^[a-f0-9]{64}$/.test(id)) throw Error()
-      const credential = secureBearer ?? grants.get(id) ?? await accessEntry(id).getPassword()
-      if (!credential) throw Error()
-      const claims = await introspect(credential)
-      if (!authorized(claims, config) || grant(claims) !== id) {
+      if (!await permit(id)) {
         report('denied')
         res.writeHead(403).end()
         return
@@ -93,6 +90,52 @@ function deliveryGuard({key, secureBearer, grants, accessEntry, introspect, conf
       res.end(createHmac('sha256',key).update(body).digest('hex'))
     } catch { res.writeHead(503).end() }
   })
+}
+
+function accessEntryName(mode, config, id) {
+  return 'access-'+digest(JSON.stringify([
+    mode, config.issuer, config.clientId, config.introspectionClient, config.resource, config.subject, id
+  ]))
+}
+
+async function withdrawGrant(port, key, id) {
+  if (!/^[a-f0-9]{64}$/.test(id)) throw Error('Invalid saved grant')
+  const response = await fetch('http://127.0.0.1:'+port+'/revoke-grant', {
+    ...strict(),method:'POST',headers:{authorization:'Bearer '+key,'content-type':'application/json'},
+    body:JSON.stringify({grant:id})
+  })
+  if (!response.ok || (await response.json()).revoked !== true) throw Error('Core did not confirm revocation')
+}
+
+// Run in a fresh process after stopping ingress. Every step is repeatable;
+// keep the grant marker until the core and credential store have both finished.
+export async function cleanupRevocation({directory,port,key}, config, vault) {
+  const {mode,generation} = config
+  if (!['open','https','secure'].includes(mode) || !/^[a-f0-9]{32}$/.test(generation)) throw Error()
+  const grantEntry = vault('grant-'+generation)
+  const id = await grantEntry.getPassword()
+  if (id != null) await withdrawGrant(port,key,id)
+  if (mode === 'secure') {
+    await vault('secure-'+generation).deletePassword()
+  } else {
+    let resource
+    if (mode === 'open') {
+      try { resource = 'https://'+await readFile(join(directory,'published-host'),'utf8')+'/mcp' }
+      catch (error) { if (error.code !== 'ENOENT' || id != null) throw error }
+    } else {
+      const {validateResource} = await import('./byo.js')
+      // Derive the stored name even for a disposable trial. No probe runs here.
+      try { resource = validateResource(config.resource,config.resource) }
+      catch (error) { if (id != null) throw error }
+    }
+    if (resource) {
+      const {issuerEntryName} = await import('./issuer.js')
+      const issuer = new URL(resource).origin
+      if (id != null) await vault(accessEntryName(mode,{resource,issuer,clientId:'chatgpt',subject:'local-owner'},id)).deletePassword()
+      await vault(issuerEntryName(resource,generation)).deletePassword()
+    }
+  }
+  if (id != null) await grantEntry.deletePassword()
 }
 
 export async function start({directory,mode,port,key,guardPort,trialResource}, config, vault, report, create) {
@@ -104,25 +147,19 @@ export async function start({directory,mode,port,key,guardPort,trialResource}, c
   let issuer, probe, nonce, lastGrant
   const controls = {}
   const grantEntry = () => vault('grant-'+generation)
+  let grantWork = Promise.resolve()
+  function serializeGrant(operation) {
+    const result = grantWork.then(operation)
+    grantWork = result.catch(()=>{})
+    return result
+  }
   async function forget() {
     const id = lastGrant ?? await grantEntry().getPassword()
     if (!id) return
-    const response = await fetch('http://127.0.0.1:'+port+'/revoke-grant', {
-      ...strict(),method:'POST',headers:{authorization:'Bearer '+key,'content-type':'application/json'},
-      body:JSON.stringify({grant:id})
-    })
-    if (!response.ok) throw Error()
+    await withdrawGrant(port,key,id)
     if (!secure) await accessEntry(id).deletePassword()
     await grantEntry().deletePassword()
-    grants.delete(id)
     lastGrant = undefined
-  }
-  if (managed) controls.revoke = async()=>{
-    gateway.close()
-    gateway.closeAllConnections()
-    await forget()
-    if (secure) await vault('secure-'+generation).deletePassword()
-    else await issuer.clear()
   }
   const secure = mode === 'secure'
   let client
@@ -171,7 +208,7 @@ export async function start({directory,mode,port,key,guardPort,trialResource}, c
     if (managed) {
       const {createIssuer} = await import('./issuer.js')
       issuer = await createIssuer({config,vault,report:status=>{
-        if (status === 'revoked') forget().catch(()=>report('cleanup_pending'))
+        if (status === 'revoked') serializeGrant(forget).catch(()=>report('cleanup_pending'))
         report(status)
       }})
       if (issuer.active()) report('authorized')
@@ -184,18 +221,29 @@ export async function start({directory,mode,port,key,guardPort,trialResource}, c
 
   const grant = claims => digest(JSON.stringify([mode,config.resource,config.issuer,config.subject,config.clientId,claims.grant_id]))
   const grants = new Map()
-  const accessEntry = id => vault('access-'+digest(JSON.stringify([
-    mode, config.issuer, config.clientId, config.introspectionClient, config.resource, config.subject, id
-  ])))
-  const guard = deliveryGuard({key, secureBearer, grants, accessEntry, introspect, config, grant, report})
+  const accessEntry = id => vault(accessEntryName(mode,config,id))
+  const permit = async id => {
+    if (issuer) {
+      const liveId = await issuer.grantId()
+      return liveId !== undefined && grant({grant_id:liveId}) === id
+    }
+    const credential = secureBearer ?? grants.get(id) ?? await accessEntry(id).getPassword()
+    if (!credential) throw Error()
+    const claims = await introspect(credential)
+    return authorized(claims, config) && grant(claims) === id
+  }
+  const guard = deliveryGuard({key, permit, report})
   await listen(guard,guardPort)
   const gateway = ingress(config, introspect, async (request,version,claims,token)=>{
     const id = grant(claims)
-    if (managed && lastGrant !== id) {
+    if (managed) await serializeGrant(async()=>{
+      if (lastGrant === id) return
+      const saved = lastGrant ?? await grantEntry().getPassword()
+      if (saved != null && saved !== id) await forget()
       await grantEntry().setPassword(id)
       lastGrant = id
-    }
-    if (!secure && grants.get(id) !== token) {
+    })
+    if (!secure && !managed && grants.get(id) !== token) {
       await accessEntry(id).setPassword(token)
       grants.set(id,token)
     }

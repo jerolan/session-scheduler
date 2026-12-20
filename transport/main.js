@@ -1,4 +1,3 @@
-import { create } from '@opentunnel/client'
 import { execFile } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { readFile } from 'node:fs/promises'
@@ -6,7 +5,7 @@ import { join, dirname, basename } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
 import { AsyncEntry } from '@napi-rs/keyring'
-import { start, credentialName, oauth, openIssuer } from './service.js'
+import { start, cleanupRevocation, credentialName, oauth, openIssuer } from './service.js'
 
 const account = (directory, name) => createHash('sha256').update(directory).digest('hex')+'-'+name
 if (process.argv[2] === '--entry') {
@@ -40,13 +39,26 @@ if (process.argv[2] === '--entry') {
 
 function run() {
   const input = createInterface({input:process.stdin})
-  let service, revoking
+  let service, cleaning
   input.once('close',async()=>{
-    try { await revoking; await service?.close() } finally { process.exit(0) }
+    if (!cleaning) {
+      try { await service?.close() } finally { process.exit(0) }
+    }
   })
   input.once('line',async line=>{
     try {
       const args = JSON.parse(line)
+      cleaning = args.cleanup === true
+      const vault = name => new AsyncEntry('Session Scheduler',account(args.directory,name))
+      if (cleaning) {
+        const settings = JSON.parse(await readFile(join(args.directory,'access.json'),'utf8'))
+        if (settings.revoked !== true || settings.cleanup?.generation !== args.generation) throw Error()
+        await cleanupRevocation(args,settings.cleanup,vault)
+        console.log('cleanup_complete '+args.generation)
+        input.close()
+        process.stdin.pause()
+        return
+      }
       const settings = JSON.parse(await readFile(join(args.directory,args.managed?'access.json':'connection.json'),'utf8'))
       const config = args.managed ? settings.connection : settings[args.mode]
       if (args.managed && (settings.revoked || config.mode!==args.mode || !/^[a-f0-9]{32}$/.test(config.generation))) throw Error()
@@ -56,12 +68,11 @@ function run() {
         dirname(args.directory) === tmpdir() && /^scheduler-cloudflare-[a-f0-9]{32}$/.test(basename(args.directory)) &&
         Array.isArray(settings.workspaces) && settings.workspaces.length === 0 && !settings.start && !settings.continue && !settings.answer
       args.trialResource = trial ? process.env.SCHEDULER_DESKTOP_TRIAL_HTTPS : undefined
-      const vault = name => new AsyncEntry('Session Scheduler',account(args.directory,name))
+      const create = args.mode === 'open' ? (await import('@opentunnel/client')).create : undefined
       service = await start(args,config,vault,status=>console.log(status),create)
       input.on('line',async message=>{
         try {
           const {action,handle} = JSON.parse(message)
-          if (action==='revoke') { revoking = service.revoke(); return await revoking }
           if (action==='check') return await service.check?.()
           if (action==='copy' && args.managed && args.mode==='secure' && process.platform==='win32') {
             const value = await vault('secure-'+config.generation).getPassword()
@@ -81,8 +92,15 @@ function run() {
         process.exit(1)
       }
     } catch {
-      console.log('configuration_failed')
-      process.exit(1)
+      if (cleaning) {
+        console.log('cleanup_failed')
+        input.close()
+        process.stdin.pause()
+        process.exitCode = 1
+      } else {
+        console.log('configuration_failed')
+        process.exit(1)
+      }
     }
   })
 }
