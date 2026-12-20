@@ -65,18 +65,28 @@ try {
     @{workspaces=@();connection=@{mode='https';generation=$generation;port=$port;resource=$resource}}|ConvertTo-Json -Depth 4|Set-Content "$trial/access.json" -Encoding utf8NoBOM
     $reservation.Stop()
     foreach ($run in 1,2) {
+        # Windows HTTP and Node's DNS resolver can see a new Quick Tunnel at different times.
+        # Wait for the packaged runtime to resolve IPv4; never substitute an address for the probe.
+        $step="Quick Tunnel DNS $run"
+        $until=[datetime]::UtcNow.AddSeconds(90)
+        do {
+            & "$Install/node.exe" -e "require('node:dns').resolve4(process.argv[1],(error,addresses)=>{process.exitCode=error||!addresses.length?1:0})" ([uri]$origin).Host
+            if (!$LASTEXITCODE) {break}
+            Start-Sleep -Seconds 3
+        } while ([datetime]::UtcNow -lt $until)
+        if ($LASTEXITCODE) {throw 'No Quick Tunnel IPv4 record in the packaged runtime'}
         $step="launch $run"
         $window=Start-Process "$Install/scheduler-desktop.exe" -PassThru
         Button connections
         $step="public challenge $run"
         $end=[datetime]::UtcNow.AddSeconds(55)
         do {
-            try {$r=PublicRequest '/mcp' POST '{}'} catch {$r=$null}
+            try {$r=PublicRequest '/mcp' POST '{}'} catch {$r=$null; $reason=$_.Exception.InnerException.GetType().Name}
             if ($r.StatusCode -eq 401) {break}
             if ($tunnel.HasExited) {throw 'Tunnel exited'}
             Start-Sleep -Seconds 2
         } while ([datetime]::UtcNow -lt $end)
-        if ($r.StatusCode -ne 401 -or !([string]$r.Headers['WWW-Authenticate']).Contains("$origin/.well-known/oauth-protected-resource/mcp")) {throw 'Challenge failed'}
+        if ($r.StatusCode -ne 401 -or !([string]$r.Headers['WWW-Authenticate']).Contains("$origin/.well-known/oauth-protected-resource/mcp")) {Write-Output "Challenge error: $reason"; throw 'Challenge failed'}
         $step="public boundaries $run"
         foreach ($path in '/sessions','/doctor','/revoke-grant') {
             if ((PublicRequest $path POST '{}').StatusCode -ne 404) {throw 'Private endpoint exposed'}
