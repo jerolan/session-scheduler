@@ -57,6 +57,7 @@ struct Draft {
     workspace: TextEdit,
     resource: TextEdit,
     platform_workspace: TextEdit,
+    association_confirmed: bool,
     port: TextEdit,
     ready_port: TextEdit,
     start: bool,
@@ -259,7 +260,8 @@ fn draft_form(draft: &Draft, error: Option<&str>) -> El {
 }
 
 fn review(state: &mut State) {
-    if let Some(draft) = &state.connections.draft {
+    if let Some(draft) = &mut state.connections.draft {
+        draft.association_confirmed = false;
         match draft.config() {
             Ok(config) => {
                 state.connections.review = Some(config);
@@ -291,17 +293,24 @@ fn confirm_publication(config: &Value, draft: &Draft) -> El {
             .child(detail(format!("URL MCP · {}", draft.resource.text.trim())))
             .child(detail(format!("Destino MCP local · http://127.0.0.1:{}/mcp", config["port"]))),
         Route::Secure => panel
-            .child(detail(format!("Workspace autorizado en Platform · {}", draft.platform_workspace.text.trim())))
-            .child(detail(format!("Puerto MCP · {} · Readiness · {}", config["port"], config["readyPort"]))),
+            .child(detail(format!("Workspace de ChatGPT · {}", draft.platform_workspace.text.trim())))
+            .child(detail(format!("Puerto MCP · {} · Readiness · {}", config["port"], config["readyPort"])))
+            .child(note("En Platform, abre el túnel que usa este cliente y comprueba que el workspace indicado figure en ChatGPT workspaces. El estado del cliente no confirma esa asociación."))
+            .child(toggle("dot-confirm-association", "Verifiqué la asociación en Platform", draft.association_confirmed,
+                |d| d.association_confirmed = !d.association_confirmed)),
     };
     panel.child(note("Publicar habilita la ruta remota. Dot todavía debe autorizarse."))
         .child(row().gap(8.0)
-            .child(button("dot-publish", "Publicar", true, publish))
+            .child(button("dot-publish", "Publicar", true, publish)
+                .disabled(draft.route == Route::Secure && !draft.association_confirmed))
             .child(button("dot-edit-draft", "Volver", false, |s| s.connections.review = None))
             .child(button("dot-cancel-draft", "Cancelar", false, |s| s.connections = Setup::default())))
 }
 
 fn publish(state: &mut State) {
+    if state.connections.draft.as_ref().is_some_and(|d| d.route == Route::Secure && !d.association_confirmed) {
+        return;
+    }
     if state.rows.is_err() {
         state.connections.feedback = Some("El servicio local no responde. Pulsa Actualizar antes de publicar.");
         state.connections.review = None;
