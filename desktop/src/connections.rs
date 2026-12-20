@@ -1,4 +1,4 @@
-use crate::{State, button, button_face, label, muted, transport::Transport};
+use crate::{State, button, button_face, label, list, muted, transport::Transport};
 use rune::{El, TextEdit, Tx, col, row, text, text_input};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -371,59 +371,33 @@ pub(super) fn pending_consent(state: &State, handle: &str) -> El {
                 .on_press(move |s: &mut State| consent(s, &rejected_handle, false))))
 }
 
-fn authorization(transport: &Transport) -> El {
-    let mut panel = card("dot-authorization", "Autorizar Dot");
-    if transport.mode == "secure" {
-        panel = panel.child(note("En Platform, comprueba que el túnel esté asociado al workspace de ChatGPT."))
-            .child(note("Configura el cliente del túnel con el destino local y el bearer MCP. En ChatGPT, añade Session Scheduler y selecciona ese túnel."))
-            .child(button("dot-copy-bearer", "Copiar bearer MCP", false, |s| {
-                if let Some(server) = s.server.as_mut() {
-                    server.transport.copy_bearer();
-                }
-            }));
-    } else if let Some(resource) = &transport.resource {
-        panel = panel.child(note("En ChatGPT, añade Session Scheduler con esta URL y autenticación OAuth. Habilita la app en Dot y autorízala desde ChatGPT."))
-            .child(detail(resource));
-        let resource = resource.clone();
-        panel = panel.child(button_face("dot-copy-url", "Copiar URL MCP", false)
-            .on_press(move |_: &mut State, tx: &mut Tx| tx.copy(resource.clone())));
-    } else {
-        return panel.child(note("Esperando la URL MCP…"));
+/// One settings row: title and description on the left, status or action on the right.
+fn setting(key: &'static str, title: &'static str, lines: Vec<El>, trailing: Option<El>) -> El {
+    let k = rune_theme_opencode::kit(true);
+    let mut info = col().grow(1.0).gap(3.0)
+        .child(text(title).font(k.ty.ui_medium).color(k.c.text_base));
+    for line in lines {
+        info = info.child(line);
     }
-    panel = panel.child(button_face("dot-chatgpt", "Abrir ChatGPT", true)
-        .on_press(|_: &mut State, tx: &mut Tx| {
-            let _ = tx.open_url("https://chatgpt.com/plugins");
-        }));
-    if !transport.registration.is_empty() {
-        panel = panel.child(note(transport.registration));
+    let row = row().key(key).w_full().padding(14.0).gap(16.0).center_y().child(info);
+    match trailing {
+        Some(trailing) => row.child(trailing),
+        None => row,
     }
-    if transport.mode != "secure" {
-        panel = panel.child(note("La solicitud para aprobar aparecerá arriba cuando inicies la autorización."));
-    }
-    panel
 }
 
-fn verification(state: &State, transport: &Transport) -> El {
-    let reading = if transport.verified { "Comprobada" } else { "Pendiente de comprobar" };
-    let mut panel = card("dot-verification", "Verificar la conexión")
-        .child(detail(format!("Lectura MCP · {reading}")))
-        .child(note(transport.access))
-        .child(detail(format!("Suscripción · {}", transport.subscription)));
-    if let Some(receipt) = state.rows.as_ref().ok().and_then(|snapshot| snapshot.receipt.as_ref()) {
-        panel = panel.child(detail("Última entrega registrada en este equipo · puede pertenecer a otra autorización. Compara estos identificadores con el aviso recibido en Dot."))
-            .child(note(format!("Sesión · {}", receipt.session_id)))
-            .child(note(format!("Turno · {}", receipt.turn_id)))
-            .child(note(format!("Evento · {}", receipt.event_id)));
-    } else {
-        panel = panel.child(detail("Entrega de eventos · sin acuse registrado"));
-    }
-    if !transport.verified {
-        panel = panel.child(note("Pide a Dot que liste las sesiones para comprobar la lectura."));
-    }
-    if state.rows.as_ref().ok().and_then(|s| s.receipt.as_ref()).is_none() {
-        panel = panel.child(note("Pide a Dot que se suscriba a turn.completed y confirme el aviso tras un turno de prueba."));
-    }
-    panel
+fn line(value: impl Into<String>) -> El {
+    let k = rune_theme_opencode::kit(true);
+    text(value.into()).font(k.ty.text_small).color(k.c.text_muted).w_full().wrap()
+}
+
+fn badge(value: &'static str, good: bool) -> El {
+    let k = rune_theme_opencode::kit(true);
+    text(value).font(k.ty.ui_medium).color(if good { k.c.success.fg } else { k.c.warning.fg })
+}
+
+fn copy(id: &'static str, value: String) -> El {
+    button_face(id, "Copiar", false).on_press(move |_: &mut State, tx: &mut Tx| tx.copy(value.clone()))
 }
 
 fn revoke(state: &mut State) {
@@ -434,45 +408,23 @@ fn revoke(state: &mut State) {
     state.refresh();
 }
 
-fn manage(state: &State, transport: &Transport) -> El {
-    let mut panel = card("dot-management", "Administrar conexión");
-    if state.connections.confirm_revoke {
-        panel = panel.child(note("Se corta el acceso de Dot y se cancelan los avisos pendientes. El historial local y tu túnel externo se conservan."))
-            .child(row().gap(8.0)
-                .child(button("dot-revoke", "Confirmar revocación", true, revoke))
-                .child(button("dot-keep", "Volver", false, |s| s.connections.confirm_revoke = false)));
-    } else {
-        let mut actions = row().gap(8.0).child(button("dot-retry", "Reintentar ruta", false, |s| {
-            if let Some(server) = s.server.as_mut() {
-                server.transport.retry();
-            }
-            s.refresh();
-        }));
-        actions = if transport.authorized {
-            actions.child(button("dot-revoke-review", "Revocar acceso", false, |s| s.connections.confirm_revoke = true))
-        } else {
-            actions.child(button("dot-cancel-publication", "Cancelar conexión", false, revoke))
-        };
-        panel = panel.child(actions);
-    }
-    panel
-}
-
 fn has_publication(transport: &Transport) -> bool {
     !transport.mode.is_empty() && transport.phase != "revoked"
 }
 
-pub(super) fn view(state: &State) -> El {
-    let status = if state.rows.is_ok() { "En línea" } else { "No disponible" };
-    let mut overview = card("dot-overview", "Estado de la conexión").child(detail(format!("Servicio local · {status}")));
-    let Some(server) = &state.server else {
-        if let Err(message) = &state.rows {
-            overview = overview.child(note(*message));
-        }
-        return overview;
-    };
-    let transport = &server.transport;
-    overview = overview.child(detail(format!("Estado de la ruta · {}", transport.tunnel)));
+fn route_title(mode: &str) -> &str {
+    match mode {
+        "open" => Route::Open.title(),
+        "https" => Route::Https.title(),
+        "secure" => Route::Secure.title(),
+        mode => mode,
+    }
+}
+
+fn route(state: &State, transport: &Transport) -> El {
+    let published = has_publication(transport);
+    let mut lines = vec![line(if published { route_title(transport.mode) } else { "Solo local" })];
+    lines.push(line(format!("Túnel · {}", transport.tunnel)));
     let phase = match transport.phase.as_str() {
         "publishing" => Some("Comprobando la publicación"),
         "failed" => Some("La comprobación de la ruta falló"),
@@ -480,53 +432,169 @@ pub(super) fn view(state: &State) -> El {
         _ => None,
     };
     if let Some(phase) = phase {
-        overview = overview.child(detail(phase).key("dot-phase"));
+        lines.push(line(phase).key("dot-phase"));
     }
     if let Some(message) = transport.notice {
-        overview = overview.child(note(message).key("dot-feedback"));
+        lines.push(line(message).key("dot-feedback"));
     }
-    let content = col().w_full().gap(12.0);
-    if transport.phase == "cleanup_pending" {
-        return content.child(overview).child(button("dot-retry-cleanup", "Reintentar limpieza", false, |s| {
+    let action = if transport.phase == "cleanup_pending" {
+        Some(button_face("dot-retry-cleanup", "Reintentar limpieza", false).on_press(|s: &mut State| {
             if let Some(server) = s.server.as_mut() {
                 server.transport.retry();
             }
+        }))
+    } else if published {
+        Some(button("dot-retry", "Reintentar ruta", false, |s| {
+            if let Some(server) = s.server.as_mut() {
+                server.transport.retry();
+            }
+            s.refresh();
+        }))
+    } else if state.connections.draft.is_none() {
+        lines.push(line("Conecta Dot para leer sesiones del workspace que elijas y recibir avisos de finalización."));
+        Some(button("dot-connect", "Conectar Dot", true, |s| {
+            s.connections.draft = Some(Draft { port: TextEdit::new("49211"), ..Draft::default() });
+        }))
+    } else {
+        None
+    };
+    setting("dot-route", "Acceso remoto", lines, action)
+}
+
+fn mcp_url(transport: &Transport) -> El {
+    if transport.mode == "secure" {
+        return setting("dot-bearer", "Bearer MCP", vec![
+            line("Configura el cliente del túnel con el destino local y el bearer MCP."),
+        ], Some(button("dot-copy-bearer", "Copiar", false, |s| {
+            if let Some(server) = s.server.as_mut() {
+                server.transport.copy_bearer();
+            }
+        })));
+    }
+    match &transport.resource {
+        Some(resource) => setting("dot-url", "URL MCP", vec![line(resource.clone())],
+            Some(copy("dot-copy-url", resource.clone()))),
+        None => setting("dot-url", "URL MCP", vec![line("Esperando la URL MCP…")], None),
+    }
+}
+
+fn dot(state: &State, transport: &Transport) -> El {
+    let mut lines = vec![line(if transport.authorized { "Autorizado" } else { "Sin autorizar" })];
+    if !transport.authorized && transport.consent.is_none() {
+        lines.push(line(if transport.mode == "secure" {
+            "En Platform, comprueba que el túnel esté asociado al workspace de ChatGPT. En ChatGPT, añade Session Scheduler y selecciona ese túnel."
+        } else {
+            "En ChatGPT, añade Session Scheduler con la URL MCP y autenticación OAuth. La solicitud para aprobar aparecerá arriba."
         }));
     }
-    if !has_publication(transport) {
-        overview = overview.child(detail("Solo local"));
-        return content.child(overview).child(match (&state.connections.draft, &state.connections.review) {
-            (Some(draft), Some(config)) => confirm_publication(config, draft),
-            (Some(draft), None) => draft_form(draft, state.connections.feedback),
-            _ => card("dot-local", "Dot")
-                .child(note("Conecta Dot para leer sesiones del workspace que elijas y recibir avisos de finalización."))
-                .child(button("dot-connect", "Conectar Dot", true, |s| {
-                    s.connections.draft = Some(Draft { port: TextEdit::new("49211"), ..Draft::default() });
-                })),
+    if !transport.registration.is_empty() {
+        lines.push(line(transport.registration));
+    }
+    if let Some(message) = state.connections.feedback {
+        lines.push(line(message).key("dot-action-feedback"));
+    }
+    let action = (!transport.authorized).then(|| {
+        button_face("dot-chatgpt", "Abrir ChatGPT", true).on_press(|_: &mut State, tx: &mut Tx| {
+            let _ = tx.open_url("https://chatgpt.com/plugins");
+        })
+    });
+    setting("dot-authorization", "Dot", lines, action)
+}
+
+fn delivery(state: &State, transport: &Transport) -> Vec<El> {
+    let snapshot = state.rows.as_ref().ok();
+    let mut rows = vec![
+        setting("dot-reading", "Lectura MCP", {
+            let mut lines = vec![line(transport.access)];
+            if !transport.verified {
+                lines.push(line("Pide a Dot que liste las sesiones para comprobar la lectura."));
+            }
+            lines
+        }, Some(badge(if transport.verified { "Comprobada" } else { "Pendiente" }, transport.verified))),
+        setting("dot-subscription", "Suscripción", vec![line(transport.subscription)], None),
+    ];
+    let mut lines = Vec::new();
+    if let Some(snapshot) = snapshot {
+        lines.push(line(snapshot.delivery()));
+        lines.push(line(format!("Último aviso confirmado en Dot · {}", snapshot.confirmed_event())));
+        match &snapshot.receipt {
+            Some(receipt) => {
+                lines.push(line("Último acuse en este equipo · puede pertenecer a otra autorización. Compara con el aviso recibido en Dot."));
+                lines.push(line(format!("Sesión · {}", receipt.session_id)));
+                lines.push(line(format!("Turno · {}", receipt.turn_id)));
+                lines.push(line(format!("Evento · {}", receipt.event_id)));
+            }
+            None => lines.push(line("Pide a Dot que se suscriba a turn.completed y confirme el aviso tras un turno de prueba.")),
+        }
+    }
+    rows.push(setting("dot-delivery", "Entrega de eventos", lines, None));
+    rows
+}
+
+fn manage(state: &State, transport: &Transport) -> El {
+    if state.connections.confirm_revoke {
+        return setting("dot-management", "Revocar acceso", vec![
+            line("Se corta el acceso de Dot y se cancelan los avisos pendientes. El historial local y tu túnel externo se conservan."),
+        ], Some(row().gap(8.0)
+            .child(button("dot-keep", "Volver", false, |s| s.connections.confirm_revoke = false))
+            .child(button("dot-revoke", "Confirmar", true, revoke))));
+    }
+    if transport.authorized {
+        setting("dot-management", "Revocar acceso", vec![line("Corta el acceso de Dot. Conserva el historial local.")],
+            Some(button("dot-revoke-review", "Revocar", false, |s| s.connections.confirm_revoke = true)))
+    } else {
+        setting("dot-management", "Cancelar conexión", vec![line("Retira la publicación antes de autorizar a Dot.")],
+            Some(button("dot-cancel-publication", "Cancelar", false, revoke)))
+    }
+}
+
+pub(super) fn view(state: &State) -> El {
+    let service = match &state.rows {
+        Ok(snapshot) => setting("service", "Servicio local", vec![
+            line(format!("Lectura autenticada · {} sesiones en el registro", snapshot.sessions.len())),
+        ], Some(badge("Operativo", true))),
+        Err(message) => setting("service", "Servicio local", vec![line(*message)], Some(badge("No disponible", false))),
+    };
+    let mut rows = vec![service];
+    let Some(server) = &state.server else {
+        return list("connection", rows);
+    };
+    if let Ok(snapshot) = &state.rows {
+        if let Some(agents) = snapshot.agents() {
+            rows.push(setting("agents", "Agentes disponibles", vec![line(agents)], None));
+        }
+        rows.push(setting("permissions", "Permisos de Dot", vec![line(snapshot.dot_permissions())], None));
+    }
+    let transport = &server.transport;
+    rows.push(route(state, transport));
+    let published = has_publication(transport) && transport.phase != "cleanup_pending";
+    if published {
+        rows.push(setting("dot-workspace", "Workspace local", vec![
+            line(transport.workspace.clone()),
+            line(format!("Alcance · {}", transport.scope)),
+        ], None));
+        rows.push(mcp_url(transport));
+        if !transport.authorized
+            && transport.consent.is_none()
+            && let Some(destination) = &transport.destination
+        {
+            rows.push(setting("dot-target", "Destino MCP local", vec![line(destination.clone())],
+                Some(copy("dot-copy-target", destination.clone()))));
+        }
+        rows.push(dot(state, transport));
+        if transport.authorized {
+            rows.extend(delivery(state, transport));
+        }
+        rows.push(manage(state, transport));
+    }
+    let mut content = col().w_full().gap(12.0).child(list("connection", rows));
+    if !has_publication(transport)
+        && let Some(draft) = &state.connections.draft
+    {
+        content = content.child(match &state.connections.review {
+            Some(config) => confirm_publication(config, draft),
+            None => draft_form(draft, state.connections.feedback),
         });
     }
-    let route = match transport.mode {
-        "open" => Route::Open.title(),
-        "https" => Route::Https.title(),
-        "secure" => Route::Secure.title(),
-        mode => mode,
-    };
-    overview = overview
-        .child(detail(format!("Ruta · {route}")))
-        .child(detail(format!("Workspace local · {}", transport.workspace)))
-        .child(detail(format!("Alcance · {}", transport.scope)))
-        .child(detail(if transport.authorized { "Dot · autorizado" } else { "Dot · sin autorizar" }));
-    if let Some(message) = state.connections.feedback {
-        overview = overview.child(note(message).key("dot-action-feedback"));
-    }
-    let mut content = content.child(overview);
-    if transport.authorized {
-        content = content.child(verification(state, transport));
-    } else if transport.consent.is_none() {
-        if let Some(destination) = &transport.destination {
-            content = content.child(show_destination(destination));
-        }
-        content = content.child(authorization(transport));
-    }
-    content.child(manage(state, transport))
+    content
 }

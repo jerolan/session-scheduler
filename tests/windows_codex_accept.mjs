@@ -139,8 +139,8 @@ async function run() {
   })
   stage = 'Rune history'
   const tree = join(profile, 'history.json')
-  const view = await windowsView(desktop, env, tree, 'history')
-  for (const label of ['Historial', basename(workspace), ids.session_id, 'completed', 'end_turn'])
+  const view = await windowsView(desktop, env, tree, 'archived')
+  for (const label of ['Mostrar archivadas', basename(workspace), ids.session_id, 'completed', 'end_turn'])
     assert.ok(view.includes(label))
   stage = 'restored turn'
   await withCore(async tool => {

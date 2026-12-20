@@ -65,6 +65,7 @@ fn start_local_reader(
                             "workspace": s["workspace"], "agent": s["agent"],
                             "status": s["status"], "stop_reason": s["stop_reason"],
                             "archived": s["archived"] == true,
+                            "created_at": s["created_at"],
                         });
                         if crate::access::scoped(){
                             row["messages"]=s["messages"].as_array().cloned().map(Value::Array).unwrap_or_else(||Value::Array(s["history"].as_array().into_iter().flatten().map(|m|json!({"author":if m["role"]=="agent" {"Agent"}else{"User"},"text":m["text"]})).collect()));

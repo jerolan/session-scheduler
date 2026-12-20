@@ -81,7 +81,7 @@ try {
   if (process.argv.includes('--doctor')) {
     readyStatus = 503
     const offline = await windowsView(resolve('scheduler-desktop.exe'), env,
-      join(directory,'offline.json'), 'doctor', ['refresh'])
+      join(directory,'offline.json'), 'connections', ['refresh'])
     assert.ok(offline.includes('Túnel · Revisa la conexión del túnel'))
     assert.ok(!offline.includes('Solicitud MCP autorizada'))
     readyStatus = 200
@@ -142,9 +142,9 @@ try {
   }
   if (before) {
     const tree = join(directory,'history.json')
-    const view = await windowsView(resolve('scheduler-desktop.exe'), env, tree, 'history')
+    const view = await windowsView(resolve('scheduler-desktop.exe'), env, tree, 'archived')
     assert.doesNotMatch(view,/Remember blue plum|Remembered\./)
-    for (const label of ['Historial','Orchard','Archivada',before.session_id,'completed','end_turn']) {
+    for (const label of ['Mostrar archivadas','Orchard','Archivada',before.session_id,'completed','end_turn']) {
       assert.ok(view.includes(label),'Missing archived trial metadata')
     }
     console.log('PASS: restored authenticated route and archived trial history',directory)

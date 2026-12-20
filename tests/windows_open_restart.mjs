@@ -40,7 +40,7 @@ try {
   for (const run of [1,2]) {
     const actions = run === 1 ? ['open','refresh'] : ['refresh']
     const view = await windowsView(join(app,'scheduler-desktop.exe'), options.env,
-      join(root,run+'.json'), 'doctor', actions)
+      join(root,run+'.json'), 'connections', actions)
     assert.equal(await readFile(join(profile,'route'),'utf8'),'open')
     assert.ok(view.includes('Túnel · Enlazado'))
     const address = view.match(/https:\/\/[a-f0-9-]+\.invalid\/mcp/)?.[0]

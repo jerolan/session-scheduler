@@ -37,9 +37,18 @@ impl SessionGuard<'_> {
         self.remember(id);
         self.records.get_mut(id)
     }
-    pub(crate) fn insert(&mut self, id: String, record: Value) -> Option<Value> {
+    pub(crate) fn insert(&mut self, id: String, mut record: Value) -> Option<Value> {
         self.remember(&id);
         crate::access::index(&record);
+        if record.get("created_at").is_none_or(Value::is_null) {
+            // Keep the first creation time when a caller replaces the record wholesale.
+            record["created_at"] = self
+                .records
+                .get(&id)
+                .and_then(|old| old.get("created_at").cloned())
+                .filter(|created| !created.is_null())
+                .unwrap_or_else(|| json!(chrono::Utc::now().to_rfc3339()));
+        }
         self.records.insert(id, record)
     }
     pub(crate) fn remove(&mut self, id: &str) -> Option<Value> {
@@ -180,6 +189,7 @@ fn registry_metadata(record: &Value) -> Value {
             "unavailable_reason",
             "question",
             "question_event_pending",
+            "created_at",
         ] {
             if let Some(value) = record.get(key) {
                 metadata[key] = value.clone();
@@ -195,7 +205,8 @@ fn registry_metadata(record: &Value) -> Value {
         "stop_reason": record["stop_reason"].as_str().filter(|reason| known_stop_reason(reason)),
         "opencode_managed": record["opencode_managed"],
         "archived": record["archived"], "unresolved_turn_ids": record["unresolved_turn_ids"],
-        "reconciliation": record["reconciliation"]
+        "reconciliation": record["reconciliation"],
+        "created_at": record["created_at"]
     })
 }
 fn save_registry(

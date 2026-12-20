@@ -13,18 +13,17 @@ $root = [IO.Directory]::CreateDirectory($EvidenceDir).FullName
 $env:SCHEDULER_DESKTOP_PROFILE = Join-Path $root 'profile'
 function Save-RuneView([string]$Scene, [string]$Executable = $DesktopExe) {
     $tree = Join-Path $root "$Scene.json"
-    $pane = if ($Scene -in 'sessions','history') { $Scene } else { 'doctor' }
+    $pane = if ($Scene -in 'sessions','archived') { $Scene } else { 'connections' }
     & "$PSScriptRoot/windows_view.ps1" -DesktopExe $Executable -Tree $tree -Scene $pane
     (Get-Content -Raw -LiteralPath $tree | ConvertFrom-Json) -join "`n"
 }
 $view = Save-RuneView sessions
 if (!$view.Contains('Sesiones') -or !$view.Contains('En línea')) { throw 'Scheduler unavailable' }
-if (!$view.Contains('Permisos de Dot ·')) { throw 'Missing Dot permissions in sessions view' }
 foreach ($expected in @($ExpectedSession, $ExpectedOutcome)) {
     if ($expected -and !$view.Contains($expected)) { throw 'Missing trial metadata' }
 }
-$history = Save-RuneView history
-if (!$history.Contains('Historial') -or ($ExpectedSession -and !$history.Contains($ExpectedSession))) {
+$history = Save-RuneView archived
+if (!$history.Contains('Mostrar archivadas') -or ($ExpectedSession -and !$history.Contains($ExpectedSession))) {
     throw 'Missing history after restart'
 }
 if ($ExpectedTurn) {
@@ -51,7 +50,8 @@ try {
 if (!$servers[0].WaitForExit(5000)) { throw 'Orphaned trial server' }
 $doctor = Save-RuneView doctor
 if (!$doctor.Contains('Operativo')) { throw 'Local read failed after restart' }
-if ($ExpectedLocalAcp -and $doctor -notmatch '(?m)Agentes disponibles · (?:[^\r\n]*, )?acp(?:, |\r?$)') {
+if (!$doctor.Contains('Permisos de Dot')) { throw 'Missing Dot permissions in the connection view' }
+if ($ExpectedLocalAcp -and $doctor -notmatch '(?m)^Agentes disponibles\r?\n(?:[^\r\n]*, )?acp(?:, |\r?$)') {
     throw 'Configured ACP provider is missing from diagnostics'
 }
 $env:SCHEDULER_DESKTOP_PROFILE = Join-Path $root 'connections-profile'

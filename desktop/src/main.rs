@@ -7,23 +7,23 @@ mod transport;
 
 use local::Local;
 use rune::{AppSpec, Cx, El, ScrollSpec, Tx, WakeKey, col, row, text};
-use snapshot::Snapshot;
-use std::path::Path;
+use snapshot::{Session, Snapshot};
 use transport::Transport;
+
+/// Sessions shown at once, newest first.
+const RECENT: usize = 20;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Pane {
     Sessions,
-    History,
-    Connections,
-    Doctor,
+    Connection,
 }
 
 struct State {
     pane: Pane,
     server: Option<Local>,
     rows: Result<Snapshot, &'static str>,
-    page: usize,
+    show_archived: bool,
     connections: connections::Setup,
     transport_wake: f64,
 }
@@ -34,7 +34,7 @@ impl State {
             pane: Pane::Sessions,
             server: None,
             rows: Err("Iniciando el servicio local"),
-            page: 0,
+            show_archived: false,
             connections: connections::Setup::default(),
             transport_wake: 0.0,
         };
@@ -43,7 +43,6 @@ impl State {
     }
 
     fn refresh(&mut self) {
-        self.page = 0;
         if !self.server.as_mut().is_some_and(Local::alive) {
             self.server = None;
             match Local::start() {
@@ -51,9 +50,7 @@ impl State {
                 Err(message) => {
                     self.rows = Err(message);
                     self.connections.sync_consent(None);
-                    if self.pane != Pane::Connections {
-                        self.pane = Pane::Doctor;
-                    }
+                    self.pane = Pane::Connection;
                     return;
                 }
             }
@@ -61,8 +58,8 @@ impl State {
         let server = self.server.as_mut().unwrap();
         self.rows = server.list();
         self.connections.sync_consent(server.transport.consent.as_deref());
-        if self.rows.is_err() && self.pane != Pane::Connections {
-            self.pane = Pane::Doctor;
+        if self.rows.is_err() {
+            self.pane = Pane::Connection;
         }
     }
 
@@ -126,10 +123,11 @@ fn button_face(id: &'static str, title: &'static str, selected: bool) -> El {
         .label(title)
         .focusable(true)
         .press_on_return()
-        .h(36.0)
+        .h(32.0)
         .px(12.0)
         .radius(6.0)
         .center_y()
+        .border(1.0, k.c.border_weak)
         .fill(if selected {
             k.c.surface_raised
         } else {
@@ -143,15 +141,52 @@ fn button(id: &'static str, title: &'static str, selected: bool, action: fn(&mut
     button_face(id, title, selected).on_press(action)
 }
 
+fn nav_item(id: &'static str, title: &'static str, selected: bool, pane: Pane) -> El {
+    let k = rune_theme_opencode::kit(true);
+    row()
+        .key(id)
+        .role("button")
+        .label(title)
+        .focusable(true)
+        .press_on_return()
+        .w_full()
+        .h(34.0)
+        .px(12.0)
+        .radius(6.0)
+        .center_y()
+        .fill(if selected { k.c.surface_raised } else { k.c.bg_base })
+        .hover(k.c.hover)
+        .child(label(title))
+        .on_press(move |s: &mut State| s.show(pane))
+}
+
+/// A bordered list whose rows are separated by hairlines, like a settings page.
+fn list(key: &'static str, rows: Vec<El>) -> El {
+    let k = rune_theme_opencode::kit(true);
+    let mut list = col()
+        .key(key)
+        .w_full()
+        .radius(10.0)
+        .border(1.0, k.c.border_weak)
+        .fill(k.c.surface_base);
+    for (index, item) in rows.into_iter().enumerate() {
+        if index > 0 {
+            list = list.child(col().w_full().h(1.0).fill(k.c.border_weak));
+        }
+        list = list.child(item);
+    }
+    list
+}
+
 fn view(state: &State, _: &mut Cx<State>) -> El {
     let k = rune_theme_opencode::kit(true);
     let online = state.rows.is_ok();
     let consent = state.server.as_ref().and_then(|server| server.transport.consent.as_deref());
     let nav = col()
-        .w(212.0)
+        .w(200.0)
         .h_full()
         .padding(18.0)
-        .gap(10.0)
+        .gap(6.0)
         .fill(k.c.bg_base)
         .child(
             text("Session Scheduler")
@@ -159,188 +194,138 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                 .color(k.c.text_base),
         )
         .child(
-            text(if online {
-                "Local · En línea"
-            } else {
-                "Sin conexión"
-            })
-            .font(k.ty.ui)
-            .color(if online {
-                k.c.success.fg
-            } else {
-                k.c.warning.fg
-            }),
+            text(if online { "Local · En línea" } else { "Sin conexión" })
+                .font(k.ty.ui)
+                .color(if online { k.c.success.fg } else { k.c.warning.fg }),
         )
-        .child(button(
-            "sessions",
-            "Sesiones",
-            state.pane == Pane::Sessions,
-            |s| s.show(Pane::Sessions),
-        ))
-        .child(button(
-            "history",
-            "Historial",
-            state.pane == Pane::History,
-            |s| s.show(Pane::History),
-        ))
-        .child(button(
+        .child(col().h(8.0))
+        .child(nav_item("sessions", "Sesiones", state.pane == Pane::Sessions, Pane::Sessions))
+        .child(nav_item(
             "connections",
-            if consent.is_some() { "Conexiones · Solicitud" } else { "Conexiones" },
-            state.pane == Pane::Connections,
-            |s| s.show(Pane::Connections),
-        ))
-        .child(button(
-            "doctor",
-            "Diagnóstico",
-            state.pane == Pane::Doctor,
-            |s| s.show(Pane::Doctor),
+            if consent.is_some() { "Conexión · Solicitud" } else { "Conexión" },
+            state.pane == Pane::Connection,
+            Pane::Connection,
         ));
     let title = match state.pane {
         Pane::Sessions => "Sesiones",
-        Pane::History => "Historial",
-        Pane::Connections => "Conexiones",
-        Pane::Doctor => "Diagnóstico",
+        Pane::Connection => "Conexión",
     };
-    let heading = row()
-        .w_full()
-        .center_y()
-        .child(
-            text(title)
-                .font(k.ty.body_medium)
-                .color(k.c.text_base)
-                .grow(1.0),
-        )
-        .child(button(
-            "refresh",
-            if online { "Actualizar" } else { "Reintentar" },
-            false,
-            State::refresh,
-        ));
-    let content = if state.pane == Pane::Connections {
-        let mut panel = col()
-            .grow(1.0)
-            .h_full()
-            .padding(24.0)
-            .gap(12.0)
-            .fill(k.c.surface_raised)
-            .child(heading);
-        if let Some(handle) = consent {
-            panel = panel.child(connections::pending_consent(state, handle));
-        }
-        panel.child(col().key("dot-scroll").w_full().grow(1.0)
-            .scroll(ScrollSpec::default())
-            .child(connections::view(state)))
-    } else {
-        session_content(state, heading)
+    let mut heading = row().w_full().center_y().gap(8.0).child(
+        text(title)
+            .font(k.ty.body_medium)
+            .color(k.c.text_base)
+            .grow(1.0),
+    );
+    if state.pane == Pane::Sessions && online {
+        heading = heading.child(archived_toggle(state.show_archived));
+    }
+    heading = heading.child(button(
+        "refresh",
+        if online { "Actualizar" } else { "Reintentar" },
+        false,
+        State::refresh,
+    ));
+    let mut panel = col()
+        .grow(1.0)
+        .h_full()
+        .padding(24.0)
+        .gap(12.0)
+        .fill(k.c.surface_raised)
+        .child(heading);
+    if state.pane == Pane::Connection
+        && let Some(handle) = consent
+    {
+        panel = panel.child(connections::pending_consent(state, handle));
+    }
+    let body = match state.pane {
+        Pane::Sessions => sessions(state),
+        Pane::Connection => connections::view(state),
     };
     row()
         .w_full()
         .h_full()
         .fill(k.c.bg_base)
         .child(nav)
-        .child(content)
+        .child(panel.child(col().key("pane-scroll").w_full().grow(1.0)
+            .scroll(ScrollSpec::default())
+            .child(body)))
 }
 
-fn session_content(state: &State, heading: El) -> El {
+fn archived_toggle(value: bool) -> El {
     let k = rune_theme_opencode::kit(true);
-    let mut content = col()
-        .grow(1.0)
-        .h_full()
-        .scroll(ScrollSpec::default())
-        .padding(24.0)
-        .gap(12.0)
-        .fill(k.c.surface_raised)
-        .child(heading);
-    match &state.rows {
+    row()
+        .key("show-archived")
+        .role("checkbox")
+        .label("Mostrar archivadas")
+        .checked(value)
+        .focusable(true)
+        .press_on_return()
+        .gap(6.0)
+        .h(32.0)
+        .px(10.0)
+        .radius(6.0)
+        .center_y()
+        .hover(k.c.hover)
+        .child(label(if value { "☑" } else { "☐" }))
+        .child(label("Mostrar archivadas"))
+        .on_press(|s: &mut State| s.show_archived = !s.show_archived)
+}
+
+fn sessions(state: &State) -> El {
+    let snapshot = match &state.rows {
         Err(message) => {
-            content = content
+            return col().w_full().gap(6.0)
                 .child(label("Servicio local no disponible"))
-                .child(muted(*message))
+                .child(muted(*message).w_full().wrap());
         }
-        Ok(snapshot) if state.pane == Pane::Doctor => {
-            content = content
-                .child(label("Servicio local de Session Scheduler"))
-                .child(text("Operativo").font(k.ty.ui_medium).color(k.c.success.fg))
-                .child(muted(format!(
-                    "Lectura autenticada · {} sesiones en el registro",
-                    snapshot.sessions.len()
-                )));
-            let server = state.server.as_ref().unwrap();
-            let transport = &server.transport;
-            content = content
-                .child(label(format!("Túnel · {}", transport.tunnel)).w_full().wrap())
-                .child(label(format!("MCP · {}", transport.access)).w_full().wrap())
-                .child(label(format!("Suscripción · {}", transport.subscription)).w_full().wrap());
-            if let Some(notice) = transport.notice {
-                content = content.child(muted(notice).w_full().wrap());
-            }
-            if let Some(url) = &transport.resource {
-                content = content.child(label(format!("URL MCP · {url}")).w_full().wrap());
-            }
-            if !transport.registration.is_empty() {
-                content = content.child(muted(transport.registration).w_full().wrap());
-            }
-            for line in snapshot.doctor() {
-                content = content.child(label(line).w_full().wrap());
-            }
-        }
-        Ok(snapshot) => {
-            content = content.child(muted(snapshot.dot_permissions()).w_full().wrap());
-            const PAGE: usize = 4;
-            let visible: Vec<_> = snapshot
-                .sessions
-                .iter()
-                .filter(|s| state.pane == Pane::History || !s.archived)
-                .collect();
-            if visible.is_empty() {
-                content = content.child(muted("El registro no tiene sesiones en esta vista."));
-            }
-            for session in visible.iter().skip(state.page * PAGE).take(PAGE) {
-                let project = Path::new(&session.workspace)
-                    .file_name()
-                    .and_then(|p| p.to_str())
-                    .unwrap_or(&session.workspace);
-                let archived = if session.archived {
-                    " · Archivada"
-                } else {
-                    ""
-                };
-                let outcome = session
-                    .stop_reason
-                    .as_ref()
-                    .map(|s| format!(" · {s}"))
-                    .unwrap_or_default();
-                let mut card = col()
-                    .w_full()
-                    .padding(12.0)
-                    .gap(5.0)
-                    .radius(8.0)
-                    .fill(k.c.surface_base)
-                    .child(label(format!("{}  /  {project}{archived}", session.agent)))
-                    .child(muted(&session.session_id));
-                if let Some(turn_id) = &session.turn_id {
-                    card = card.child(muted(format!("Turno · {turn_id}")).w_full().wrap());
-                }
-                card = card.child(label(format!("{}{outcome}", session.status)));
-                for line in session.capability_lines() {
-                    card = card.child(muted(line).w_full().wrap());
-                }
-                for line in session.conversation() {
-                    card = card.child(label(line).w_full().wrap());
-                }
-                content = content.child(card);
-            }
-            let mut controls = row().gap(12.0);
-            if state.page > 0 {
-                controls = controls.child(button("previous", "Anterior", false, |s| s.page -= 1));
-            }
-            if (state.page + 1) * PAGE < visible.len() {
-                controls = controls.child(button("next", "Siguiente", false, |s| s.page += 1));
-            }
-            content = content.child(controls);
-        }
+        Ok(snapshot) => snapshot,
+    };
+    let (rows, total) = snapshot.recent(state.show_archived, RECENT);
+    if rows.is_empty() {
+        return muted(if state.show_archived {
+            "El registro no tiene sesiones."
+        } else {
+            "No hay sesiones activas. Marca Mostrar archivadas para ver el resto."
+        })
+        .w_full()
+        .wrap();
+    }
+    let shown = rows.len();
+    let mut content = col().w_full().gap(10.0)
+        .child(list("session-list", rows.into_iter().map(session_row).collect()));
+    if total > shown {
+        content = content.child(muted(format!("Mostrando las {shown} más recientes de {total}.")));
     }
     content
+}
+
+fn session_row(session: &Session) -> El {
+    let k = rune_theme_opencode::kit(true);
+    let mut summary = col().grow(1.0).gap(3.0)
+        .child(text(format!("{}  /  {}", session.agent, session.project()))
+            .font(k.ty.ui_medium)
+            .color(k.c.text_base))
+        .child(text(session.session_id.clone()).font(k.ty.text_xsmall).color(k.c.text_muted));
+    if let Some(turn_id) = &session.turn_id {
+        summary = summary.child(
+            text(format!("Turno · {turn_id}")).font(k.ty.text_xsmall).color(k.c.text_muted),
+        );
+    }
+    if let Some(attention) = session.attention() {
+        summary = summary.child(
+            text(attention).font(k.ty.text_xsmall).color(k.c.warning.fg).w_full().wrap(),
+        );
+    }
+    let outcome = session.stop_reason.as_ref().map(|s| format!(" · {s}")).unwrap_or_default();
+    let mut status = col().gap(3.0)
+        .child(label(format!("{}{outcome}", session.status)));
+    if session.archived {
+        status = status.child(text("Archivada").font(k.ty.text_xsmall).color(k.c.text_muted));
+    }
+    if let Some(created) = session.created() {
+        status = status.child(text(created).font(k.ty.text_xsmall).color(k.c.text_muted));
+    }
+    row().w_full().padding(14.0).gap(16.0).child(summary).child(status)
 }
 
 fn main() {
@@ -348,10 +333,12 @@ fn main() {
     rune::run(AppSpec::<State> {
         poll: Some(State::poll),
         scenes: &[
-            ("connections", |s| s.show(Pane::Connections)),
-            ("doctor", |s| s.show(Pane::Doctor)),
-            ("history", |s| s.show(Pane::History)),
+            ("connections", |s| s.show(Pane::Connection)),
+            ("archived", |s| {
+                s.show_archived = true;
+                s.show(Pane::Sessions);
+            }),
         ],
-        ..AppSpec::new("Session Scheduler", (920.0, 620.0), State::open, view)
+        ..AppSpec::new("Session Scheduler", (920.0, 640.0), State::open, view)
     });
 }

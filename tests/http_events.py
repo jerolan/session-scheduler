@@ -501,7 +501,12 @@ for line in sys.stdin:
                 expected = dict(session_id=ids['session_id'], turn_id=ids['turn_id'],
                                 workspace=root, agent='codex', status='completed',
                                 archived=False, stop_reason='end_turn')
-                self.assertEqual(json.loads(request()[1]), {'sessions': [expected]})
+                listed = json.loads(request()[1])['sessions']
+                created = listed[0].pop('created_at')
+                self.assertRegex(created, r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}')
+                self.assertEqual(listed, [expected])
+                # The creation time orders the desktop list, so it must survive a restart unchanged.
+                expected['created_at'] = created
                 self.assertFalse(call('archive_session', ids)[0])
                 self.assertEqual(call('list_sessions', {}), (False, []))
             with self.workspace_mcp(root, root, read_port=port):

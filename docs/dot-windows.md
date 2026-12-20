@@ -4,7 +4,7 @@ Session Scheduler usa la conexión MCP del perfil para los tres agentes. La inst
 
 ## Acceso local
 
-Usa [Conexiones](../desktop/README.md) para guardar el alcance. El siguiente ejemplo describe la política del core para ensayos locales. No reemplaces el `access.json` de una conexión activa. Usa una carpeta privada fuera del workspace del agente. Para dar lectura a una sola carpeta existente basta con la propiedad `workspaces`. Las operaciones se conceden por separado. Por ejemplo, este perfil permite colaborar en un único proyecto de prueba.
+Usa [Conexión](../desktop/README.md) para guardar el alcance. El siguiente ejemplo describe la política del core para ensayos locales. No reemplaces el `access.json` de una conexión activa. Usa una carpeta privada fuera del workspace del agente. Para dar lectura a una sola carpeta existente basta con la propiedad `workspaces`. Las operaciones se conceden por separado. Por ejemplo, este perfil permite colaborar en un único proyecto de prueba.
 
 ```json
 {
@@ -79,7 +79,7 @@ Usa solo una cuenta de ensayo autorizada. El argumento opcional `--login` inicia
 
 ## Recorrido y evidencia
 
-1. Comprueba en Diagnóstico el proceso, acceso, suscripción y agentes. Desde Dot suscribe `question.asked`, `question.resolved` y `turn.completed`. Para restringir una suscripción usa `arguments.session_id`. Verifica que el cliente se conectó al perfil correcto descubriendo `answer_question` y `confirm_event`.
+1. Comprueba en Conexión el proceso, acceso, suscripción y agentes. Desde Dot suscribe `question.asked`, `question.resolved` y `turn.completed`. Para restringir una suscripción usa `arguments.session_id`. Verifica que el cliente se conectó al perfil correcto descubriendo `answer_question` y `confirm_event`.
 2. Llama a `delegate` con `agent`, `workspace`, `prompt` y una clave única `request_id`. Reutiliza esa clave al reintentar exactamente la misma operación. Para continuar usa `follow_up` con `session_id`, `prompt` y una clave nueva. Sin clave no hay deduplicación de dos solicitudes independientes.
 3. Cuando Dot reciba la pregunta, consulta la sesión. Envía `answer_question` con `session_id`, `turn_id`, el ID del formulario como `request_id` y `answer` como objeto de claves y valores. Verifica el rechazo de otro ID y de una opción inválida. Para OpenCode, reinicia con el formulario pendiente antes de contestar. Para Claude, contesta con el callback vivo y ensaya la pérdida del proceso por separado. Comprueba que hay una sola respuesta y un solo turno.
 4. Registra en Dot los ID observados en cada aviso automático. Tras recibirlo, llama a `confirm_event` con `session_id` y `event_id` del aviso. Doctor distingue el acuse explícito del HTTP del receptor. Se aceptan los últimos 32 eventos por suscripción activa y se conserva la confirmación mientras la suscripción exista. El acuse del cliente es una declaración de recepción. La evidencia de aceptación requiere observar el aviso automático en Dot.
