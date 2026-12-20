@@ -2,7 +2,7 @@ import { Resolver } from 'node:dns/promises'
 import https from 'node:https'
 import { BlockList, isIP } from 'node:net'
 
-export function validateResource(value) {
+export function validateResource(value, trialResource) {
   const invalid = () => new TypeError('Expected a stable public HTTPS MCP URL ending in /mcp')
   if (typeof value !== 'string') throw invalid()
   const input = value.trim()
@@ -13,9 +13,11 @@ export function validateResource(value) {
 
   const hostname = url.hostname.replace(/\.$/, '')
   const labels = hostname.split('.')
+  const temporary = hostname === 'trycloudflare.com' || hostname.endsWith('.trycloudflare.com')
+  if (temporary && (input !== trialResource || !/^https:\/\/[a-z0-9-]+\.trycloudflare\.com\/mcp$/.test(input))) throw invalid()
   if (isIP(hostname) || labels.length < 2 || hostname.length > 253 ||
       !labels.every(label => /^[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?$/i.test(label)) ||
-      /(?:^|\.)(?:localhost|local|internal|home\.arpa|onion|trycloudflare\.com)$/.test(hostname)) {
+      /(?:^|\.)(?:localhost|local|internal|home\.arpa|onion)$/.test(hostname)) {
     throw invalid()
   }
   return `https://${hostname}/mcp`
@@ -132,9 +134,9 @@ const initialize = JSON.stringify({jsonrpc: '2.0', id: 1, method: 'initialize', 
   protocolVersion: '2025-11-25', capabilities: {}, clientInfo: {name: 'Session Scheduler', version: '1.0'}
 }})
 
-export async function probeResource(resource, nonce) {
+export async function probeResource(resource, nonce, trialResource) {
   try {
-    resource = validateResource(resource)
+    resource = validateResource(resource, trialResource)
   } catch {
     return 'unreachable'
   }

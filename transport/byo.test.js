@@ -174,3 +174,11 @@ test('rejects missing or mismatched MCP authentication without following redirec
     })
   }
 })
+
+test('a disposable Cloudflare test admits only its exact public resource and never changes the default',()=>{
+  const trial='https://trial.trycloudflare.com/mcp'
+  assert.equal(validateResource(trial,trial),trial)
+  assert.throws(()=>validateResource('https://different.trycloudflare.com/mcp',trial))
+  assert.throws(()=>validateResource('https://localhost/mcp','https://localhost/mcp'))
+  assert.throws(()=>validateResource(trial))
+})

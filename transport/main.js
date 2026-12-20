@@ -2,7 +2,8 @@ import { create } from '@opentunnel/client'
 import { execFile } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, dirname, basename } from 'node:path'
+import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
 import { AsyncEntry } from '@napi-rs/keyring'
 import { start, credentialName, oauth, openIssuer } from './service.js'
@@ -49,6 +50,12 @@ function run() {
       const settings = JSON.parse(await readFile(join(args.directory,args.managed?'access.json':'connection.json'),'utf8'))
       const config = args.managed ? settings.connection : settings[args.mode]
       if (args.managed && (settings.revoked || config.mode!==args.mode || !/^[a-f0-9]{32}$/.test(config.generation))) throw Error()
+      // Only a disposable, empty-scope test may opt into an ephemeral hostname.
+      // The production UI and persisted settings cannot enable this by themselves.
+      const trial = args.managed && args.mode === 'https' && args.directory === process.env.SCHEDULER_DESKTOP_PROFILE &&
+        dirname(args.directory) === tmpdir() && /^scheduler-cloudflare-[a-f0-9]{32}$/.test(basename(args.directory)) &&
+        Array.isArray(settings.workspaces) && settings.workspaces.length === 0 && !settings.start && !settings.continue && !settings.answer
+      args.trialResource = trial ? process.env.SCHEDULER_DESKTOP_TRIAL_HTTPS : undefined
       const vault = name => new AsyncEntry('Session Scheduler',account(args.directory,name))
       service = await start(args,config,vault,status=>console.log(status),create)
       input.on('line',async message=>{

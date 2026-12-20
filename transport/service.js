@@ -95,7 +95,7 @@ function deliveryGuard({key, secureBearer, grants, accessEntry, introspect, conf
   })
 }
 
-export async function start({directory,mode,port,key,guardPort}, config, vault, report, create) {
+export async function start({directory,mode,port,key,guardPort,trialResource}, config, vault, report, create) {
   if (!config || !['open','https','secure'].includes(mode)) throw Error()
   const managed = /^[a-f0-9]{32}$/.test(config.generation ?? '')
   const generation = config.generation
@@ -145,7 +145,7 @@ export async function start({directory,mode,port,key,guardPort}, config, vault, 
   } else {
     if (own) {
       const byo = await import('./byo.js')
-      config.resource = byo.validateResource(config.resource)
+      config.resource = byo.validateResource(config.resource,trialResource)
       probe = byo.probeResource
       nonce = randomBytes(24).toString('hex')
     } else {
@@ -218,7 +218,7 @@ export async function start({directory,mode,port,key,guardPort}, config, vault, 
   })
   const local = await listen(gateway,secure || own ? config.port : 0).catch(e=>{guard.close();throw e})
   if (own) {
-    const check = async()=>report(await probe(config.resource,nonce))
+    const check = async()=>report(await probe(config.resource,nonce,trialResource))
     await check()
     return {...controls,check,close:()=>{gateway.close();guard.close()}}
   }
