@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { authorized } from './ingress.js'
-import { createIssuer } from './issuer.js'
+import { createIssuer, clearIssuerGrant } from './issuer.js'
 
 const origin = 'https://scheduler.example'
 const resource = origin + '/mcp'
@@ -17,6 +17,7 @@ async function fixture(t) {
   const statuses = []
   const vault = name => ({
     getPassword: async () => storage.get(name) ?? null,
+    deletePassword: async () => storage.delete(name),
     setPassword: async value => {
       if (failWrite) {
         failWrite = false
@@ -51,7 +52,7 @@ async function fixture(t) {
   }))
   const confirm = (handle, cookie, from = origin) =>
     form('/oauth/authorize', {handle}, {cookie, origin: from})
-  return {config, request, register, form, begin, confirm, statuses, storage,
+  return {config, request, register, form, begin, confirm, statuses, storage, vault,
     failNextWrite: () => { failWrite = true },
     issuer: () => issuer, restart: async settings => { issuer = await start(settings) }}
 }
@@ -270,4 +271,25 @@ test('publishes grant status only after the vault commits the change', async t =
   assert.equal((await f.form('/oauth/revoke', {client_id: client, token})).status, 200)
   assert.equal(f.statuses.at(-1), 'revoked')
   assert.equal((await f.issuer().introspect(token)).active, false)
+})
+
+
+test('desktop cleanup keeps only public registration for the same resource and requires fresh consent', async t => {
+  const f = await fixture(t)
+  const {client_id: client} = await (await f.register()).json()
+  const old = await issueTokens(f, client)
+  const original = await f.issuer().grantId()
+  await clearIssuerGrant(resource, f.config.generation, f.vault)
+  await clearIssuerGrant(resource, f.config.generation, f.vault)
+  assert.deepEqual([...f.storage.values()], [client])
+  const other = 'https://different.example/mcp'
+  await f.restart({resource: other, generation: 'another'})
+  assert.equal((await f.begin(client, {resource: other})).status, 400)
+  await f.restart({resource, generation: 'new'})
+  assert.equal(f.issuer().active(), false)
+  assert.equal((await f.form('/oauth/token', refreshFields(client, old.refresh_token))).status, 400)
+  const fresh = await issueTokens(f, client)
+  assert.notEqual(await f.issuer().grantId(), original)
+  assert.equal((await f.issuer().introspect(fresh.access_token)).active, true)
+  assert.equal((await f.issuer().introspect(old.access_token)).active, false)
 })

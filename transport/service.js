@@ -129,10 +129,10 @@ export async function cleanupRevocation({directory,port,key}, config, vault) {
       catch (error) { if (id != null) throw error }
     }
     if (resource) {
-      const {issuerEntryName} = await import('./issuer.js')
+      const {clearIssuerGrant} = await import('./issuer.js')
       const issuer = new URL(resource).origin
       if (id != null) await vault(accessEntryName(mode,{resource,issuer,clientId:'chatgpt',subject:'local-owner'},id)).deletePassword()
-      await vault(issuerEntryName(resource,generation)).deletePassword()
+      await clearIssuerGrant(resource,generation,vault)
     }
   }
   if (id != null) await grantEntry.deletePassword()

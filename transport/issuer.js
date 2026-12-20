@@ -89,6 +89,24 @@ export function issuerEntryName(resource, generation) {
   return 'issuer-' + digest(JSON.stringify([resource, generation]))
 }
 
+// ChatGPT retains the public client ID when the owner disconnects. Only this
+// identifier belongs to the resource; grants and rotation keys never cross generations.
+const registrationEntry = resource => 'registration-' + digest(resource)
+
+export async function clearIssuerGrant(resource, generation, vault) {
+  const entry = vault(issuerEntryName(resource, generation))
+  const stored = await entry.getPassword()
+  if (stored != null) {
+    // Damaged state must not prevent deletion of the old credentials.
+    let client
+    try { client = JSON.parse(stored)?.client } catch { /* no registration to keep */ }
+    if (typeof client === 'string' && opaque.test(client)) {
+      await vault(registrationEntry(resource)).setPassword(client)
+    }
+    await entry.deletePassword()
+  }
+}
+
 export async function createIssuer({config, vault, report = () => {}}) {
   const {resource, generation} = config
   const entry = vault(issuerEntryName(resource, generation))
@@ -96,6 +114,10 @@ export async function createIssuer({config, vault, report = () => {}}) {
   const stored = await entry.getPassword()
   let state = stored == null ? {version: 1, client: null, grant: null} : JSON.parse(stored)
   if (state?.version !== 1) throw new Error('Invalid OAuth state')
+  if (stored == null) {
+    const client = await vault(registrationEntry(resource)).getPassword()
+    if (typeof client === 'string' && opaque.test(client)) state.client = client
+  }
 
   config.issuer = origin
   config.clientId = 'chatgpt'
