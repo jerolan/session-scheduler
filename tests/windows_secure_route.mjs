@@ -128,6 +128,18 @@ try {
     await assert.rejects(call(bearer))
     console.log('PASS: isolated secure route, rejected bearer, tools/list, events/list and shutdown')
   }
+  if (!before) {
+    const tree = join(directory,'revoked.json')
+    const view = await windowsView(resolve('scheduler-desktop.exe'),env,tree,'connections',['refresh','dot-cancel-publication'])
+    assert.ok(view.includes('Acceso de Dot revocado'))
+    assert.deepEqual(JSON.parse(await readFile(join(directory,'access.json'),'utf8')),{revoked:true})
+    assert.equal(await entry.getPassword(),null)
+    assert.equal(await grant.getPassword(),null)
+    const reopened = await windowsView(resolve('scheduler-desktop.exe'),env,join(directory,'reopened.json'),'connections')
+    assert.ok(reopened.includes('Solo local'))
+    await assert.rejects(call(bearer))
+    console.log('PASS: scoped route revoked, Windows credentials removed, local-only restart')
+  }
   if (before) {
     const tree = join(directory,'history.json')
     const view = await windowsView(resolve('scheduler-desktop.exe'), env, tree, 'history')

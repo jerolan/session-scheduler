@@ -14,8 +14,14 @@ foreach ($path in @($DesktopExe,$Tree,$env:SCHEDULER_DESKTOP_PROFILE)) {
 $steps = if ($Actions) { $Actions.Split(',') }
 foreach ($key in $steps) {
     if (($Scene -eq 'doctor' -and $key -in 'secure','open','refresh') -or
-        ($Scene -eq 'connections' -and $key -in 'dot-connect','dot-review','dot-cancel-draft','refresh')) { continue }
+        ($Scene -eq 'connections' -and $key -in 'dot-connect','dot-review','dot-cancel-draft','refresh','dot-cancel-publication')) { continue }
     throw 'Invalid action for the selected scene'
+}
+
+if ($steps -contains 'dot-cancel-publication') {
+    $trial = [IO.Path]::GetFullPath($env:SCHEDULER_DESKTOP_PROFILE)
+    if ((Split-Path $trial) -ne [IO.Path]::GetTempPath().TrimEnd('\') -or
+        (Split-Path $trial -Leaf) -notmatch '^rune-secure-test-[a-zA-Z0-9_-]+$') { throw 'Refusing revocation outside a disposable secure test' }
 }
 
 function Get-RuneElements {
@@ -64,6 +70,13 @@ try {
     foreach ($key in $steps) {
         # Give the asynchronous transport its diagnostic interval before refreshing the view.
         if ($key -eq 'refresh') { Start-Sleep -Seconds 3 }
+        if ($key -eq 'dot-cancel-publication') {
+            foreach ($el in Get-RuneElements) {
+                if ($el.GetSupportedPatterns().ProgrammaticName -contains 'ScrollPatternIdentifiers.Pattern') {
+                    $el.GetCurrentPattern([ScrollPattern]::Pattern).SetScrollPercent(-1,100)
+                }
+            }
+        }
         Invoke-RuneButton $key
         Start-Sleep -Milliseconds 350
     }
