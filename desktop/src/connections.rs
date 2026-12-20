@@ -486,6 +486,13 @@ pub(super) fn view(state: &State) -> El {
         overview = overview.child(note(message).key("dot-feedback"));
     }
     let content = col().w_full().gap(12.0);
+    if transport.phase == "cleanup_pending" {
+        return content.child(overview).child(button("dot-retry-cleanup", "Reintentar limpieza", false, |s| {
+            if let Some(server) = s.server.as_mut() {
+                server.transport.retry();
+            }
+        }));
+    }
     if !has_publication(transport) {
         overview = overview.child(detail("Solo local"));
         return content.child(overview).child(match (&state.connections.draft, &state.connections.review) {
