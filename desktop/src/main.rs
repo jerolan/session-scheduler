@@ -6,9 +6,10 @@ mod snapshot;
 mod transport;
 
 use local::Local;
-use rune::{AppSpec, Cx, El, ScrollSpec, col, row, text};
+use rune::{AppSpec, Cx, El, ScrollSpec, Tx, WakeKey, col, row, text};
 use snapshot::Snapshot;
 use std::path::Path;
+use transport::Transport;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Pane {
@@ -24,6 +25,7 @@ struct State {
     rows: Result<Snapshot, &'static str>,
     page: usize,
     connections: connections::Setup,
+    transport_wake: f64,
 }
 
 impl State {
@@ -34,6 +36,7 @@ impl State {
             rows: Err("Iniciando el servicio local"),
             page: 0,
             connections: connections::Setup::default(),
+            transport_wake: 0.0,
         };
         state.refresh();
         state
@@ -47,6 +50,7 @@ impl State {
                 Ok(server) => self.server = Some(server),
                 Err(message) => {
                     self.rows = Err(message);
+                    self.connections.sync_consent(None);
                     if self.pane != Pane::Connections {
                         self.pane = Pane::Doctor;
                     }
@@ -54,16 +58,50 @@ impl State {
                 }
             }
         }
-        self.rows = self.server.as_mut().unwrap().list();
+        let server = self.server.as_mut().unwrap();
+        self.rows = server.list();
+        self.connections.sync_consent(server.transport.consent.as_deref());
         if self.rows.is_err() && self.pane != Pane::Connections {
             self.pane = Pane::Doctor;
         }
+    }
+
+    fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
+        const TRANSPORT_WAKE: WakeKey = WakeKey::new(1);
+        let Some(server) = self.server.as_mut().filter(|server| !server.transport.mode.is_empty())
+        else {
+            tx.cancel_wake(TRANSPORT_WAKE);
+            self.transport_wake = 0.0;
+            return false;
+        };
+        if now < self.transport_wake {
+            return false;
+        }
+        self.transport_wake = now + 0.25;
+        tx.wake_at_key(TRANSPORT_WAKE, self.transport_wake);
+
+        // The transport reader queues child stdout locally. Drain it without calling Local::list.
+        let transport = &mut server.transport;
+        let before = transport_status(transport);
+        transport.refresh();
+        let consent_changed = self.connections.sync_consent(transport.consent.as_deref());
+        consent_changed || before != transport_status(transport)
     }
 
     fn show(&mut self, pane: Pane) {
         self.pane = pane;
         self.refresh();
     }
+}
+
+fn transport_status(transport: &Transport) -> ([&'static str; 5], [Option<String>; 2], bool, bool) {
+    (
+        [transport.tunnel, transport.access, transport.subscription, transport.registration,
+            transport.notice.unwrap_or_default()],
+        [Some(transport.phase.clone()), transport.resource.clone()],
+        transport.authorized,
+        transport.verified,
+    )
 }
 
 fn label(value: impl Into<String>) -> El {
@@ -104,6 +142,7 @@ fn button(id: &'static str, title: &'static str, selected: bool, action: fn(&mut
 fn view(state: &State, _: &mut Cx<State>) -> El {
     let k = rune_theme_opencode::kit(true);
     let online = state.rows.is_ok();
+    let consent = state.server.as_ref().and_then(|server| server.transport.consent.as_deref());
     let nav = col()
         .w(212.0)
         .h_full()
@@ -142,7 +181,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         ))
         .child(button(
             "connections",
-            "Conexiones",
+            if consent.is_some() { "Conexiones · Solicitud" } else { "Conexiones" },
             state.pane == Pane::Connections,
             |s| s.show(Pane::Connections),
         ))
@@ -158,6 +197,48 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         Pane::Connections => "Conexiones",
         Pane::Doctor => "Diagnóstico",
     };
+    let heading = row()
+        .w_full()
+        .center_y()
+        .child(
+            text(title)
+                .font(k.ty.body_medium)
+                .color(k.c.text_base)
+                .grow(1.0),
+        )
+        .child(button(
+            "refresh",
+            if online { "Actualizar" } else { "Reintentar" },
+            false,
+            State::refresh,
+        ));
+    let content = if state.pane == Pane::Connections {
+        let mut panel = col()
+            .grow(1.0)
+            .h_full()
+            .padding(24.0)
+            .gap(12.0)
+            .fill(k.c.surface_raised)
+            .child(heading);
+        if let Some(handle) = consent {
+            panel = panel.child(connections::pending_consent(state, handle));
+        }
+        panel.child(col().key("dot-scroll").w_full().grow(1.0)
+            .scroll(ScrollSpec::default())
+            .child(connections::view(state)))
+    } else {
+        session_content(state, heading)
+    };
+    row()
+        .w_full()
+        .h_full()
+        .fill(k.c.bg_base)
+        .child(nav)
+        .child(content)
+}
+
+fn session_content(state: &State, heading: El) -> El {
+    let k = rune_theme_opencode::kit(true);
     let mut content = col()
         .grow(1.0)
         .h_full()
@@ -165,27 +246,8 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         .padding(24.0)
         .gap(12.0)
         .fill(k.c.surface_raised)
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .child(
-                    text(title)
-                        .font(k.ty.body_medium)
-                        .color(k.c.text_base)
-                        .grow(1.0),
-                )
-                .child(button(
-                    "refresh",
-                    if online { "Actualizar" } else { "Reintentar" },
-                    false,
-                    State::refresh,
-                )),
-        );
+        .child(heading);
     match &state.rows {
-        _ if state.pane == Pane::Connections => {
-            content = content.child(connections::view(state));
-        }
         Err(message) => {
             content = content
                 .child(label("Servicio local no disponible"))
@@ -274,17 +336,13 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
             content = content.child(controls);
         }
     }
-    row()
-        .w_full()
-        .h_full()
-        .fill(k.c.bg_base)
-        .child(nav)
-        .child(content)
+    content
 }
 
 fn main() {
     rune::ensure_el_hooks();
     rune::run(AppSpec::<State> {
+        poll: Some(State::poll),
         scenes: &[
             ("connections", |s| s.show(Pane::Connections)),
             ("doctor", |s| s.show(Pane::Doctor)),

@@ -33,9 +33,21 @@ impl Route {
 pub(super) struct Setup {
     draft: Option<Draft>,
     review: Option<Value>,
+    consent_handle: Option<String>,
     browser_code: TextEdit,
     confirm_revoke: bool,
     feedback: Option<&'static str>,
+}
+
+impl Setup {
+    pub(super) fn sync_consent(&mut self, handle: Option<&str>) -> bool {
+        if self.consent_handle.as_deref() == handle {
+            return false;
+        }
+        self.consent_handle = handle.map(str::to_owned);
+        self.browser_code = TextEdit::default();
+        true
+    }
 }
 
 #[derive(Default)]
@@ -309,8 +321,8 @@ fn publish(state: &mut State) {
 fn consent(state: &mut State, handle: &str, approve: bool) {
     if let Some(server) = state.server.as_mut() {
         server.transport.refresh();
+        state.connections.sync_consent(server.transport.consent.as_deref());
         if server.transport.consent.as_deref() != Some(handle) {
-            state.connections.browser_code = TextEdit::default();
             state.connections.feedback = Some("La solicitud ya no está pendiente. Revisa el navegador.");
             return;
         }
@@ -324,32 +336,50 @@ fn consent(state: &mut State, handle: &str, approve: bool) {
         }
         state.connections.browser_code = TextEdit::default();
         state.connections.feedback = None;
-        state.refresh();
     }
 }
 
-fn authorization(state: &State, transport: &Transport) -> El {
-    if transport.authorized && transport.consent.is_none() {
-        return card("dot-authorization", "2. Autorizar Dot").child(detail("Autorización vigente"));
-    }
-    let mut panel = card("dot-authorization", "2. Autorizar Dot");
+pub(super) fn pending_consent(state: &State, handle: &str) -> El {
+    let k = rune_theme_opencode::kit(true);
+    let approved_handle = handle.to_owned();
+    let rejected_handle = handle.to_owned();
+    card("dot-consent", "Dot solicita acceso")
+        .child(
+            text(format!("Código de esta solicitud: {handle}"))
+                .font(k.ty.body_medium)
+                .color(k.c.warning.fg)
+                .w_full()
+                .wrap(),
+        )
+        .child(note("Comprueba que el código coincide con el del navegador. Escribe el código del navegador y pulsa Aprobar."))
+        .child(field("dot-browser-code", "Código del navegador", &state.connections.browser_code,
+            |s| Some(&mut s.connections.browser_code)))
+        .child(row().gap(8.0)
+            .child(button_face("dot-approve", "Aprobar", true)
+                .on_press(move |s: &mut State| consent(s, &approved_handle, true))
+                .disabled(state.connections.browser_code.text.trim() != handle))
+            .child(button_face("dot-deny", "Rechazar", false)
+                .on_press(move |s: &mut State| consent(s, &rejected_handle, false))))
+}
+
+fn authorization(transport: &Transport) -> El {
+    let mut panel = card("dot-authorization", "Autorizar Dot");
     if transport.mode == "secure" {
-        panel = panel.child(note("Confirma en Platform que el túnel esté asociado al workspace de ChatGPT. La comprobación local de readiness no confirma esa asociación."))
-            .child(note("Apunta el cliente de Secure MCP Tunnel a este destino con el bearer MCP. En ChatGPT, añade un servidor MCP llamado Session Scheduler y selecciona ese mismo túnel."))
+        panel = panel.child(note("En Platform, comprueba que el túnel esté asociado al workspace de ChatGPT."))
+            .child(note("Configura el cliente del túnel con el destino local y el bearer MCP. En ChatGPT, añade Session Scheduler y selecciona ese túnel."))
             .child(button("dot-copy-bearer", "Copiar bearer MCP", false, |s| {
                 if let Some(server) = s.server.as_mut() {
                     server.transport.copy_bearer();
                 }
-                s.refresh();
             }));
     } else if let Some(resource) = &transport.resource {
-        panel = panel.child(note("En el workspace elegido de ChatGPT, añade un servidor MCP llamado Session Scheduler con esta URL y autenticación OAuth. Habilita la app en Dot e inicia el consentimiento desde ChatGPT."))
+        panel = panel.child(note("En ChatGPT, añade Session Scheduler con esta URL y autenticación OAuth. Habilita la app en Dot y autorízala desde ChatGPT."))
             .child(detail(resource));
         let resource = resource.clone();
         panel = panel.child(button_face("dot-copy-url", "Copiar URL MCP", false)
             .on_press(move |_: &mut State, tx: &mut Tx| tx.copy(resource.clone())));
     } else {
-        return panel.child(note("La URL MCP todavía no está lista. Pulsa Actualizar para comprobar el estado de la ruta."));
+        return panel.child(note("Esperando la URL MCP…"));
     }
     panel = panel.child(button_face("dot-chatgpt", "Abrir ChatGPT", true)
         .on_press(|_: &mut State, tx: &mut Tx| {
@@ -358,29 +388,15 @@ fn authorization(state: &State, transport: &Transport) -> El {
     if !transport.registration.is_empty() {
         panel = panel.child(note(transport.registration));
     }
-    if let Some(handle) = &transport.consent {
-        let approved_handle = handle.clone();
-        let rejected_handle = handle.clone();
-        panel = panel
-            .child(detail(format!("Código de la solicitud local · {handle}")))
-            .child(note("Verifica que el navegador muestra el mismo código. Escribe el código que ves en el navegador para aprobar esta solicitud."))
-            .child(field("dot-browser-code", "Código que muestra el navegador", &state.connections.browser_code,
-                |s| Some(&mut s.connections.browser_code)))
-            .child(row().gap(8.0)
-                .child(button_face("dot-approve", "Aprobar en este equipo", true)
-                    .on_press(move |s: &mut State| consent(s, &approved_handle, true))
-                    .disabled(state.connections.browser_code.text.trim() != handle))
-                .child(button_face("dot-deny", "Rechazar solicitud", false)
-                    .on_press(move |s: &mut State| consent(s, &rejected_handle, false))));
-    } else if transport.mode != "secure" {
-        panel = panel.child(note("Después de iniciar el consentimiento en el navegador, pulsa Actualizar para ver la solicitud local."));
+    if transport.mode != "secure" {
+        panel = panel.child(note("La solicitud para aprobar aparecerá arriba cuando inicies la autorización."));
     }
     panel
 }
 
 fn verification(state: &State, transport: &Transport) -> El {
     let reading = if transport.verified { "Comprobada" } else { "Pendiente de comprobar" };
-    let mut panel = card("dot-verification", "3. Verificar")
+    let mut panel = card("dot-verification", "Verificar la conexión")
         .child(detail(format!("Lectura MCP · {reading}")))
         .child(note(transport.access))
         .child(detail(format!("Suscripción · {}", transport.subscription)));
@@ -392,10 +408,7 @@ fn verification(state: &State, transport: &Transport) -> El {
     } else {
         panel = panel.child(detail("Entrega de eventos · sin acuse registrado"));
     }
-    if transport.authorized {
-        panel = panel.child(note("Pide a Dot que liste las sesiones. Haz un turno de prueba en el workspace y comprueba que el aviso turn.completed llegue a Dot. Pulsa Actualizar para consultar el acuse."));
-    }
-    panel
+    panel.child(note("Pide a Dot que liste las sesiones. Completa un turno de prueba y comprueba que Dot reciba el aviso. Pulsa Actualizar para consultar el acuse local."))
 }
 
 fn revoke(state: &mut State) {
@@ -407,7 +420,7 @@ fn revoke(state: &mut State) {
 }
 
 fn manage(state: &State, transport: &Transport) -> El {
-    let mut panel = card("dot-management", "4. Administrar");
+    let mut panel = card("dot-management", "Administrar conexión");
     if state.connections.confirm_revoke {
         panel = panel.child(note("Se corta el acceso de Dot y se cancelan los avisos pendientes. El historial local y tu túnel externo se conservan."))
             .child(row().gap(8.0)
@@ -447,9 +460,6 @@ pub(super) fn view(state: &State) -> El {
     overview = overview.child(detail(format!("Estado de la ruta · {}", transport.tunnel)));
     let phase = match transport.phase.as_str() {
         "publishing" => Some("Comprobando la publicación"),
-        "authorize" => Some("Pendiente de autorizar Dot"),
-        "verify" => Some("Pendiente de verificar la conexión"),
-        "manage" => Some("Conexión lista para administrar"),
         "failed" => Some("La comprobación de la ruta falló"),
         "revoked" => Some("Acceso de Dot revocado"),
         _ => None,
@@ -460,7 +470,7 @@ pub(super) fn view(state: &State) -> El {
     if let Some(message) = transport.notice {
         overview = overview.child(note(message).key("dot-feedback"));
     }
-    let mut content = col().w_full().gap(12.0);
+    let content = col().w_full().gap(12.0);
     if !has_publication(transport) {
         overview = overview.child(detail("Solo local"));
         return content.child(overview).child(match (&state.connections.draft, &state.connections.review) {
@@ -483,16 +493,18 @@ pub(super) fn view(state: &State) -> El {
         .child(detail(format!("Ruta · {route}")))
         .child(detail(format!("Workspace local · {}", transport.workspace)))
         .child(detail(format!("Alcance · {}", transport.scope)))
-        .child(detail(if transport.authorized && transport.consent.is_none() { "Dot · autorizado" } else { "Dot · sin autorización vigente" }));
-    if let Some(destination) = &transport.destination {
-        overview = overview.child(show_destination(destination));
-    }
-    if let Some(resource) = &transport.resource {
-        overview = overview.child(detail(format!("URL MCP · {resource}")));
-    }
+        .child(detail(if transport.authorized { "Dot · autorizado" } else { "Dot · sin autorizar" }));
     if let Some(message) = state.connections.feedback {
-        overview = overview.child(note(message).key("dot-feedback"));
+        overview = overview.child(note(message).key("dot-action-feedback"));
     }
-    content = content.child(overview).child(authorization(state, transport));
-    content.child(verification(state, transport)).child(manage(state, transport))
+    let mut content = content.child(overview);
+    if transport.authorized {
+        content = content.child(verification(state, transport));
+    } else if transport.consent.is_none() {
+        if let Some(destination) = &transport.destination {
+            content = content.child(show_destination(destination));
+        }
+        content = content.child(authorization(transport));
+    }
+    content.child(manage(state, transport))
 }
