@@ -78,7 +78,11 @@ try {
             }
         }
         Invoke-RuneButton $key
-        Start-Sleep -Milliseconds 350
+        if ($key -eq 'dot-cancel-publication') {
+            $null = Wait-RuneElement -Title 'Acceso de Dot revocado'
+        } else {
+            Start-Sleep -Milliseconds 350
+        }
     }
     $labels = foreach ($element in Get-RuneElements) {
         $current = $element.Current

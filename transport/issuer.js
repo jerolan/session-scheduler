@@ -80,14 +80,19 @@ function parseRegistration(body) {
   }
 }
 
-export async function createIssuer({config, vault, report = () => {}}) {
-  const {resource, generation} = config
+export function issuerEntryName(resource, generation) {
   const origin = new URL(resource).origin
   if (!origin.startsWith('https://') || resource !== origin + '/mcp' ||
       typeof generation !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(generation)) {
     throw new Error('Invalid OAuth route')
   }
-  const entry = vault('issuer-' + digest(JSON.stringify([resource, generation])))
+  return 'issuer-' + digest(JSON.stringify([resource, generation]))
+}
+
+export async function createIssuer({config, vault, report = () => {}}) {
+  const {resource, generation} = config
+  const entry = vault(issuerEntryName(resource, generation))
+  const origin = new URL(resource).origin
   const stored = await entry.getPassword()
   let state = stored == null ? {version: 1, client: null, grant: null} : JSON.parse(stored)
   if (state?.version !== 1) throw new Error('Invalid OAuth state')
@@ -430,12 +435,10 @@ export async function createIssuer({config, vault, report = () => {}}) {
 
   return {
     handle, introspect,
-    clear: () => serialize(async()=>{
-      await entry.deletePassword()
-      state = {version:1,client:null,grant:null}
-      pending.clear()
-      codes.clear()
-    }),
+    grantId: async () => {
+      await saving
+      return liveGrant()?.id
+    },
     active: () => Boolean(liveGrant()),
     approve: async handle => decide(handle, 'approved'),
     deny: async handle => decide(handle, 'denied')

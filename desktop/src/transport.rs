@@ -4,7 +4,8 @@ use std::{
     io::{BufRead, BufReader, Write},
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::mpsc::{self, Receiver},
+    sync::mpsc::{self, Receiver, TryRecvError},
+    time::{Duration, Instant},
 };
 
 pub struct Transport {
@@ -30,6 +31,9 @@ pub struct Transport {
     key: String,
     process: Option<Child>,
     events: Option<Receiver<String>>,
+    connection: Option<Value>,
+    cleanup_retry: Instant,
+    cleanup_deadline: Instant,
 }
 
 impl Transport {
@@ -50,6 +54,9 @@ impl Transport {
             resource: None,
             process: None,
             events: None,
+            connection: None,
+            cleanup_retry: Instant::now(),
+            cleanup_deadline: Instant::now(),
         };
         if let Some(policy)=fs::read(transport.directory.join("access.json")).ok()
             .and_then(|b|serde_json::from_slice::<Value>(&b).ok()) {
@@ -110,7 +117,26 @@ impl Transport {
     }
 
     fn restore(&mut self, policy: &Value) {
-        if policy.get("revoked").is_some_and(|v|v!=false) { self.phase="revoked".into(); return; }
+        if policy.get("revoked").is_some_and(|v|v!=false) {
+            self.connection = policy.get("cleanup").cloned();
+            if self.connection.is_some() {
+                self.mode = match policy["cleanup"]["mode"].as_str() {
+                    Some("open") => "open", Some("https") => "https", Some("secure") => "secure", _ => "cleanup",
+                };
+                self.phase = "cleanup_pending".into();
+                self.access = "Bloqueado";
+                self.subscription = "Pendiente de retirar";
+                self.retry();
+            } else {
+                self.mode = "";
+                self.phase = "revoked".into();
+                self.tunnel = "Local";
+                self.access = "Revocado";
+                self.subscription = "Sin acceso";
+                self.notice = None;
+            }
+            return;
+        }
         let config=&policy["connection"];
         self.mode=match config["mode"].as_str() {
             Some("open")=>"open",Some("https")=>"https",Some("secure")=>"secure",_=>return,
@@ -126,10 +152,15 @@ impl Transport {
         self.resource=config["resource"].as_str().map(String::from);
         self.subscription="Sin comprobar en esta apertura";
         self.managed=true;
+        self.connection=Some(config.clone());
         self.retry();
     }
 
     pub fn retry(&mut self) {
+        if self.phase == "cleanup_pending" {
+            if self.process.is_none() { self.start_cleanup(); }
+            return;
+        }
         if self.mode.is_empty() {return;}
         self.notice=None;
         if self.process.is_some() {
@@ -144,24 +175,54 @@ impl Transport {
     }
 
     pub fn revoke(&mut self) {
-        if self.save_policy(&json!({"revoked":true})).is_err() {
+        if self.phase == "cleanup_pending" {
+            self.retry();
+            return;
+        }
+        let Some(config) = &self.connection else { return; };
+        let pending = json!({"revoked":true,"cleanup":config});
+        if self.save_policy(&pending).is_err() {
             self.stop();
             self.phase="failed".into();
             self.notice=Some("Transporte detenido. No se guardó la revocación. Reintenta antes de cerrar.");
             return;
         }
-        if self.process.is_some() { self.control("revoke", ""); }
         self.stop();
-        self.mode="";
         self.managed=false;
         self.workspace.clear(); self.scope.clear();
         self.resource=None; self.destination=None; self.consent=None;
         self.authorized=false; self.verified=false;
-        self.tunnel="Local"; self.access="Revocado"; self.subscription="Sin acceso";
-        self.phase="revoked".into(); self.notice=None;
+        self.restore(&pending);
+    }
+
+    fn start_cleanup(&mut self) {
+        self.tunnel = "Local · limpieza de revocación pendiente";
+        self.notice = Some("El acceso está bloqueado. La app reintentará retirar los avisos y las credenciales.");
+        self.cleanup_retry = Instant::now() + Duration::from_secs(5);
+        self.cleanup_deadline = Instant::now() + Duration::from_secs(20);
+        if self.launch().is_err() { self.stop(); }
+    }
+
+    fn refresh_cleanup(&mut self) {
+        if self.events.is_none() {
+            if Instant::now() >= self.cleanup_retry { self.start_cleanup(); }
+            return;
+        }
+        let generation = self.connection.as_ref().and_then(|c| c["generation"].as_str());
+        match self.events.as_ref().unwrap().try_recv() {
+            Ok(event) if event.strip_prefix("cleanup_complete ").is_some_and(|value| Some(value) == generation) => {
+                self.stop();
+                let complete = json!({"revoked":true});
+                if self.save_policy(&complete).is_ok() { self.restore(&complete); }
+            }
+            Ok(_) | Err(TryRecvError::Disconnected) => self.stop(),
+            Err(TryRecvError::Empty) if Instant::now() >= self.cleanup_deadline => self.stop(),
+            Err(TryRecvError::Empty) => {}
+        }
     }
 
     fn control(&mut self, action:&str, handle:&str) {
+        if self.phase == "cleanup_pending" { return; }
         let msg=json!({"action":action,"handle":handle});
         if !self.process.as_mut().and_then(|p|p.stdin.as_mut()).is_some_and(|pipe|writeln!(pipe,"{msg}").is_ok()) {
             self.notice=Some("No hay conexión con el transporte. Actualiza y reintenta.");
@@ -260,7 +321,12 @@ impl Transport {
         }
         self.process = Some(command.spawn()?);
         let child = self.process.as_mut().unwrap();
-        let init = serde_json::json!({"directory":self.directory,"mode":self.mode,"port":self.port,"guardPort":self.guard,"key":self.key,"managed":self.managed});
+        let init = if self.phase == "cleanup_pending" {
+            json!({"directory":self.directory,"port":self.port,"key":self.key,"cleanup":true,
+                "generation":self.connection.as_ref().and_then(|c| c["generation"].as_str())})
+        } else {
+            json!({"directory":self.directory,"mode":self.mode,"port":self.port,"guardPort":self.guard,"key":self.key,"managed":self.managed})
+        };
         writeln!(child.stdin.as_mut().unwrap(), "{init}")?;
         let output = BufReader::new(child.stdout.take().unwrap());
         let (tx, rx) = mpsc::channel();
@@ -272,11 +338,12 @@ impl Transport {
             }
         });
         self.events = Some(rx);
-        self.tunnel = "Conectando…";
+        if self.phase != "cleanup_pending" { self.tunnel = "Conectando…"; }
         Ok(())
     }
 
     pub fn refresh(&mut self) {
+        if self.phase == "cleanup_pending" { self.refresh_cleanup(); return; }
         if let Some(events) = &self.events {
             for event in events.try_iter() {
                 match event.as_str() {
@@ -400,10 +467,34 @@ mod tests {
         assert_eq!(policy()["start"], true);
         assert_eq!(policy()["answer"], false);
         assert_eq!(app.destination.as_deref(),Some("http://127.0.0.1:49211/mcp"));
+        let generation=policy()["connection"]["generation"].clone();
         app.revoke();
-        assert_eq!(policy(),serde_json::json!({"revoked":true}));
-        let next = Transport::new(root.clone(),0,0,String::new());
+        assert_eq!(policy()["revoked"], true);
+        assert_eq!(policy()["cleanup"]["mode"], "https");
+        assert_eq!(policy()["cleanup"]["generation"], generation);
+        assert_eq!(app.phase, "cleanup_pending");
+        drop(app);
+        let mut next = Transport::new(root.clone(),0,0,String::new());
+        assert!(next.resource.is_none());
+        assert!(!next.authorized);
+        assert_eq!(next.phase, "cleanup_pending");
+        next.publish(json!({"mode":"open","workspace":root}));
+        assert_eq!(policy()["cleanup"]["generation"], generation);
+        next.stop();
+        let (tx,rx) = mpsc::channel();
+        next.events = Some(rx);
+        tx.send("cleanup_complete 00000000000000000000000000000000".into()).unwrap();
+        next.refresh();
+        assert_eq!(next.phase, "cleanup_pending");
+        let (tx,rx) = mpsc::channel();
+        next.events = Some(rx);
+        tx.send(format!("cleanup_complete {}", generation.as_str().unwrap())).unwrap();
+        next.refresh();
+        assert_eq!(policy(),json!({"revoked":true}));
+        assert_eq!(next.phase, "revoked");
         assert_eq!(next.mode, "");
+        let reopened = Transport::new(root.clone(),0,0,String::new());
+        assert_eq!(reopened.phase, "revoked");
         fs::remove_dir_all(root).unwrap();
     }
 
