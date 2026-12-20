@@ -140,17 +140,61 @@ export async function createIssuer({config, vault, report = () => {}}) {
   }
 
   function consentPage(res, handle, message, headers) {
+    const nonce = secret()
     respond(res, 200, `<!doctype html>
-<html lang="en"><meta charset="utf-8"><title>Connect Dot to Session Scheduler</title>
-<h1>Connect Dot to Session Scheduler</h1>
-<p>${message}</p><p>Request: <code>${handle}</code></p>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Conectar Dot | Session Scheduler</title>
+<style nonce="${nonce}">
+  *{box-sizing:border-box}body{margin:0;background:#141516;color:#fafafa;font:16px/1.5 system-ui,sans-serif}
+  main{margin:clamp(1rem,10vh,7rem) auto;padding:1.5rem;max-width:34rem}
+  header{font-weight:600}h1{font-size:1.7rem;line-height:1.2;margin:2rem 0 1rem}
+  p{color:#c5c9cb}section{padding:1rem;background:#212326;border:1px solid #45484c;border-radius:12px}
+  code{display:block;user-select:all;font:600 clamp(1rem,5vw,1.5rem) monospace;margin:.5rem 0 1rem}
+  button{font:inherit;font-weight:600;cursor:pointer;color:inherit;background:#33363a;border:1px solid #777;border-radius:8px;padding:.6rem 1rem}
+  button:focus-visible{outline:3px solid #94d8ff;outline-offset:3px}form button{background:#a7efc2;color:#102319;border:0;width:100%}
+  button:disabled{background:#303437;color:#c5c9cb;cursor:default}small{color:#bcc2c6}
+</style></head><body><main>
+<header>Session Scheduler</header><h1>Autoriza a Dot en tu equipo</h1>
+<p>Abre <strong>Conexiones</strong> en Session Scheduler. Comprueba que el código coincida, pégalo en la app y pulsa <strong>Aprobar</strong>.</p>
+<section><small>Código de esta solicitud</small><code>${handle}</code><button id="copy" type="button" hidden>Copiar código</button></section>
+<p id="status" role="status">${message}</p>
 <form method="post" action="${authorization}">
   <input type="hidden" name="handle" value="${handle}">
-  <button type="submit">Continue to ChatGPT</button>
-</form></html>`, {
+  <button type="submit">Continuar en ChatGPT</button>
+</form><p><small>El código vence en cinco minutos. Si no iniciaste esta conexión, recházala en la app.</small></p>
+<script nonce="${nonce}">
+  const copy = document.querySelector('#copy'), form = document.querySelector('form')
+  const next = form.querySelector('button'), statusLine = document.querySelector('#status')
+  copy.hidden = !navigator.clipboard
+  copy.onclick = async () => {
+    try { await navigator.clipboard.writeText(form.elements.handle.value); copy.textContent = 'Código copiado' }
+    catch { copy.textContent = 'Selecciona el código para copiarlo' }
+  }
+  next.disabled = true
+  const deadline = Date.now() + 300000
+  async function check() {
+    try {
+      const body = new URLSearchParams({handle:form.elements.handle.value,status:'only'})
+      const result = await fetch(form.action,{method:'POST',body,redirect:'error',signal:AbortSignal.timeout(6000)})
+      if (result.status === 400 || Date.now() > deadline) {
+        statusLine.textContent = 'La solicitud ya no está disponible. Vuelve a conectar desde ChatGPT.'
+        return
+      }
+      if (!result.ok) throw Error()
+      if ((await result.json()).ready) {
+        statusLine.textContent = 'Decisión recibida. Vuelve a ChatGPT para terminar.'
+        next.disabled = false
+      } else setTimeout(check,2000)
+    } catch {
+      statusLine.textContent = 'Después de responder en la app, pulsa Continuar en ChatGPT.'
+      next.disabled = false
+    }
+  }
+  check()
+</script></main></body></html>`, {
       'content-type': 'text/html; charset=utf-8',
       'referrer-policy': 'same-origin',
-      'content-security-policy': "default-src 'none'; form-action 'self' https://chatgpt.com; frame-ancestors 'none'; base-uri 'none'",
+      'content-security-policy': `default-src 'none'; connect-src 'self'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; form-action 'self' https://chatgpt.com; frame-ancestors 'none'; base-uri 'none'`,
       'x-frame-options': 'DENY',
       ...headers
     })
@@ -180,7 +224,10 @@ export async function createIssuer({config, vault, report = () => {}}) {
     const browser = secret()
     pending.set(handle, {...request, browser: digest(browser), expires: now() + consentLifetime})
     report('consent ' + handle)
-    consentPage(res, handle, 'Compare this request with the one in Session Scheduler. Approve or deny it there, then continue here.', {
+    setTimeout(()=>{
+      if (pending.delete(handle)) report('expired ' + handle)
+    }, consentLifetime * 1000).unref()
+    consentPage(res, handle, 'Esperando tu decisión en Session Scheduler.', {
       'set-cookie': `${consentCookie(handle)}=${browser}; Max-Age=${consentLifetime}${cookieOptions}`
     })
   }
@@ -195,10 +242,11 @@ export async function createIssuer({config, vault, report = () => {}}) {
     if (!request || request.expires <= now() || !opaque.test(browser) || digest(browser) !== request.browser) {
       throw new OAuthError('invalid_request')
     }
-    if (!request.decision) return consentPage(res, handle, 'Waiting for a decision in Session Scheduler.')
+    if (params.get('status') === 'only') return json(res, 200, {ready:Boolean(request.decision)})
+    if (!request.decision) return consentPage(res, handle, 'Aún falta tu decisión en Session Scheduler.')
     prune(codes)
     if (request.decision === 'approved' && codes.size >= maxPending) {
-      return consentPage(res, handle, 'Too many requests are completing. Try again shortly.')
+      return consentPage(res, handle, 'Hay varias solicitudes en curso. Vuelve a intentarlo en un momento.')
     }
     pending.delete(handle)
     const headers = {'set-cookie': `${consentCookie(handle)}=; Max-Age=0${cookieOptions}`}

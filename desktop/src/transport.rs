@@ -20,6 +20,7 @@ pub struct Transport {
     pub phase:String,
     pub consent:Option<String>,
     pub verified:bool,
+    pub receipt_changed:bool,
     pub authorized:bool,
     pub destination:Option<String>,
     managed:bool,
@@ -35,7 +36,7 @@ impl Transport {
     pub fn new(directory: PathBuf, port: u16, guard: u16, key: String) -> Self {
         let mut transport = Self {
             workspace:String::new(),scope:String::new(),phase:"local".into(),
-            consent:None,verified:false,authorized:false,destination:None,managed:false,
+            consent:None,verified:false,receipt_changed:false,authorized:false,destination:None,managed:false,
             directory,
             port,
             guard,
@@ -123,6 +124,7 @@ impl Transport {
         if let Some(name)=config["platformWorkspace"].as_str() { self.scope.push_str(&format!(" · Platform: {name}")); }
         self.destination=config["port"].as_u64().map(|p|format!("http://127.0.0.1:{p}/mcp"));
         self.resource=config["resource"].as_str().map(String::from);
+        self.subscription="Sin comprobar en esta apertura";
         self.managed=true;
         self.retry();
     }
@@ -270,7 +272,7 @@ impl Transport {
             }
         });
         self.events = Some(rx);
-        self.tunnel = "Conectando · actualiza para comprobar el estado";
+        self.tunnel = "Conectando…";
         Ok(())
     }
 
@@ -295,7 +297,11 @@ impl Transport {
                     "copied" => self.notice=Some("Credencial copiada. Pégala solo en ChatGPT y limpia el portapapeles."),
                     "control_failed"=>self.notice=Some("La solicitud ya no está disponible. Actualiza la conexión."),
                     "consent_closed"=>self.consent=None,
-                    line if line.starts_with("consent ") => self.consent=Some(line[8..].to_owned()),
+                    line if line.starts_with("expired ") && self.consent.as_deref()==Some(&line[8..]) => {
+                        self.consent=None;
+                        self.notice=Some("El código venció. Reinicia la autorización en ChatGPT.");
+                    }
+                    line if line.starts_with("consent ") => {self.notice=None;self.consent=Some(line[8..].to_owned());},
                     "credential_required" if self.managed => self.notice=Some("No se puede acceder al almacén de credenciales de Windows."),
                     "credential_required" => {
                         self.notice = Some(match self.mode {
@@ -327,6 +333,10 @@ impl Transport {
                     "accepted" => { self.authorized=true; if !self.verified {self.phase="verify".into();self.access = "Solicitud MCP autorizada";} },
                     "core_rejected" => self.access = "Solicitud rechazada por el Scheduler",
                     "unavailable" => self.access = "Revisa el proveedor de autorización",
+                    "acknowledged" => {
+                        self.subscription = "Dot confirmó la recepción de un aviso";
+                        self.receipt_changed = true;
+                    }
                     "subscribed" => {
                         self.subscription = "Última suscripción aceptada · challenge confirmado"
                     }

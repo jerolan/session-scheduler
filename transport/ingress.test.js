@@ -58,4 +58,10 @@ test('only a successful session listing proves Dot can read; the admin endpoint 
   assert.ok(!reports.includes('read_verified'))
   await send('list_sessions')
   assert.equal(reports.at(-1),'read_verified')
+  reply.result.content[0].text='{"confirmed":false}'
+  await send('confirm_event')
+  assert.ok(!reports.includes('acknowledged'))
+  reply.result.content[0].text='{"confirmed":true}'
+  await send('confirm_event')
+  assert.equal(reports.at(-1),'acknowledged')
 })

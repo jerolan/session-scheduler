@@ -351,7 +351,7 @@ pub(super) fn pending_consent(state: &State, handle: &str) -> El {
                 .w_full()
                 .wrap(),
         )
-        .child(note("Comprueba que el código coincide con el del navegador. Escribe el código del navegador y pulsa Aprobar."))
+        .child(note("Comprueba que el código coincide con el del navegador. Pega el código del navegador y pulsa Aprobar."))
         .child(field("dot-browser-code", "Código del navegador", &state.connections.browser_code,
             |s| Some(&mut s.connections.browser_code)))
         .child(row().gap(8.0)
@@ -408,7 +408,13 @@ fn verification(state: &State, transport: &Transport) -> El {
     } else {
         panel = panel.child(detail("Entrega de eventos · sin acuse registrado"));
     }
-    panel.child(note("Pide a Dot que liste las sesiones. Completa un turno de prueba y comprueba que Dot reciba el aviso. Pulsa Actualizar para consultar el acuse local."))
+    if !transport.verified {
+        panel = panel.child(note("Pide a Dot que liste las sesiones para comprobar la lectura."));
+    }
+    if state.rows.as_ref().ok().and_then(|s| s.receipt.as_ref()).is_none() {
+        panel = panel.child(note("Pide a Dot que se suscriba a turn.completed y confirme el aviso tras un turno de prueba."));
+    }
+    panel
 }
 
 fn revoke(state: &mut State) {

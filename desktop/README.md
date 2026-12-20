@@ -23,15 +23,15 @@ Para **Secure MCP Tunnel**, comprueba en [Platform](https://developers.openai.co
 
 ## Autorizar y comprobar la entrega
 
-En ChatGPT registra la app como **Session Scheduler** en el workspace de ensayo. Para HTTPS y OpenTunnel usa la URL publicada con OAuth. Compara la solicitud del navegador con la de Conexiones antes de aprobar. Continúa en el navegador. Si los códigos no coinciden, rechaza la solicitud.
+En ChatGPT registra la app como **Session Scheduler** en el workspace de ensayo. Para HTTPS y OpenTunnel usa la URL publicada con OAuth. Pulsa **Copiar código** en el navegador. La solicitud aparece arriba en Conexiones. Si los códigos coinciden, pega el del navegador y pulsa **Aprobar**. Vuelve al navegador y pulsa **Continuar en ChatGPT**. Si los códigos no coinciden o no iniciaste la solicitud, recházala.
 
-Pide a Dot que llame a `list_sessions`. Una lectura válida puede devolver una lista vacía. Suscribe a Dot a `turn.completed` antes de iniciar un turno inocuo. Espera el aviso sin consultar el estado y pide a Dot que confirme el evento con `confirm_event`. Compara los identificadores del evento, sesión y turno con los de la app. Repite tras reiniciar, sin crear otra conexión. La respuesta HTTP del callback por sí sola no prueba recepción.
+Pide a Dot que llame a `list_sessions`. Una lectura válida puede devolver una lista vacía. Suscribe a Dot a `turn.completed` antes de iniciar un turno inocuo. Espera el aviso sin consultar el estado y pide a Dot que confirme el evento con `confirm_event`. El acuse actualiza Conexiones sin pulsar Actualizar. Compara los identificadores del evento, sesión y turno con los de la app. Repite tras reiniciar, sin crear otra conexión. La respuesta HTTP del callback por sí sola no prueba recepción.
 
 Para retirar el acceso, revoca la conexión en la app. Comprueba que la credencial anterior no permite leer, actuar ni recibir avisos pendientes. La app conserva el historial y no elimina un proxy externo.
 
 ## Instalador y corte
 
-Genera el instalador con `packaging/windows.ps1` y ejecuta `pwsh -NoProfile -File tests/windows_install.ps1 -Installer target/SessionSchedulerSetup.exe`. El ensayo local no reemplaza la verificación con Dot. Conserva la instalación anterior hasta confirmar los dos turnos y la revocación. Antes de retirar recursos, atribuye cada proceso, arranque, archivo, credencial, suscripción, conector y túnel. No copies la base anterior ni retires datos o configuraciones de los agentes.
+Genera el instalador con `packaging/windows.ps1` y ejecuta `pwsh -NoProfile -File tests/windows_install.ps1 -Installer target/SessionSchedulerSetup.exe`. Para comprobar el aviso de autorización sin publicar, ejecuta `pwsh -NoProfile -File tests/windows_consent.ps1 -Install <carpeta-instalada>`. La prueba usa un perfil temporal y rechaza la solicitud local. El ensayo local no reemplaza la verificación con Dot. Conserva la instalación anterior hasta confirmar los dos turnos y la revocación. Antes de retirar recursos, atribuye cada proceso, arranque, archivo, credencial, suscripción, conector y túnel. No copies la base anterior ni retires datos o configuraciones de los agentes.
 
 ### Comprobar el CLI incluido sin iniciar sesión
 

@@ -57,9 +57,14 @@ export function ingress(config, introspect, forward, report = () => {}, routes) 
       const body = await response.text()
       if (response.ok) {
         report('accepted')
-        if (request.method === 'tools/call' && request.params?.name === 'list_sessions') {
+        const tool = request.method === 'tools/call' && request.params?.name
+        if (tool === 'list_sessions' || tool === 'confirm_event') {
           const result = JSON.parse(body)?.result
-          if (result?.isError === false && Array.isArray(JSON.parse(result.content[0].text))) report('read_verified')
+          if (result?.isError === false) {
+            const value = JSON.parse(result.content[0].text)
+            if (tool === 'list_sessions' && Array.isArray(value)) report('read_verified')
+            if (tool === 'confirm_event' && value?.confirmed === true) report('acknowledged')
+          }
         }
         if (request.method === 'events/unsubscribe' && JSON.parse(body)?.result) report('unsubscribed')
         if (request.method === 'events/subscribe') {
