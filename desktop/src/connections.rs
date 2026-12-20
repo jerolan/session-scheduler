@@ -160,7 +160,7 @@ fn field(
 
 fn toggle(id: &'static str, title: &'static str, value: bool, action: fn(&mut Draft)) -> El {
     let k = rune_theme_opencode::kit(true);
-    row().key(id).role("checkbox").label(title).checked(value).focusable(true)
+    row().key(id).role("checkbox").label(title).checked(value).focusable(true).press_on_return()
         .gap(8.0).h(36.0).px(12.0).radius(6.0).center_y()
         .fill(k.c.bg_base).hover(k.c.hover)
         .child(label(if value { "☑" } else { "☐" }))
