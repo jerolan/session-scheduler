@@ -21,6 +21,9 @@ use windows_sys::Win32::{
             ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
             GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT,
         },
+        Cryptography::{
+            CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+        },
         EqualSid, GetAce, GetSecurityDescriptorControl, GetSecurityDescriptorOwner,
         GetTokenInformation, TokenUser, ACCESS_ALLOWED_ACE, DACL_SECURITY_INFORMATION,
         OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION, PSID, SECURITY_ATTRIBUTES,
@@ -70,6 +73,58 @@ fn check(ok: i32) -> io::Result<()> {
         Err(io::Error::last_os_error())
     } else {
         Ok(())
+    }
+}
+
+impl super::StateFiles {
+    pub(crate) fn protect_for_current_user(bytes: &mut [u8]) -> io::Result<Vec<u8>> {
+        dpapi(bytes, true)
+    }
+
+    pub(crate) fn unprotect_for_current_user(bytes: &mut [u8]) -> io::Result<Vec<u8>> {
+        dpapi(bytes, false)
+    }
+}
+
+fn dpapi(bytes: &mut [u8], protect: bool) -> io::Result<Vec<u8>> {
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: bytes.len().try_into().map_err(io::Error::other)?,
+        pbData: bytes.as_mut_ptr(),
+    };
+    let mut output = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: null_mut(),
+    };
+    // Use the current user's DPAPI keys (no machine flag) and never prompt.
+    unsafe {
+        let result = if protect {
+            CryptProtectData(
+                &input,
+                null(),
+                null(),
+                null(),
+                null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
+        } else {
+            CryptUnprotectData(
+                &input,
+                null_mut(),
+                null(),
+                null(),
+                null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
+        };
+        check(result)?;
+        let _allocation = LocalAllocation(output.pbData.cast());
+        // DPAPI returns a LocalAlloc buffer. A zero-length blob may be null.
+        if output.cbData == 0 {
+            return Ok(Vec::new());
+        }
+        Ok(std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec())
     }
 }
 

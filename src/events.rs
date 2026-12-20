@@ -106,6 +106,61 @@ struct Subscription {
     receipt: Option<(DateTime<Utc>, Receipt)>,
 }
 
+#[cfg(windows)]
+mod subscription_secrets {
+    use super::{io, secret_key, Engine, StateFiles, Subscription, STANDARD};
+
+    const DPAPI_PREFIX: &str = "dpapi:";
+
+    fn protect(secret: &str) -> io::Result<String> {
+        let mut plaintext = secret.as_bytes().to_vec();
+        let bytes = StateFiles::protect_for_current_user(&mut plaintext)?;
+        Ok(format!("{DPAPI_PREFIX}{}", STANDARD.encode(bytes)))
+    }
+
+    fn unprotect(secret: &mut String) -> io::Result<bool> {
+        let invalid = || {
+            io::Error::new(io::ErrorKind::InvalidData, "invalid Windows subscription secret")
+        };
+        let legacy = match secret.strip_prefix(DPAPI_PREFIX) {
+            Some(encoded) => {
+                let mut bytes = STANDARD.decode(encoded).map_err(|_| invalid())?;
+                let plaintext = StateFiles::unprotect_for_current_user(&mut bytes)
+                    .map_err(|error| {
+                        io::Error::other(format!(
+                            "could not decrypt Windows subscription secret: {error}"
+                        ))
+                    })?;
+                *secret = String::from_utf8(plaintext).map_err(|_| invalid())?;
+                false
+            }
+            None => true,
+        };
+        // Legacy plaintext has a distinct whsec_ format. Reject all other values.
+        secret_key(secret).ok_or_else(invalid)?;
+        Ok(legacy)
+    }
+
+    pub(super) fn encrypt(subscriptions: &mut [Subscription]) -> io::Result<()> {
+        for sub in subscriptions {
+            sub.secret = protect(&sub.secret)?;
+            sub.old_secret = sub.old_secret.as_deref().map(protect).transpose()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn decrypt(subscriptions: &mut [Subscription]) -> io::Result<bool> {
+        let mut legacy = false;
+        for sub in subscriptions {
+            legacy |= unprotect(&mut sub.secret)?;
+            if let Some(old_secret) = &mut sub.old_secret {
+                legacy |= unprotect(old_secret)?;
+            }
+        }
+        Ok(legacy)
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct PendingEvent {
     #[serde(default)]
@@ -283,6 +338,14 @@ impl Events {
                 "state belongs to another account",
             ));
         }
+        #[cfg(windows)]
+        let (subscriptions, rewrite) = {
+            let mut subscriptions = subscriptions;
+            let rewrite = subscription_secrets::decrypt(&mut subscriptions)?;
+            (subscriptions, rewrite)
+        };
+        #[cfg(not(windows))]
+        let rewrite = false;
         let pending = match state.read(StateFile::PendingEvents)? {
             Some(file) => serde_json::from_reader(file).map_err(io::Error::other)?,
             None => Vec::new(),
@@ -343,7 +406,7 @@ impl Events {
                 )
             })?;
         }
-        service.cleanup()?;
+        service.cleanup_subscriptions(rewrite)?;
         Ok(service)
     }
     fn target(&self, raw: &str) -> Result<(Url, Option<IpAddr>), ()> {
@@ -373,6 +436,14 @@ impl Events {
         Ok((url, Some(ip)))
     }
     fn persist(&self, subs: &[Subscription]) -> io::Result<()> {
+        #[cfg(windows)]
+        let protected = {
+            let mut protected = subs.to_vec();
+            subscription_secrets::encrypt(&mut protected)?;
+            protected
+        };
+        #[cfg(windows)]
+        let subs = &protected;
         self.state.replace(StateFile::Subscriptions, |file| {
             serde_json::to_writer(file, subs).map_err(io::Error::other)
         })
@@ -439,6 +510,10 @@ impl Events {
     }
 
     pub fn cleanup(&self) -> io::Result<()> {
+        self.cleanup_subscriptions(false)
+    }
+
+    fn cleanup_subscriptions(&self, rewrite: bool) -> io::Result<()> {
         let mut lock = self
             .subscriptions
             .lock()
@@ -455,7 +530,7 @@ impl Events {
                 sub.old_secret_until = None;
             }
         }
-        if *lock != next {
+        if rewrite || *lock != next {
             self.persist(&next)?;
             *lock = next;
         }
