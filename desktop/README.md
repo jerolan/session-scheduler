@@ -23,7 +23,10 @@ Para **Secure MCP Tunnel**, comprueba en [Platform](https://developers.openai.co
 
 ## Autorizar y comprobar la entrega
 
-En ChatGPT registra la app como **Session Scheduler** en el workspace de ensayo. Para HTTPS y OpenTunnel usa la URL publicada con OAuth. Pulsa **Copiar código** en el navegador. La solicitud aparece arriba en Conexiones. Si los códigos coinciden, pega el del navegador y pulsa **Aprobar**. Vuelve al navegador y pulsa **Continuar en ChatGPT**. Si los códigos no coinciden o no iniciaste la solicitud, recházala.
+En ChatGPT registra la app como **Session Scheduler** en el workspace de ensayo. Elige la opción que corresponde a tu ruta:
+
+- **Secure MCP Tunnel:** elige **Tunnel** en ChatGPT y selecciona el túnel que autorizaste para ese workspace. Usa la credencial MCP de Conexiones para la autenticación bearer. No uses la clave de ejecución del cliente ni sigas los pasos de OAuth.
+- **HTTPS propio y OpenTunnel:** usa la URL publicada con OAuth. Pulsa **Copiar código** en el navegador. La solicitud aparece arriba en Conexiones. Si los códigos coinciden, pega el del navegador y pulsa **Aprobar**. Vuelve al navegador y pulsa **Continuar en ChatGPT**. Si los códigos no coinciden o no iniciaste la solicitud, recházala.
 
 Pide a Dot que llame a `list_sessions`. Una lectura válida puede devolver una lista vacía. Suscribe a Dot a `turn.completed` antes de iniciar un turno inocuo. Espera el aviso sin consultar el estado y pide a Dot que confirme el evento con `confirm_event`. El acuse actualiza Conexiones sin pulsar Actualizar. Compara los identificadores del evento, sesión y turno con los de la app. Repite tras reiniciar, sin crear otra conexión. La respuesta HTTP del callback por sí sola no prueba recepción.
 

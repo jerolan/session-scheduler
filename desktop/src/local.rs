@@ -41,9 +41,10 @@ fn profile() -> Result<PathBuf, &'static str> {
     let base = env::var_os("LOCALAPPDATA").map(PathBuf::from);
     #[cfg(not(windows))]
     let base = env::var_os("HOME").map(|p| PathBuf::from(p).join("Library/Application Support"));
-    Ok(base
-        .ok_or("Revisa el perfil de usuario.")?
-        .join("Session Scheduler").join("Connections"))
+    let profile = base.ok_or("Revisa el perfil de usuario.")?.join("Session Scheduler");
+    #[cfg(windows)]
+    let profile = profile.join("Connections");
+    Ok(profile)
 }
 
 fn key() -> Result<String, &'static str> {
