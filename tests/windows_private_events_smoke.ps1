@@ -24,6 +24,12 @@ if ($useOpenCode) {
     $FixtureExe = (Resolve-Path -LiteralPath $FixtureExe).Path
 }
 function Assert($condition, [string]$message) { if (-not $condition) { throw $message } }
+function Assert-ProtectedSecret([string]$stored, [string]$expected) {
+    Assert ($stored -clike 'dpapi:*' -and -not $stored.Contains($expected)) 'Subscription secret was not protected at rest'
+    $bytes = [Convert]::FromBase64String($stored.Substring('dpapi:'.Length))
+    $unprotected = [Security.Cryptography.ProtectedData]::Unprotect($bytes, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
+    Assert ([Text.Encoding]::UTF8.GetString($unprotected) -ceq $expected) 'DPAPI did not recover the original secret'
+}
 function Free-Port { $l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $l.Start(); try { return $l.LocalEndpoint.Port } finally { $l.Stop() } }
 function Rpc([string]$method, $params) {
     $body = @{jsonrpc='2.0'; id=1; method=$method; params=$params} | ConvertTo-Json -Depth 20 -Compress
@@ -55,13 +61,18 @@ function Stop-Scheduler {
     }
     $script:process = $null
 }
-function Next-Message([int]$timeout = 10) {
+function Next-Message([int]$timeout = 10, [ValidateSet('original','rotated','both')][string]$signatures = 'original') {
     $deadline = [DateTime]::UtcNow.AddSeconds($timeout)
     do {
         $messages = @(Receive-Job $receiver)
         if ($messages.Count -gt 0) {
             $m = $messages[0]; if ($m.error) { throw $m.error }
-            Assert ($m.signature -ceq $m.expected) 'Invalid webhook signature'
+            $expected = switch ($signatures) {
+                'original' { $m.original }
+                'rotated' { $m.rotated }
+                'both' { "$($m.rotated) $($m.original)" }
+            }
+            Assert ($m.signature -ceq $expected) 'Invalid webhook signature'
             return $m
         }
         if ($receiver.State -ne 'Running') { throw "Receiver stopped: $($receiver.State)" }
@@ -76,9 +87,13 @@ $stopReceiver = Join-Path $workspace 'stop-receiver'
 New-Item -ItemType Directory -Path $workspace | Out-Null
 $port = Free-Port; $receiverPort = Free-Port
 $key = [Security.Cryptography.RandomNumberGenerator]::GetBytes(32)
-$receiver = Start-Job -ArgumentList $receiverPort,([Convert]::ToBase64String($key)),$stopReceiver -ScriptBlock {
-    param($port, $key64, $stopFile)
+$rotatedKey = [Security.Cryptography.RandomNumberGenerator]::GetBytes(32)
+$rotatedSecret = 'whsec_' + [Convert]::ToBase64String($rotatedKey)
+$receiver = Start-Job -ArgumentList $receiverPort,([Convert]::ToBase64String($key)),([Convert]::ToBase64String($rotatedKey)),$stopReceiver -ScriptBlock {
+    param($port, $key64, $rotatedKey64, $stopFile)
     $ErrorActionPreference = 'Stop'
+    $key = [Convert]::FromBase64String($key64)
+    $rotatedKey = [Convert]::FromBase64String($rotatedKey64)
     $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $port)
     $listener.Start()
     Write-Output @{ready=$true}
@@ -100,12 +115,13 @@ $receiver = Start-Job -ArgumentList $receiverPort,([Convert]::ToBase64String($ke
                 while ($offset -lt $bytes.Length) { $n = $stream.Read($bytes, $offset, $bytes.Length-$offset); if ($n -eq 0) { throw 'Short request body' }; $offset += $n }
                 $prefix = [Text.Encoding]::UTF8.GetBytes($headers['webhook-id'] + '.' + $headers['webhook-timestamp'] + '.')
                 $signed = [byte[]]::new($prefix.Length + $bytes.Length); [Array]::Copy($prefix,0,$signed,0,$prefix.Length); [Array]::Copy($bytes,0,$signed,$prefix.Length,$bytes.Length)
-                $expected = 'v1,' + [Convert]::ToBase64String([Security.Cryptography.HMACSHA256]::HashData([Convert]::FromBase64String($key64), $signed))
+                $original = 'v1,' + [Convert]::ToBase64String([Security.Cryptography.HMACSHA256]::HashData($key, $signed))
+                $rotated = 'v1,' + [Convert]::ToBase64String([Security.Cryptography.HMACSHA256]::HashData($rotatedKey, $signed))
                 $raw = [Text.Encoding]::UTF8.GetString($bytes); $body = $raw | ConvertFrom-Json
                 $response = [Text.Encoding]::UTF8.GetBytes((@{challenge=$body.challenge} | ConvertTo-Json -Compress))
                 $responseHead = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Type: application/json`r`nContent-Length: $($response.Length)`r`nConnection: close`r`n`r`n")
                 $stream.Write($responseHead); $stream.Write($response)
-                Write-Output @{body=$raw;signature=$headers['webhook-signature'];expected=$expected;subscription=$headers['X-MCP-Subscription-Id']}
+                Write-Output @{body=$raw;signature=$headers['webhook-signature'];original=$original;rotated=$rotated;subscription=$headers['X-MCP-Subscription-Id']}
             } catch { Write-Output @{error=$_.ToString()} } finally { $client.Dispose() }
         }
     } finally { $listener.Stop() }
@@ -142,10 +158,13 @@ try {
     Assert ($null -eq $response.error -and $response.result.id) "Subscribe failed: $($response | ConvertTo-Json -Depth 10 -Compress)"
     $id = $response.result.id
     Check-PrivateAcl $state
-    Check-PrivateAcl (Join-Path $state 'event-subscriptions.json')
+    $subscriptionsPath = Join-Path $state 'event-subscriptions.json'
+    Check-PrivateAcl $subscriptionsPath
+    $storedSubscription = Get-Content -LiteralPath $subscriptionsPath -Raw | ConvertFrom-Json | Where-Object id -CEQ $id
+    Assert-ProtectedSecret $storedSubscription.secret $subscription.delivery.secret
     $verification = Next-Message; $body = $verification.body | ConvertFrom-Json
     Assert ($body.type -eq 'verification' -and $verification.subscription -eq $id) 'Verification or subscription ID mismatch'
-    function Check-Turn([string]$prompt, [string]$reason, [string]$sessionId) {
+    function Check-Turn([string]$prompt, [string]$reason, [string]$sessionId, [string]$signatures = 'original') {
         $call = if ($sessionId) {
             @{name='follow_up';arguments=@{session_id=$sessionId;prompt=$prompt}}
         } else {
@@ -154,7 +173,7 @@ try {
         $response = Rpc 'tools/call' $call
         Assert ($null -eq $response.error -and -not $response.result.isError) "$($call.name) failed: $($response | ConvertTo-Json -Depth 10 -Compress)"
         $ids = $response.result.content[0].text | ConvertFrom-Json
-        $message = Next-Message; $event = $message.body | ConvertFrom-Json
+        $message = Next-Message -signatures $signatures; $event = $message.body | ConvertFrom-Json
         Assert ($message.subscription -eq $id -and $event.name -eq 'turn.completed' -and $event.eventId -and $event.data.session_id -eq $ids.session_id -and $event.data.turn_id -eq $ids.turn_id -and $event.data.reason -eq $reason) "Completion mismatch: $($message.body)"
         return @{ids=$ids;event=$event}
     }
@@ -269,15 +288,18 @@ try {
     $null = Rpc 'events/unsubscribe' @{name='turn.recovery_required';arguments=@{};delivery=@{mode='webhook';url=$callback}}
     $requestsLog = Join-Path $workspace 'acp-requests.log'
     $requestsBefore = Get-Content -LiteralPath $requestsLog -Raw
-    # Wait until accepted callbacks are removed from durable delivery before killing the server.
-    $pendingPath = Join-Path $state 'pending-events.json'
-    $deadline = [DateTime]::UtcNow.AddSeconds(10)
-    do {
-        try { $pendingEvents = Get-Content -LiteralPath $pendingPath -Raw -ErrorAction Stop | ConvertFrom-Json -NoEnumerate } catch { $pendingEvents = @(1) }
-        if ($pendingEvents.Count -eq 0) { break }
-        Start-Sleep -Milliseconds 50
-    } while ([DateTime]::UtcNow -lt $deadline)
-    Assert ($pendingEvents.Count -eq 0) 'Accepted callbacks were not committed before restart'
+    function Wait-PendingEvents {
+        # Wait until accepted callbacks are removed from durable delivery before killing the server.
+        $pendingPath = Join-Path $state 'pending-events.json'
+        $deadline = [DateTime]::UtcNow.AddSeconds(10)
+        do {
+            try { $pendingEvents = Get-Content -LiteralPath $pendingPath -Raw -ErrorAction Stop | ConvertFrom-Json -NoEnumerate } catch { $pendingEvents = @(1) }
+            if ($pendingEvents.Count -eq 0) { break }
+            Start-Sleep -Milliseconds 50
+        } while ([DateTime]::UtcNow -lt $deadline)
+        Assert ($pendingEvents.Count -eq 0) 'Accepted callbacks were not committed before restart'
+    }
+    Wait-PendingEvents
     Stop-Scheduler
     Start-Scheduler
     $initial = Rpc 'initialize' @{protocolVersion='2025-11-25';capabilities=@{};clientInfo=@{name='windows-restart-smoke';version='1'}}
@@ -352,7 +374,58 @@ try {
     Assert ($requestsAfter.StartsWith($requestsBefore) -and (($requestsAfter.Substring($requestsBefore.Length) -split '\r?\n' | Where-Object { $_ }) -join '|') -ceq 'load|load|load|prompt') 'Reconciliation or continuation replayed a prompt or created a native session'
     $listedAfter = (Rpc 'tools/call' @{name='list_sessions';arguments=@{}}).result.content[0].text | ConvertFrom-Json
     Assert (@($listedAfter).Count -eq ($listedBeforeApproval.Count + 1) -and @($listedAfter | Where-Object session_id -ceq $activeIds.session_id).Count -eq 1) 'Continuation duplicated a Scheduler session'
-    $null = Check-Turn 'error' 'failed'
+    $last = Check-Turn 'error' 'failed'
+    Wait-PendingEvents
+    $rotation = Rpc 'events/subscribe' @{name=$subscription.name;arguments=$subscription.arguments;delivery=@{mode='webhook';url=$callback;secret=$rotatedSecret}}
+    Assert ($null -eq $rotation.error -and $rotation.result.id -ceq $id) 'Secret rotation changed the subscription ID'
+    $challenge = Next-Message -signatures rotated
+    Assert ($challenge.subscription -ceq $id -and ($challenge.body | ConvertFrom-Json).type -ceq 'verification') 'Rotated secret challenge was not delivered'
+    Stop-Scheduler
+
+    $stored = Get-Content -LiteralPath $subscriptionsPath -Raw | ConvertFrom-Json -AsHashtable -NoEnumerate
+    Assert ($stored.Count -eq 1 -and $stored[0].id -ceq $id) 'Unexpected stored subscriptions after rotation'
+    $saved = $stored[0]
+    Assert-ProtectedSecret $saved.secret $rotatedSecret
+    Assert-ProtectedSecret $saved.old_secret $subscription.delivery.secret
+    $rotationDeadline = $saved.old_secret_until
+    Start-Scheduler
+    $null = Check-Turn 'error' 'failed' -signatures both
+    Wait-PendingEvents
+    Stop-Scheduler
+
+    # Seed the previous JSON layout in this disposable state, including an acknowledgment.
+    $saved.secret = $rotatedSecret
+    $saved.old_secret = $subscription.delivery.secret
+    $confirmedAt = '2024-01-02T03:04:05Z'
+    $saved.confirmed = @($confirmedAt, $last.event.eventId)
+    $saved.receipt = @($confirmedAt, @{
+        session_id=$last.ids.session_id; turn_id=$last.ids.turn_id; event_id=$last.event.eventId
+    })
+    [IO.File]::WriteAllText($subscriptionsPath, (ConvertTo-Json -InputObject $stored -Depth 20 -Compress))
+    Start-Scheduler
+    $migrated = Get-Content -LiteralPath $subscriptionsPath -Raw | ConvertFrom-Json | Where-Object id -CEQ $id
+    Assert-ProtectedSecret $migrated.secret $rotatedSecret
+    Assert-ProtectedSecret $migrated.old_secret $subscription.delivery.secret
+    Assert ($migrated.old_secret_until -ceq $rotationDeadline -and $migrated.confirmed[1] -ceq $last.event.eventId) 'Migration changed rotation or confirmation state'
+    Assert (([DateTimeOffset]$migrated.receipt[0]) -eq ([DateTimeOffset]$confirmedAt) -and $migrated.receipt[0] -ceq $migrated.confirmed[0] -and $migrated.receipt[1].session_id -ceq $last.ids.session_id -and $migrated.receipt[1].turn_id -ceq $last.ids.turn_id -and $migrated.receipt[1].event_id -ceq $last.event.eventId) 'Migration changed the stored receipt'
+    $null = Check-Turn 'error' 'failed' -signatures both
+    Wait-PendingEvents
+    Stop-Scheduler
+
+    $protectedJson = Get-Content -LiteralPath $subscriptionsPath -Raw
+    foreach ($field in 'secret','old_secret') {
+        $corrupt = $protectedJson | ConvertFrom-Json -AsHashtable -NoEnumerate
+        $corrupt[0][$field] = 'dpapi:AA=='
+        $corruptJson = ConvertTo-Json -InputObject $corrupt -Depth 20 -Compress
+        [IO.File]::WriteAllText($subscriptionsPath, $corruptJson)
+        $script:process = Start-Process -FilePath $SchedulerExe -PassThru -WindowStyle Hidden -RedirectStandardError $stderrLog
+        Assert ($process.WaitForExit(10000) -and $process.ExitCode -eq 1) "Unreadable $field did not prevent startup"
+        Assert ((Get-Content -LiteralPath $stderrLog -Raw) -like '*could not decrypt Windows subscription secret*') "Unreadable $field did not fail at decryption"
+        Assert ((Get-Content -LiteralPath $subscriptionsPath -Raw) -ceq $corruptJson) "Unreadable $field caused a state rewrite"
+        Stop-Scheduler
+    }
+    [IO.File]::WriteAllText($subscriptionsPath, $protectedJson)
+    Start-Scheduler
     $unsubscribed = Rpc 'events/unsubscribe' @{name='turn.completed';arguments=@{};delivery=@{mode='webhook';url=$callback}}
     Assert ($null -eq $unsubscribed.error) 'Unsubscribe did not atomically replace subscriptions'
     Check-PrivateAcl (Join-Path $state 'event-subscriptions.json')
@@ -396,6 +469,7 @@ try {
     Write-Host 'PASS: explicit follow-up kept ACP session and context with distinct signed completions'
     Write-Host 'PASS: recovered history and result matched the original turn; explicit follow-up reused an unconfirmed session'
     Write-Host 'PASS: persisted subscription, atomic replacement, protected ACLs and denied ACP approval'
+    Write-Host 'PASS: current-user DPAPI protected both webhook secrets, legacy JSON preserved receipts, and undecryptable state prevented startup'
     Write-Host 'PASS: exact-workspace revocation, readable history, blocked follow-up and reconnect, persisted revocation and idempotent reapproval'
     Write-Host 'PASS: restart preserved exact scheduler, turn and native IDs, terminal outcome and archived visibility'
     Write-Host 'PASS: restart held the active turn for confirmation, blocked execution and sent no replay or extra event'
