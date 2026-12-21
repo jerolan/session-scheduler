@@ -834,6 +834,21 @@ for line in sys.stdin:
 
             yield state, call, expect_event, receiver
 
+    def test_restart_reports_both_turns(self):
+        with self.recovery_mcp() as (state, call, expect, receiver):
+            _, first = call('delegate', dict(workspace=state, prompt='wait_cancel'))
+            args = dict(session_id=first['session_id'], mode='restart', prompt='hello', clientRequestId='replace')
+            error, second = call('follow_up', args)
+            self.assertFalse(error, second)
+            self.assertEqual(second['delivery'], 'restarted')
+            self.assertNotEqual(second['turn_id'], first['turn_id'])
+            self.assertEqual(call('follow_up', args), (False, second))
+            Path(state, 'release-cancel').touch()
+            expect('turn.completed', first, 'cancelled')
+            expect('turn.completed', second, 'end_turn')
+            self.assertEqual(call('follow_up', args), (False, second))
+            self.assertEqual(call('inspect_session', first)[1]['turn_id'], second['turn_id'])
+
     def test_desktop_rechecks_the_grant_before_sending_each_notification(self):
         class Guard(BaseHTTPRequestHandler):
             def do_POST(self):

@@ -132,7 +132,7 @@ class Acceptance(unittest.TestCase):
 
     def test_follow_up_reports_unsupported_modes(self):
         first = self.finish('hello')
-        for mode in ('restart', 'invalid'):
+        for mode in ('invalid',):
             reply = self.call('follow_up', dict(session_id=first['session_id'], prompt='B', mode=mode))
             self.assertTrue(reply['isError'])
             self.assertEqual(json.loads(reply['content'][0]['text'])['status'], 'unsupported_follow_up_mode')

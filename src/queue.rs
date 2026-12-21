@@ -88,6 +88,28 @@ pub fn steer(state: &State, mut sessions: session_registry::SessionGuard<'_>, ar
     result(receipt, false)
 }
 
+// Reserve the next dispatch before requesting cancellation. The normal worker
+// waits for durable publication of A and rechecks the grant before starting B.
+pub fn restart(state: &State, row: &mut Value, args: &Value, grant: &Value) -> Value {
+    if row["status"] != "running" { return result(json!({"status":"no_running_turn"}), true); }
+    if !row["queue_pause"].is_null() || access::authorize("follow_up", args, Some(grant)).is_err() {
+        return result(json!({"status":"restart_blocked"}), true);
+    }
+    let id = row["session_id"].as_str().unwrap();
+    let tid = row["turn_id"].as_str().unwrap();
+    let Some(slot) = state.cancel_writers.lock().unwrap().get(id).cloned() else {
+        return result(json!({"status":"turn_not_ready"}), true);
+    };
+    schedule_cancel(slot, state.sessions.clone(), id.to_owned(), tid.to_owned());
+    row["status"] = json!("cancelling");
+    let next = Uuid::new_v4();
+    let receipt = json!({"delivery":"restarted","session_id":row["session_id"],"message_id":next,"turn_id":next});
+    if !row["queue"].is_array() { row["queue"] = json!([]); }
+    row["queue"].as_array_mut().unwrap().insert(0, json!({"args":args,"receipt":receipt,"grant":grant}));
+    remember(row, args, &receipt);
+    result(receipt, false)
+}
+
 pub fn enqueue(row: &mut Value, args: &Value, grant: &Value) -> Option<Value> {
     if args["mode"] == "steer" { return Some(result(json!({"status":"steer_unsupported"}), true)); }
     if row["status"] != "running" && row["status"] != "cancelling" && waiting(row).is_empty() && row["queue_pause"].is_null() {
@@ -254,6 +276,9 @@ pub fn manage(state: &State, args: &Value, grant: &Value) -> Value {
     if args["action"] == "read" {
         return result(json!({"message_id":message,"text":item["args"]["prompt"]}), false);
     }
+    if item["receipt"]["delivery"] == "restarted" {
+        return result(json!({"status":"restart_reserved"}), true);
+    }
     // A caller cannot replace the prompt of a more privileged turn.
     if let Err(status) = access::authorize("follow_up", &item["args"], Some(grant)) {
         return result(json!({"status":status}), true);
@@ -268,6 +293,9 @@ pub fn manage(state: &State, args: &Value, grant: &Value) -> Value {
             let target = if before.is_null() {
                 items.len()
             } else if let Some(position) = locate(before) {
+                if items[position]["receipt"]["delivery"] == "restarted" {
+                    return result(json!({"status":"restart_reserved"}), true);
+                }
                 position
             } else {
                 return result(json!({"status":"message_not_queued","message_id":before}), true);
