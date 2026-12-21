@@ -101,6 +101,11 @@ pub fn steer(state: &State, sessions: session_registry::SessionGuard<'_>, args: 
     let message = item.as_ref().map(|m| m["receipt"]["message_id"].clone()).unwrap_or_else(|| json!(Uuid::new_v4()));
     let uncertain = json!({"status":"steer_unconfirmed","message_id":message,"turn_id":tid});
     if item.is_none() { remember(row, args, &uncertain); }
+    if let Some(key) = args["request_id"].as_str() {
+        let original = item.as_ref().map(|m| &m["receipt"]).unwrap_or(&uncertain);
+        row["requests"][key] = json!({"follow":true,"turn_id":tid,"runtimeMode":args["runtimeMode"],
+            "steer_message":message,"receipt":original});
+    }
     let inbox = format!("msg_{}", message.as_str().unwrap());
     let mut entry = json!({"author":"Dot","kind":"steer","text":args["prompt"],"turn_id":tid,"message_id":message});
     if opencode { entry["inbox_id"] = json!(inbox); }
@@ -117,6 +122,7 @@ pub fn steer(state: &State, sessions: session_registry::SessionGuard<'_>, args: 
     if let Err(status) = outcome {
         if status == "steer_unconfirmed" { return result(uncertain, true); }
         row["messages"].as_array_mut().unwrap().retain(|m| m["message_id"] != message);
+        if let Some(key) = args["request_id"].as_str() { row["requests"].as_object_mut().unwrap().remove(key); }
         if let (Some(i), Some(item)) = (index, item) {
             row["queue"].as_array_mut().unwrap().insert(i, item);
             state.sessions.wake_queue();
@@ -129,7 +135,10 @@ pub fn steer(state: &State, sessions: session_registry::SessionGuard<'_>, args: 
         entry["status"] = json!("steered");
     }
     let receipt = json!({"delivery":"steered","session_id":id,"message_id":message,"turn_id":tid});
-    if index.is_none() { remember(row, args, &receipt); }
+    if index.is_none() {
+        remember(row, args, &receipt);
+        if let Some(key) = args["request_id"].as_str() { row["requests"][key]["receipt"] = receipt.clone(); }
+    }
     result(receipt, false)
 }
 

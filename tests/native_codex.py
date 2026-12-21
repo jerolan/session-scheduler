@@ -37,7 +37,7 @@ class NativeCodex(unittest.TestCase):
                     if row.get('native_run_id'): break
                     time.sleep(.02)
                 self.assertTrue(row['capabilities']['steer'])
-                args = dict(session_id=first['session_id'], mode='queue', prompt='promoted', clientRequestId='q')
+                args = dict(session_id=first['session_id'], mode='queue', prompt='promoted', request_id='q')
                 _, receipt = call('follow_up', args)
                 ref = dict(session_id=first['session_id'], message_id=receipt['message_id'])
                 error, promoted = call('queue', dict(ref, action='promote_to_steer'))

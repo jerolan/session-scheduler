@@ -68,9 +68,13 @@ impl State {
                     if !queued { return (result(item["receipt"].clone(), false), None); }
                 }
                 if let Some(entry) = record["requests"].get(key) {
+                    let original = if let Some(message) = entry.get("steer_message") {
+                        record["messages"].as_array().and_then(|messages| messages.iter().find(|m| m["message_id"] == *message))
+                            .and_then(|m| m["text"].as_str())
+                    } else { prompt_for(record, &entry["turn_id"]) };
                     if record["workspace"] != json!(workspace)
                         || record["agent"] != agent
-                        || prompt_for(record, &entry["turn_id"]) != Some(prompt)
+                        || original != Some(prompt)
                         || entry["follow"] != follow
                         || entry["model"] != args["options"]["model"]
                         || entry["runtimeMode"] != args["runtimeMode"]
@@ -83,7 +87,7 @@ impl State {
                             "delivery":"started", "message_id":entry["turn_id"], "turn_id":entry["turn_id"],
                             "session_id":record["session_id"], "runtimeMode":entry["appliedMode"]
                         }));
-                        return (result(reply, false), None);
+                        return (result(reply.clone(), reply["status"] == "steer_unconfirmed"), None);
                     }
                     return (
                         result(
