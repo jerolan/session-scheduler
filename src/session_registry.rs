@@ -123,7 +123,7 @@ fn load_records(
     let mut records = BTreeMap::new();
     for row in rows {
         let (id, metadata) = row?;
-        let mut record: Value = serde_json::from_str(&metadata)?;
+        let mut record = registry_metadata(&serde_json::from_str(&metadata)?);
         let unresolved = record["unresolved_turn_ids"]
             .as_array()
             .is_some_and(|ids| !ids.is_empty());

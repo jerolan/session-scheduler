@@ -212,7 +212,15 @@ class NativeCodex(unittest.TestCase):
             (path / "codex-scenario").write_text("own-thread")
             args = dict(agent="codex", workspace=root, prompt="hello")
             for op in ("delegate", "follow_up"):
+                if op == "follow_up":
+                    with sqlite3.connect(state / "registry/sessions.sqlite") as db:
+                        db.execute("UPDATE sessions SET metadata=json_set(metadata, '$.codex_handoff', 'old', '$.workspace_access', 'old')")
                 with self.workspace_mcp(state, root, extra=extra) as (_, call):
+                    if op == "follow_up":
+                        error, restored = call("inspect_session", ids)
+                        self.assertFalse(error, restored)
+                        self.assertNotIn("codex_handoff", restored)
+                        self.assertNotIn("workspace_access", restored)
                     error, ids = call(op, args)
                     self.assertFalse(error, ids)
                     for _ in range(150):
