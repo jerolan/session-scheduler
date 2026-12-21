@@ -1,6 +1,6 @@
 ---
 name: verify-session-scheduler
-description: Verifica Session Scheduler por MCP y en Rune para Windows. Úsala para probar la pantalla Conexión, proveedores ACP, opciones, permisos, turnos, importación de Codex, preguntas de OpenCode o Claude, recuperación, avisos de Dot y acuses.
+description: Verifica Session Scheduler por MCP y en Rune para Windows. Úsala para probar la pantalla Conexión, proveedores ACP, opciones, consentimiento, vencimiento, workspaces, modos de ejecución, aprobaciones MCP, turnos, importación de Codex, preguntas de OpenCode o Claude, recuperación, avisos de Dot y acuses.
 ---
 
 # Verificar Session Scheduler
@@ -28,7 +28,7 @@ El script verifica **HEAD**, no cambios de producto sin commit. Exporta ese árb
 
 `doctor.log` debe mostrar `HttpEvents.test_authenticated_discovery` y `OK`. Comprueba `initialize`, catálogo de eventos, rechazo de credencial incorrecta y protocolo. El script guarda revisión y huella del ejecutable. Cada arranque HTTP del recorrido Node espera `ping` autenticado del core hijo. Tras cualquier fallo revisa el log, corrige el requisito y vuelve a empezar en limpio.
 
-Para un perfil Windows autorizado, comprueba ruta y versión del ejecutable, ACL privada, PID dueño del puerto loopback y lectura autenticada en Conexión. En el cliente configurado verifica `initialize`, `tools/list`, `events/list` y `list_sessions`. Una lista vacía vale. El perfil limitado de #31 debe ofrecer `answer_question` y `confirm_event`. Si la interfaz queda atascada, restablece solo el ensayo y repite el diagnóstico.
+Para un perfil Windows autorizado, comprueba ruta y versión del ejecutable, ACL privada, PID dueño del puerto loopback y lectura autenticada en Conexión. En el cliente configurado verifica `initialize`, `tools/list`, `events/list` y `list_sessions`. Una lista vacía vale. Comprueba que el catálogo ofrece `answer_question`, `confirm_event`, `list_approvals` y `respond_approval`. Con Read-only puedes consultar aprobaciones y confirmar eventos; responder preguntas o aprobaciones exige al menos Supervised. Si la interfaz queda atascada, restablece solo el ensayo y repite el diagnóstico.
 
 ## Drive
 

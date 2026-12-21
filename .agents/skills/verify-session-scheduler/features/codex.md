@@ -10,7 +10,7 @@ Registra el workspace y autoriza al menos Supervised. Sigue la [guía de importa
 
 ## Driving it with MCP
 
-1. `native_codex.py` simula el proveedor. En un ensayo real, llama a `import_session` con `agent: codex`, `workspace` y `native_session_id`. Exige `idle`. Comprueba los mensajes y la identidad mediante `inspect_session`. Importar puede llamar a `thread/resume`, pero nunca a `turn/start`.
+1. `native_codex.py` simula el proveedor. En un ensayo real, llama a `import_session` con `agent: codex`, `workspace` y `native_session_id`. En la primera importación exige `idle`. Al repetir una importación admisible, comprueba que conserva el `session_id` y el estado (`idle` o `completed`). Comprueba los mensajes y la identidad mediante `inspect_session`. Importar puede llamar a `thread/resume`, pero nunca a `turn/start`.
 2. Envía `follow_up` con `session_id`, `runtimeMode: supervised`, `prompt` y un `request_id` nuevo. Comprueba un solo turno en el mismo hilo. Ante un resultado ambiguo inspecciona antes de reintentar con la misma clave.
 
 ## Gotchas
