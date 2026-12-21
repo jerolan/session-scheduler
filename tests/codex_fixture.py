@@ -128,6 +128,9 @@ for line in sys.stdin:
         result = settings
     elif method == "turn/start":
         prompt = params["input"][0]["text"]
+        if prompt == 'slow start':
+            import time
+            time.sleep(2.4)
         if case == "own-thread":
             with Path("prompts").open("a") as log: print(prompt, file=log)
             Path("turn.json").write_text(json.dumps(params))

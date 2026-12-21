@@ -117,7 +117,17 @@ impl State {
                 }
                 if args["mode"] == "steer" || (provider.capabilities().steer && record["status"] == "running"
                     && args["mode"] != "queue" && queue::same_mode(record, args)) {
-                    return (queue::steer(self, sessions, args, grant, None), None);
+                    match queue::steer(self, sessions, args, grant, None) {
+                        Ok(reply) => return (reply, None),
+                        Err("no_running_turn" | "turn_not_ready" | "steer_rejected") if args["mode"] != "steer" => {
+                            // Re-read the turn after readiness or a definitive rejection.
+                            let mut fallback = args.clone();
+                            fallback["mode"] = json!("queue");
+                            drop(_admission);
+                            return self.native_turn(&fallback, source);
+                        }
+                        Err(status) => return (queue::steer_error(status), None),
+                    }
                 }
                 if let Some(reply) = queue::enqueue(record, args, grant) { return (reply, None); }
             }

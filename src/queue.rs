@@ -81,22 +81,23 @@ pub fn same_mode(row: &Value, args: &Value) -> bool {
     else { row["runtimeMode"] == args["runtimeMode"] }
 }
 
+pub fn steer_error(status: &str) -> Value { result(json!({"status":status}), true) }
+
 // Admission stays locked while the provider responds; the registry must remain
 // available to the turn reader. Persist uncertainty before crossing the wire.
-pub fn steer(state: &State, sessions: session_registry::SessionGuard<'_>, args: &Value, grant: &Value, index: Option<usize>) -> Value {
+pub fn steer(state: &State, sessions: session_registry::SessionGuard<'_>, args: &Value, grant: &Value, index: Option<usize>) -> Result<Value, &'static str> {
     let id = args["session_id"].as_str().unwrap();
     let mut sessions = ready(state, sessions, id);
     let row = sessions.get_mut(id).unwrap();
-    let fail = |status: &str| result(json!({"status":status}), true);
-    if row["native_adapter"] != true || !Provider::parse(&row["agent"]).is_some_and(|p| p.capabilities().steer) { return fail("steer_unsupported"); }
-    if row["status"] != "running" { return fail("no_running_turn"); }
-    if !same_mode(row, args) { return fail("steer_runtime_mode_mismatch"); }
+    if row["native_adapter"] != true || !Provider::parse(&row["agent"]).is_some_and(|p| p.capabilities().steer) { return Err("steer_unsupported"); }
+    if row["status"] != "running" { return Err("no_running_turn"); }
+    if !same_mode(row, args) { return Err("steer_runtime_mode_mismatch"); }
     if state.session_workspace(row).is_err()
-        || access::authorize("follow_up", args, Some(grant)).is_err() { return fail("access_denied"); }
+        || access::authorize("follow_up", args, Some(grant)).is_err() { return Err("access_denied"); }
     let tid = row["turn_id"].clone();
     let opencode = row["agent"] == "opencode";
     let session = row["native_session_id"].clone();
-    if !row["native_run_id"].is_string() && !(opencode && row["native_cursor"].is_number()) { return fail("turn_not_ready"); }
+    if !row["native_run_id"].is_string() && !(opencode && row["native_cursor"].is_number()) { return Err("turn_not_ready"); }
     let item = index.map(|i| row["queue"].as_array_mut().unwrap().remove(i));
     let message = item.as_ref().map(|m| m["receipt"]["message_id"].clone()).unwrap_or_else(|| json!(Uuid::new_v4()));
     let uncertain = json!({"status":"steer_unconfirmed","message_id":message,"turn_id":tid});
@@ -121,7 +122,7 @@ pub fn steer(state: &State, sessions: session_registry::SessionGuard<'_>, args: 
     let mut sessions = state.sessions.lock().unwrap();
     let row = sessions.get_mut(id).unwrap();
     if let Err(status) = outcome {
-        if status == "steer_unconfirmed" { return result(uncertain, true); }
+        if status == "steer_unconfirmed" { return Ok(result(uncertain, true)); }
         row["messages"].as_array_mut().unwrap().retain(|m| m["message_id"] != message);
         if let Some(key) = args["request_id"].as_str() { row["requests"].as_object_mut().unwrap().remove(key); }
         if let (Some(i), Some(item)) = (index, item) {
@@ -130,7 +131,7 @@ pub fn steer(state: &State, sessions: session_registry::SessionGuard<'_>, args: 
         } else if let Some(key) = args["clientRequestId"].as_str() {
             row["receipts"].as_object_mut().unwrap().remove(key);
         }
-        return fail(status);
+        return Err(status);
     }
     let receipt = json!({"delivery":"steered","session_id":id,"message_id":message,"turn_id":tid});
     if let Some(entry) = row["messages"].as_array_mut().unwrap().iter_mut().find(|m| m["message_id"] == message) {
@@ -141,7 +142,7 @@ pub fn steer(state: &State, sessions: session_registry::SessionGuard<'_>, args: 
         remember(row, args, &receipt);
         if let Some(key) = args["request_id"].as_str() { row["requests"][key]["receipt"] = receipt.clone(); }
     }
-    result(receipt, false)
+    Ok(result(receipt, false))
 }
 
 // Reserve the next dispatch before requesting cancellation. The normal worker
@@ -376,7 +377,7 @@ pub fn manage(state: &State, args: &Value, grant: &Value) -> Value {
     match args["action"].as_str() {
         Some("promote_to_steer") => {
             let prompt = item["args"].clone();
-            return steer(state, sessions, &prompt, grant, Some(index));
+            return steer(state, sessions, &prompt, grant, Some(index)).unwrap_or_else(steer_error);
         }
         Some("reorder") => {
             let before = &args["before_message_id"];

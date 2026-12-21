@@ -5,6 +5,22 @@ import http_events
 class NativeCodex(unittest.TestCase):
     workspace_mcp = http_events.HttpEvents.workspace_mcp
 
+    def test_auto_queues_during_slow_start(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root, 'state')
+            state.mkdir(mode=0o700)
+            Path(root, 'codex-scenario').write_text('own-thread')
+            env = dict(SESSION_SCHEDULER_CODEX_COMMAND=str(Path(__file__).with_name('codex_fixture.py').resolve()))
+            with self.workspace_mcp(state, root, extra=env) as (_, call):
+                _, first = call('delegate', dict(agent='codex', workspace=root, prompt='slow start'))
+                args = dict(first, prompt='B', mode='auto', clientRequestId='slow')
+                error, receipt = call('follow_up', args)
+                self.assertFalse(error, receipt)
+                self.assertEqual(receipt['delivery'], 'queued')
+                http_events.HttpEvents.wait_queue_end(self, call, receipt)
+                self.assertEqual(call('follow_up', args), (False, receipt))
+                self.assertEqual(Path(root, 'prompts').read_text().splitlines(), ['slow start', 'B'])
+
     def test_steer_active_turn(self):
         with tempfile.TemporaryDirectory() as root:
             state = Path(root, 'state')
