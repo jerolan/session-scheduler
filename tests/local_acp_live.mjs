@@ -1,4 +1,5 @@
 // Opt-in check with an installed, authorized ACP agent. No Dot or tunnel.
+import {writeRegistry} from './private_registry.mjs'
 import assert from 'node:assert/strict'
 import {spawn} from 'node:child_process'
 import {createHash, randomUUID} from 'node:crypto'
@@ -50,7 +51,7 @@ try {
     if (n>=50) throw Error('Scheduler unavailable')
     await pause(100)
   }
-  await writeFile(join(root,'state','workspaces.json'),JSON.stringify([{name:'Trial',path:workspace}]),{mode:0o600})
+  await writeRegistry(join(root,'state','workspaces.json'),[{name:'Trial',path:workspace}])
   const provider = (await call('list_providers',{})).find(p=>p.agent==='acp')
   assert.ok(provider?.configured)
   assert.deepEqual(await call('list_sessions',{}),[])

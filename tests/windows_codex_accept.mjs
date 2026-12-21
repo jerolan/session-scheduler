@@ -1,3 +1,4 @@
+import {writeRegistry} from './private_registry.mjs'
 import { windowsView } from './windows_view.mjs'
 // From a disposable Windows install: .\node.exe <path>\windows_codex_accept.mjs --real-codex
 // One real billed turn. No approval, subscription, tunnel or delivery to Dot.
@@ -89,7 +90,7 @@ async function withCore(action) {
     }
     const {result} = await (await call(token, 'events/list')).json()
     assert.ok(result.events.some(event => event.name === 'turn.completed'))
-    await writeFile(join(state,'workspaces.json'), JSON.stringify([{name:'Orchard',path:workspace}]),{mode:0o600})
+    await writeRegistry(join(state,'workspaces.json'), [{name:'Orchard',path:workspace}])
     return await action(tool)
   } finally {
     child.stdin.end()

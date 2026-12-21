@@ -1,8 +1,9 @@
 // Stdio only. --fixture selects a simulated CLI. --login requires an isolated test account.
+import {writeRegistry} from './private_registry.mjs'
 import assert from 'node:assert/strict'
 import {spawn} from 'node:child_process'
 import {createInterface} from 'node:readline'
-import {mkdir,mkdtemp,writeFile} from 'node:fs/promises'
+import {mkdir,mkdtemp} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join,resolve} from 'node:path'
 import {once} from 'node:events'
@@ -13,12 +14,11 @@ assert.ok(process.argv[2] && process.argv[3] && (!fixture || process.argv[4]))
 const root=await mkdtemp(join(tmpdir(),'scheduler31-claude-'))
 const workspace=join(root,'workspace')
 await mkdir(workspace)
-await writeFile(join(root,'workspaces.json'),JSON.stringify([{name:'Trial',path:workspace}]),{mode:0o600})
 const cli=resolve(process.argv[fixture?4:3])
 const env={PATH:process.env.PATH,SystemRoot:process.env.SystemRoot,COMSPEC:process.env.COMSPEC,
   HOME:root,USERPROFILE:root,APPDATA:root,LOCALAPPDATA:root,TEMP:root,TMP:root,TMPDIR:root,
   CLAUDE_CONFIG_DIR:root,CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1',
-  SESSION_SCHEDULER_CLAUDE_COMMAND:cli,SESSION_SCHEDULER_RUNTIME_MODE_CEILING:fixture?'full-access':'supervised',SESSION_SCHEDULER_STATE_DIR:root}
+  SESSION_SCHEDULER_CLAUDE_COMMAND:cli,SESSION_SCHEDULER_RUNTIME_MODE_CEILING:fixture?'full-access':'supervised',SESSION_SCHEDULER_STATE_DIR:join(root,'state')}
 if(fixture)env.FIXTURE_NODE=process.execPath
 if(login){
   assert.ok(!fixture)
@@ -49,6 +49,7 @@ async function wait(ids,check){
   throw Error('Timed out')
 }
 try{
+  await writeRegistry(join(root,'state','workspaces.json'),[{name:'Trial',path:workspace}])
   const ids=await call('delegate',{runtimeMode:'supervised',workspace,agent:'claude',prompt:'Use AskUserQuestion exactly once. Set question to Color? and offer Blue and Red, single selection. After the answer reply with the chosen label only.',request_id:'trial'})
   if(!fixture){
     const row=await wait(ids,r=>['completed','failed','unknown'].includes(r.status)||r.question)

@@ -1,5 +1,6 @@
 // Run with Node and an isolated Scheduler binary. Optional third argument is
 // the installed OpenCode executable. Never inherits a user's provider profile.
+import {writeRegistry} from './private_registry.mjs'
 import assert from 'node:assert/strict'
 import {spawn} from 'node:child_process'
 import {createHmac,randomBytes} from 'node:crypto'
@@ -150,7 +151,7 @@ try{
   }
   await writeFile(access,JSON.stringify({runtimeModeCeiling:'read-only'}))
   await start()
-  await writeFile(join(root,'state','workspaces.json'),JSON.stringify([{name:'Trial',path:workspace}]),{mode:0o600})
+  await writeRegistry(join(root,'state','workspaces.json'),[{name:'Trial',path:workspace}])
   const args={runtimeMode:'supervised',workspace,agent:cli??'opencode',prompt:'Reply OK only. Do not use tools.',request_id:'trial'}
   await call('delegate',args,true)
   await writeFile(access,JSON.stringify({runtimeModeCeiling:'supervised'}))

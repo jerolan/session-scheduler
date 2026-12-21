@@ -1,3 +1,4 @@
+import {writeRegistry} from './private_registry.mjs'
 import { windowsView } from './windows_view.mjs'
 // Run from an isolated Windows install. Uses a disposable entry in Windows Credential Manager.
 import assert from 'node:assert/strict'
@@ -56,7 +57,7 @@ async function archiveTrial() {
   const workspace = join(directory,'Orchard')
   await mkdir(workspace)
   const prompt = 'Remember blue plum'
-  await writeFile(join(directory,'state','workspaces.json'),JSON.stringify([{name:'Orchard',path:workspace}]),{mode:0o600})
+  await writeRegistry(join(directory,'state','workspaces.json'),[{name:'Orchard',path:workspace}])
   const ids = await tool('delegate',{runtimeMode:'supervised',workspace,prompt})
   assert.ok(ids.session_id && ids.turn_id)
   const deadline = Date.now()+15000

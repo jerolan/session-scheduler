@@ -151,6 +151,7 @@ try {
     $registry = Join-Path $state 'workspaces.json'
     $entries = ConvertTo-Json -InputObject @(@{name='Trial';path=$allowedWorkspace})
     Set-Content $registry $entries -Encoding utf8NoBOM
+    & "$PSScriptRoot/private_registry.ps1" $registry
     $initial = Rpc 'initialize' @{protocolVersion='2025-03-26'; capabilities=@{}; clientInfo=@{name='windows-smoke';version='1'}}
     Assert ($null -ne $initial.result.capabilities.events) 'Events capability missing'
     $catalog = Rpc 'events/list' @{}

@@ -189,7 +189,8 @@ async function main() {
         }
         await ready();
         const registry = path.join(state, "workspaces.json");
-        await fs.writeFile(registry, JSON.stringify([workspace,otherWorkspace].map(folder => ({name:path.basename(folder),path:folder}))));
+        const {writeRegistry} = await import("./private_registry.mjs");
+        await writeRegistry(registry, [workspace,otherWorkspace].map(folder => ({name:path.basename(folder),path:folder})));
         async function call(name, args) {
             if (["delegate", "follow_up"].includes(name)) args = {...args, runtimeMode:"supervised"};
             let result;
