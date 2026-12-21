@@ -1,92 +1,117 @@
-import json, sqlite3, tempfile, time, unittest
+import queue, threading, json, sqlite3, tempfile, time, unittest
 from pathlib import Path
 import http_events
-
-def handoff(root):
-    return {"workspace": root, "turn_id": "finished", "settings": {
-        "model": "fixture", "modelProvider": "openai", "sandbox": {"type":"readOnly","networkAccess":False},
-        "approvalPolicy":"on-request", "approvalsReviewer":None, "reasoningEffort":"medium",
-        "serviceTier":None, "disabledPluginIds":[], "activePermissionProfile":None}}
 
 class NativeCodex(unittest.TestCase):
     workspace_mcp = http_events.HttpEvents.workspace_mcp
 
-    def test_exact_handoff_without_workspace_write_permissions(self):
+    def test_command_approval_is_single_use(self):
         with tempfile.TemporaryDirectory() as root:
-            path = Path(root)
-            state = path / "state"
+            state = Path(root, 'state')
             state.mkdir(mode=0o700)
-            other = path / "other"
-            other.mkdir()
-            policy = path / "grant.json"
-            trace = path / "methods"
-            scenario = path / "codex-scenario"
-            extra = {"SESSION_SCHEDULER_ACCESS_FILE": str(policy),
-                     "SESSION_SCHEDULER_CODEX_COMMAND": str(Path(__file__).with_name("codex_fixture.py").resolve())}
-            args = dict(agent="codex", native_session_id="native-thread", workspace=root)
-            release = handoff(root)
-            grant = {"workspaces":[root,str(other)], "codex_handoffs":{"native-thread":release}}
-            def save(case="closed"):
-                trace.write_text("")
-                scenario.write_text(case)
-                policy.write_text(json.dumps(grant))
-            save()
-            with self.workspace_mcp(state, "", extra=extra) as (rpc, call):
-                rpc("tools/call", {"name":"import_session","arguments":args}, authenticated=False)
-                for name, bad in [("delegate",dict(args,prompt="hello")),
-                                  ("import_session",dict(args,workspace=str(other))),
-                                  ("import_session",dict(args,native_session_id="foreign")),
-                                  ("approve_workspace",args),("revoke_workspace",args)]:
-                    self.assertTrue(call(name,bad)[0])
-                self.assertEqual(trace.read_text(),"")
-                error, row = call("import_session",args)
-                self.assertFalse(error,row)
-                sid = row["session_id"]
-                follow = dict(session_id=sid,prompt="hello",request_id="one")
-                self.assertTrue(call("follow_up",dict(follow,continue_session_id=sid))[0])
-                # Another real registry row in the same workspace cannot borrow the grant.
-                grant["codex_handoffs"]["second-thread"] = handoff(root)
-                save()
-                error, second = call("import_session",dict(args,native_session_id="second-thread"))
-                self.assertFalse(error,second)
-                release["continue_session_id"] = second["session_id"]
-                save()
-                self.assertTrue(call("follow_up",follow)[0])
-                self.assertTrue(call("follow_up",dict(follow,session_id=second["session_id"]))[0])
-                self.assertNotIn("thread/resume",trace.read_text())
-                del grant["codex_handoffs"]["second-thread"]
-                release["continue_session_id"] = sid
-                save()
-                self.assertTrue(call("delegate",dict(args,prompt="hello"))[0])
-                self.assertTrue(call("reconnect_session",follow)[0])
-                self.assertTrue(call("reconcile_session",follow)[0])
-                self.assertTrue(call("follow_up",dict(follow,session_id="other"))[0])
-                for case in ("model-change","provider-change","effort-change","sandbox-change",
-                             "approval-change","revoke-resume","revoke-read"):
-                    save(case)
-                    self.assertTrue(call("follow_up",follow)[0],case)
-                    self.assertNotIn("turn/start",trace.read_text(),case)
-                save()
-                policy.write_text('{"revoked":true}')
-                self.assertTrue(call("follow_up",follow)[0])
-                self.assertEqual(trace.read_text(),"")
-                save()
-                error, ids = call("follow_up",follow)
-                self.assertFalse(error,ids)
-                for _ in range(150):
-                    _, result = call("inspect_session",ids)
-                    if result["status"] == "completed": break
+            env = dict(SESSION_SCHEDULER_RUNTIME_MODE_CEILING='supervised',
+                       SESSION_SCHEDULER_CODEX_COMMAND=str(Path(__file__).with_name('codex_fixture.py').resolve()))
+            receiver = http_events.ThreadingHTTPServer(('127.0.0.1',0), http_events.RecoveringReceiver)
+            receiver.attempts = queue.Queue()
+            receiver.recovered = threading.Event()
+            receiver.recovered.set()
+            threading.Thread(target=receiver.serve_forever, daemon=True).start()
+            self.addCleanup(receiver.server_close)
+            self.addCleanup(receiver.shutdown)
+            callback = f'http://127.0.0.1:{receiver.server_port}/callback'
+            env.update(SESSION_SCHEDULER_CALLBACK_URL=callback, SESSION_SCHEDULER_TEST_LOOPBACK_CALLBACK='1')
+            with self.workspace_mcp(state, root, extra=env) as (rpc, call):
+                rpc('events/subscribe', dict(name='approval.requested', arguments={},
+                    delivery=dict(mode='webhook', url=callback, secret=http_events.SECRET)))
+                error, ids = call('delegate', dict(agent='codex', workspace=root, runtimeMode='supervised', prompt='approval'))
+                self.assertFalse(error, ids)
+                ref = dict(session_id=ids['session_id'])
+                for _ in range(100):
+                    error, pending = call('list_approvals', ref)
+                    self.assertFalse(error, pending)
+                    if pending['approvals']: break
                     time.sleep(.02)
-                self.assertEqual(result["status"],"completed")
-                self.assertEqual(call("follow_up",follow),(False,ids))
-                self.assertTrue(call("follow_up",dict(follow,request_id="two"))[0])
-                self.assertEqual(trace.read_text().count("turn/start"),1)
-                self.assertNotIn("native_settings",result)
-                # A broad continuation grant must not resurrect a revoked import,
-                # including through a previously successful idempotency key.
-                policy.write_text(json.dumps({"workspaces":[root],"continue":True}))
-                self.assertTrue(call("follow_up",follow)[0])
-                self.assertTrue(call("import_session",args)[0])
+                request, = pending['approvals']
+                self.assertEqual(request['action']['command'], 'echo test')
+                self.assertEqual(request["decisions"], ["reject"])
+                self.assertTrue(call("inspect_session", ids)[1]["permission_pending"])
+                status, _, _, event, signed = receiver.attempts.get(timeout=5)
+                self.assertEqual((status, signed, event['name']), (200, True, 'approval.requested'))
+                self.assertEqual(event['data'], dict(ref, turn_id=ids['turn_id'], request_id=request['request_id']))
+                self.assertEqual(request['turn_id'], ids['turn_id'])
+                reply = dict(ref, turn_id=ids['turn_id'], request_id=request['request_id'], decision='reject', reason='skip')
+                self.assertEqual(call('respond_approval', reply), (False, {'status':'resolved','reasonDelivered':False}))
+                self.assertEqual(call('respond_approval', reply), (True, {'status':'approval_not_pending'}))
+                for _ in range(100):
+                    row = call('inspect_session', ids)[1]
+                    if row['status'] == 'completed': break
+                    time.sleep(.02)
+                self.assertEqual(row['status'], 'completed', row)
+
+    def test_file_and_command_have_independent_decisions(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root, 'state')
+            state.mkdir(mode=0o700)
+            env = dict(SESSION_SCHEDULER_CODEX_COMMAND=str(Path(__file__).with_name('codex_fixture.py').resolve()))
+            with self.workspace_mcp(state, root, extra=env) as (rpc, call):
+                names = {t['name'] for t in rpc('tools/list',{})['tools']}
+                self.assertTrue({'list_approvals','respond_approval'} <= names)
+                error, ids = call('delegate', dict(agent='codex', workspace=root, prompt='batch'))
+                self.assertFalse(error, ids)
+                ref = dict(session_id=ids['session_id'])
+                for _ in range(100):
+                    pending = call('list_approvals',ref)[1]['approvals']
+                    if len(pending) == 2: break
+                    time.sleep(.02)
+                self.assertEqual(len(pending),2)
+                edit = next(r for r in pending if r['action'].get('kind') == 'fileChange')
+                self.assertEqual(edit['action']['changes'][0]['path'], 'example.txt')
+                command = next(r for r in pending if r != edit)
+                self.assertNotIn('always',command['decisions'])
+                for request, decision in [(command,'once'), (edit,'always')]:
+                    reply = dict(ref,turn_id=ids['turn_id'],request_id=request['request_id'],decision=decision)
+                    self.assertEqual(call('respond_approval',reply),(False,dict(status='resolved',reasonDelivered=False)))
+                final = http_events.HttpEvents.workspace_session(self,call,ids,'completed')
+                self.assertEqual(final['result'],'world')
+
+    def test_codex_runtime_modes(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root, 'state')
+            state.mkdir(mode=0o700)
+            Path(root, 'codex-scenario').write_text('own-thread')
+            env = dict(SESSION_SCHEDULER_RUNTIME_MODE_CEILING='full-access',
+                       SESSION_SCHEDULER_CODEX_COMMAND=str(Path(__file__).with_name('codex_fixture.py').resolve()))
+            with self.workspace_mcp(state, root, extra=env) as (_, call):
+                ids = None
+                for mode, sandbox, policy, reviewer in [
+                    ('full-access', 'dangerFullAccess', 'never', 'user'),
+                    ('supervised', 'readOnly', 'untrusted', 'user'),
+                    ('auto-accept-edits', 'workspaceWrite', 'on-request', 'user'),
+                    ('auto', 'workspaceWrite', 'on-request', 'auto_review'),
+                ]:
+                    args = dict(session_id=ids['session_id']) if ids else dict(agent='codex', workspace=root)
+                    error, ids = call('follow_up' if ids else 'delegate', dict(args, prompt='hello', runtimeMode=mode))
+                    self.assertFalse(error, ids)
+                    self.assertEqual(ids['runtimeMode'], mode)
+                    for _ in range(100):
+                        row = call('inspect_session', ids)[1]
+                        if row['status'] == 'completed': break
+                        time.sleep(.02)
+                    self.assertEqual(row['status'], 'completed', row)
+                    self.assertEqual(row['runtimeMode'], mode)
+                    params = json.loads(Path(root, 'turn.json').read_text())
+                    expected = dict(type=sandbox)
+                    if sandbox != 'dangerFullAccess': expected.update(networkAccess=False)
+                    if sandbox == 'workspaceWrite': expected.update(writableRoots=[], excludeSlashTmp=False, excludeTmpdirEnvVar=False)
+                    self.assertEqual(params['sandboxPolicy'], expected)
+                    self.assertEqual(params['approvalPolicy'], policy)
+                    self.assertEqual(params['approvalsReviewer'], reviewer)
+                # A restored policy must match exactly, including the network restriction.
+                params['sandboxPolicy']['networkAccess'] = True
+                Path(root, 'turn.json').write_text(json.dumps(params))
+                self.assertEqual(call('follow_up', dict(session_id=ids['session_id'], prompt='hello', runtimeMode='supervised')),
+                                 (True, {'status':'codex_settings_changed'}))
+                self.assertEqual(call('inspect_session', ids)[1]['turn_id'], ids['turn_id'])
 
     def test_archived_thread_is_readable_but_must_not_be_resumed(self):
         with tempfile.TemporaryDirectory() as root:
@@ -95,17 +120,16 @@ class NativeCodex(unittest.TestCase):
             state.mkdir(mode=0o700)
             policy = path / "grant.json"
             trace = path / "methods"
-            release = handoff(root)
             args = dict(agent="codex", native_session_id="native-thread", workspace=root)
-            extra = {"SESSION_SCHEDULER_ACCESS_FILE":str(policy),
+            extra = {"SESSION_SCHEDULER_ENVIRONMENT_FILE":str(policy),
                      "SESSION_SCHEDULER_CODEX_COMMAND":str(Path(__file__).with_name("codex_fixture.py").resolve())}
 
             def prepare(case):
                 trace.write_text("")
                 (path / "codex-scenario").write_text(case)
-                policy.write_text(json.dumps({"workspaces":[root],"codex_handoffs":{"native-thread":release}}))
+                policy.write_text(json.dumps({"runtimeModeCeiling":"supervised"}))
 
-            with self.workspace_mcp(state,"",extra=extra) as (_,call):
+            with self.workspace_mcp(state,root,extra=extra) as (_,call):
                 for case, status in [("archived","codex_thread_archived"),
                                      ("missing-index","codex_index_unverified"),
                                      ("unrelated-index","codex_index_unverified"),
@@ -122,65 +146,34 @@ class NativeCodex(unittest.TestCase):
                 self.assertEqual(call("list_sessions",{}),(False,[]))
                 error, row = call("import_session",args)
                 self.assertFalse(error,row)
-                release["continue_session_id"] = row["session_id"]
                 prepare("archived")
                 self.assertEqual(call("follow_up",dict(session_id=row["session_id"],prompt="hello")),
                                  (True,{"status":"codex_thread_archived"}))
                 self.assertEqual(trace.read_text().splitlines(),
                                  ["initialize","initialized","thread/read","thread/list","thread/list"])
 
-    def test_first_resume_cannot_define_its_own_policy(self):
-        with tempfile.TemporaryDirectory() as root:
-            path = Path(root)
-            state = path / "state"
-            state.mkdir(mode=0o700)
-            policy = path / "grant.json"
-            args = dict(agent="codex", native_session_id="native-thread",workspace=root)
-            extra = {"SESSION_SCHEDULER_ACCESS_FILE":str(policy),
-                     "SESSION_SCHEDULER_CODEX_COMMAND":str(Path(__file__).with_name("codex_fixture.py").resolve())}
-            with self.workspace_mcp(state,"",extra=extra) as (_,call):
-                (path/"methods").write_text("")
-                (path/"codex-scenario").write_text("sandbox-change")
-                policy.write_text(json.dumps({"workspaces":[root],"start":True,
-                    "codex_handoffs":{"native-thread":"finished"}}))
-                self.assertTrue(call("import_session",args)[0],"no original baseline")
-                self.assertEqual((path/"methods").read_text(),"")
-                incomplete = handoff(root)
-                del incomplete["settings"]["approvalPolicy"]
-                policy.write_text(json.dumps({"workspaces":[root],"codex_handoffs":{"native-thread":incomplete}}))
-                self.assertTrue(call("import_session",args)[0])
-                self.assertEqual((path/"methods").read_text(),"")
-                for case in ("sandbox-change","approval-change","effort-change","model-change","provider-change"):
-                    (path/"codex-scenario").write_text(case)
-                    policy.write_text(json.dumps({"workspaces":[root],"start":True,
-                        "codex_handoffs":{"native-thread":handoff(root)}}))
-                    self.assertEqual(call("import_session",args),(True,{"status":"codex_settings_changed"}),case)
-                    self.assertEqual(call("list_sessions",{}),(False,[]))
-                self.assertNotIn("turn/start",(path/"methods").read_text())
-                self.assertEqual((path/"methods").read_text().count("thread/resume"),5)
-
     def test_attach_and_retry_one_turn(self):
         with tempfile.TemporaryDirectory() as root:
             state=Path(root,'state')
             state.mkdir(mode=0o700)
             policy=Path(root,'grant.json')
-            release = handoff(root)
-            grant = {"workspaces":[root], "codex_handoffs":{"native-thread":release}}
+            grant = {"runtimeModeCeiling":"auto-accept-edits"}
             policy.write_text(json.dumps(grant))
-            extra={'SESSION_SCHEDULER_ACCESS_FILE':str(policy),
+            extra={'SESSION_SCHEDULER_ENVIRONMENT_FILE':str(policy),
                    'SESSION_SCHEDULER_CODEX_COMMAND':str(Path(__file__).resolve().with_name('codex_fixture.py'))}
             args=dict(agent='codex',native_session_id='native-thread',workspace=root)
-            with self.workspace_mcp(state,'',extra=extra) as (_,call):
+            with self.workspace_mcp(state,root,extra=extra) as (_,call):
                 self.assertTrue(call('import_session',dict(args,native_session_id='wrong-workspace'))[0])
                 error,row=call('import_session',args)
                 self.assertFalse(error,row)
                 sid=row['session_id']
                 self.assertEqual(call('import_session',args)[1]['session_id'],sid)
-                release["continue_session_id"] = sid
-                policy.write_text(json.dumps(grant))
+                self.assertEqual(call("list_approvals",dict(session_id=sid)), (False,{"approvals":[]}))
                 follow=dict(session_id=sid,prompt='hello',request_id='first')
                 error,ids=call('follow_up',follow)
                 self.assertFalse(error,ids)
+                self.assertEqual(call("follow_up",dict(follow,runtimeMode="auto",request_id="first"))[1]["status"], "runtime_mode_exceeds_ceiling")
+                self.assertEqual(call("follow_up",dict(follow,runtimeMode="auto-accept-edits")),(True,{"status":"request_conflict"}))
                 for _ in range(100):
                     _,row=call('inspect_session',ids)
                     if row['status']=='completed':break
@@ -188,10 +181,8 @@ class NativeCodex(unittest.TestCase):
                 self.assertEqual(row['status'],'completed',row)
                 self.assertEqual([m['author'] for m in row['messages']],['User','Agent','Dot','Agent'])
                 self.assertNotIn('native_settings',row)
-                # The original release cannot authorize an older head once we have
-                # a confirmed native turn of our own.
                 self.assertTrue(call('follow_up', dict(follow, request_id='stale-head'))[0])
-            with self.workspace_mcp(state,'',extra=extra) as (_,call):
+            with self.workspace_mcp(state,root,extra=extra) as (_,call):
                 self.assertEqual(call('follow_up',follow),(False,ids))
                 self.assertEqual(call('inspect_session',ids)[1]['messages'],row['messages'])
 
@@ -200,28 +191,54 @@ class NativeCodex(unittest.TestCase):
             state = Path(root, "state")
             state.mkdir(mode=0o700)
             policy = Path(root, "grant.json")
-            policy.write_text(json.dumps({"workspaces":[root],"codex_handoffs":{"external-session":handoff(root)}}))
-            extra = {"SESSION_SCHEDULER_ACCESS_FILE": str(policy)}
+            policy.write_text(json.dumps({"runtimeModeCeiling":"supervised"}))
+            extra = {"SESSION_SCHEDULER_ENVIRONMENT_FILE": str(policy)}
             args = dict(agent="codex", native_session_id="external-session", workspace=root)
             for command in (None, str(Path(root, "missing-codex"))):
                 if command:
                     extra["SESSION_SCHEDULER_CODEX_COMMAND"] = command
-                with self.workspace_mcp(state, "", extra=extra) as (_, call):
+                with self.workspace_mcp(state, root, extra=extra) as (_, call):
                     self.assertEqual(call("import_session", args), (True, {"status": "attach_unavailable"}))
 
-    def test_owned_thread_survives_restart_without_an_external_handoff(self):
+    def test_removed_workspace_stops_initial_prompt(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root, "state")
+            state.mkdir(mode=0o700)
+            Path(root, "codex-scenario").write_text("remove-at-start")
+            env = dict(SESSION_SCHEDULER_CODEX_COMMAND=str(Path(__file__).with_name("codex_fixture.py").resolve()))
+            with self.workspace_mcp(state, root, extra=env) as (_, call):
+                error, ids = call("delegate", dict(agent="codex", workspace=root, prompt="hello"))
+                self.assertFalse(error, ids)
+                for _ in range(150):
+                    _, row = call("inspect_session", ids)
+                    if row["status"] != "running": break
+                    time.sleep(.02)
+                trace = Path(root, "methods").read_text()
+                self.assertIn("thread/start", trace)
+                self.assertNotIn("turn/start", trace)
+                self.assertEqual(row["status"], "cancelled")
+
+    def test_owned_thread_survives_restart_with_registry(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root)
             state = path / "state"
             state.mkdir(mode=0o700)
             policy = path / "grant.json"
-            policy.write_text(json.dumps({"workspaces":[root], "start":True, "continue":True}))
-            extra = {"SESSION_SCHEDULER_ACCESS_FILE": str(policy),
+            policy.write_text(json.dumps({"runtimeModeCeiling":"supervised"}))
+            extra = {"SESSION_SCHEDULER_ENVIRONMENT_FILE": str(policy),
                      "SESSION_SCHEDULER_CODEX_COMMAND": str(Path(__file__).with_name("codex_fixture.py").resolve())}
             (path / "codex-scenario").write_text("own-thread")
             args = dict(agent="codex", workspace=root, prompt="hello")
             for op in ("delegate", "follow_up"):
-                with self.workspace_mcp(state, "", extra=extra) as (_, call):
+                if op == "follow_up":
+                    with sqlite3.connect(state / "registry/sessions.sqlite") as db:
+                        db.execute("UPDATE sessions SET metadata=json_set(metadata, '$.codex_handoff', 'old', '$.workspace_access', 'old')")
+                with self.workspace_mcp(state, root, extra=extra) as (_, call):
+                    if op == "follow_up":
+                        error, restored = call("inspect_session", ids)
+                        self.assertFalse(error, restored)
+                        self.assertNotIn("codex_handoff", restored)
+                        self.assertNotIn("workspace_access", restored)
                     error, ids = call(op, args)
                     self.assertFalse(error, ids)
                     for _ in range(150):
@@ -234,50 +251,6 @@ class NativeCodex(unittest.TestCase):
                     args = dict(session_id=ids["session_id"], prompt="hello")
             self.assertEqual((path / "methods").read_text().count("thread/resume"), 1)
 
-    def test_legacy_import_needs_local_release_even_after_a_completed_turn(self):
-        with tempfile.TemporaryDirectory() as root:
-            path = Path(root)
-            state = path / "state"
-            state.mkdir(mode=0o700)
-            policy = path / "grant.json"
-            grant = {"workspaces": [root], "start": True, "continue": True}
-            policy.write_text(json.dumps(grant))
-            extra = {"SESSION_SCHEDULER_ACCESS_FILE": str(policy),
-                     "SESSION_SCHEDULER_CODEX_COMMAND": str(Path(__file__).with_name("codex_fixture.py").resolve())}
-            args = dict(agent="codex", native_session_id="native-thread", workspace=root)
-            with self.workspace_mcp(state, "", extra=extra):
-                pass
-            # Synthetic rows matching the two pre-handoff persistence formats.
-            with sqlite3.connect(state / "registry" / "sessions.sqlite") as db:
-                native = dict(args, session_id="legacy", native_adapter=True, native_run_id="finished",
-                              turn_id="prior", status="completed", messages=[], requests={}, archived=False)
-                native["native_settings"] = handoff(root)["settings"]
-                acp = dict(agent="codex", session_id="legacy-acp", acp_session_id="foreign",
-                           workspace=root, native_id_verified=True, status="idle", archived=False)
-                for row in (native, acp):
-                    db.execute("INSERT INTO sessions VALUES (?,?)", (row["session_id"], json.dumps(row)))
-            (path / "codex-scenario").write_text("closed")
-            trace = path / "methods"
-            trace.write_text("")
-            with self.workspace_mcp(state, "", extra=extra) as (_, call):
-                self.assertTrue(call("follow_up", dict(session_id="legacy",prompt="hello"))[0])
-                self.assertNotIn("thread/resume", trace.read_text())
-                self.assertTrue(call("import_session", args)[0])
-                for op in ("follow_up","reconnect_session","reconcile_session"):
-                    self.assertEqual(call(op, dict(session_id="legacy-acp",prompt="hello")),
-                                     (True, {"status":"attach_unavailable"}))
-                grant["codex_handoffs"] = {"native-thread":handoff(root)}
-                policy.write_text(json.dumps(grant))
-                error, adopted = call("import_session", args)
-                self.assertFalse(error, adopted)
-                self.assertEqual(adopted["session_id"], "legacy")
-                self.assertEqual(trace.read_text().count("thread/resume"), 1)
-                grant["codex_handoffs"]["native-thread"]["turn_id"] = "other"
-                policy.write_text(json.dumps(grant))
-                self.assertTrue(call("import_session", args)[0])
-                self.assertTrue(call("follow_up", dict(session_id="legacy",prompt="hello"))[0])
-                self.assertEqual(trace.read_text().count("thread/resume"), 1)
-
     def test_cold_reader_cannot_take_a_live_thread(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root)
@@ -286,8 +259,8 @@ class NativeCodex(unittest.TestCase):
             policy = path / "grant.json"
             scenario = path / "codex-scenario"
             trace = path / "methods"
-            grant = {"workspaces": [root], "start": True, "continue": True}
-            extra = {"SESSION_SCHEDULER_ACCESS_FILE": str(policy),
+            grant = {"runtimeModeCeiling":"supervised"}
+            extra = {"SESSION_SCHEDULER_ENVIRONMENT_FILE": str(policy),
                      "SESSION_SCHEDULER_CODEX_COMMAND": str(Path(__file__).with_name("codex_fixture.py").resolve())}
             args = dict(agent="codex", native_session_id="native-thread", workspace=root)
 
@@ -299,10 +272,9 @@ class NativeCodex(unittest.TestCase):
             def commands():
                 return [m for m in trace.read_text().splitlines() if m in ("thread/resume", "turn/start")]
 
-            with self.workspace_mcp(state, "", extra=extra) as (_, call):
-                grant["codex_handoffs"] = {"native-thread": handoff(root)}
+            with self.workspace_mcp(state, root, extra=extra) as (_, call):
                 for case in ("secondary-reader", "active", "in-progress", "partial",
-                             "missing-close", "invalid-close", "empty", "other-head", "revoke-read",
+                             "missing-close", "invalid-close", "empty", "revoke-read",
                              "no-items", "no-view", "duplicate", "older-incomplete"):
                     prepare(case)
                     error, _ = call("import_session", args)
@@ -319,23 +291,12 @@ class NativeCodex(unittest.TestCase):
                     status = "codex_writer_active" if case == "writer-on-resume" else "codex_resume_failed"
                     self.assertEqual(call("import_session", args), (True, {"status": status}), case)
                     self.assertEqual(commands(), ["thread/resume"], case)
-                grant.pop("codex_handoffs")
-                prepare("closed")
-                self.assertTrue(call("import_session", dict(args, codex_handoffs={"native-thread":"finished"}))[0])
-                self.assertEqual(commands(), [])
-                grant["codex_handoffs"] = {"native-thread": handoff(root)}
                 prepare("closed")
                 error, row = call("import_session", args)
                 self.assertFalse(error, row)
                 self.assertEqual(commands(), ["thread/resume"])
                 sid = row["session_id"]
-                grant.pop("codex_handoffs")
-                prepare("closed")
-                self.assertTrue(call("follow_up", dict(session_id=sid, prompt="hello"))[0])
-                self.assertEqual(commands(), [])
-                grant["codex_handoffs"] = {"native-thread": handoff(root)}
-                grant["codex_handoffs"]["native-thread"]["continue_session_id"] = sid
-            with self.workspace_mcp(state, "", extra=extra) as (_, call):
+            with self.workspace_mcp(state, root, extra=extra) as (_, call):
                 for case in ("secondary-reader", "active", "other-head", "revoke-read", "cold-on-resume",
                              "busy-on-resume", "partial-on-resume", "changed-on-resume", "revoke-resume", "writer-on-resume", "closed"):
                     prepare(case)
@@ -354,7 +315,6 @@ class NativeCodex(unittest.TestCase):
                         self.assertFalse(denied)
                         self.assertEqual(result["status"], "completed")
                         self.assertEqual([m["author"] for m in result["messages"]], ["User", "Agent", "Dot", "Agent"])
-                        self.assertNotIn("codex_handoff", result)
                         expected = ["thread/resume", "turn/start"]
                     self.assertEqual(commands(), expected, case)
 

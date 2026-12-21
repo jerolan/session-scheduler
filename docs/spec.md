@@ -21,7 +21,7 @@ Session Scheduler será una herramienta escrita en Rust que expone un servidor M
 9. Como Dot, quiero listar las sesiones gestionadas y consultar su estado para encontrar la delegación de la que me habla el usuario.
 10. Como Dot, quiero inspeccionar el resultado y el historial disponible para explicar qué hizo el agente.
 11. Como Dot, quiero enviar un encargo adicional a una sesión existente para aprovechar su contexto.
-12. Como usuario, quiero que el scheduler deniegue las solicitudes de permiso interactivo para que una delegación automática pueda avanzar con los permisos disponibles o reportar el bloqueo.
+12. Como usuario, quiero revisar y responder las solicitudes de permiso interactivo desde Dot para decidir qué acciones puede realizar el agente.
 13. Como Dot, quiero una suscripción para todas las delegaciones de mi cuenta conectada para recibir avisos desde el primer turno.
 14. Como Dot, quiero un evento por cada turno terminado para distinguir dos encargos ejecutados en la misma sesión.
 15. Como Dot, quiero que el evento incluya los IDs de sesión y turno y el motivo de cierre para correlacionarlo con el encargo.
@@ -45,7 +45,7 @@ Session Scheduler será una herramienta escrita en Rust que expone un servidor M
 - Para la integración privada, Session Scheduler, su estado persistente y Codex Desktop se ejecutan de forma nativa en Windows. La VM Linux aloja el repositorio de desarrollo y los workspaces a los que se accede por SSH.
 - MCP es la interfaz principal. Expone delegación, listado, inspección, seguimiento, cancelación, archivado y reconexión de sesiones gestionadas. El registro conserva la relación entre workspace, sesión del scheduler, sesión ACP y turnos.
 - El scheduler registra el turno antes de enviarlo y conserva su resultado cuando está disponible. Un encargo de seguimiento mantiene la sesión y recibe otro ID de turno.
-- Las solicitudes de permiso interactivo se deniegan. El archivado de una sesión con trabajo activo requiere cancelar y esperar el desenlace del turno.
+- Dot recibe `approval.requested` y puede responder mediante `respond_approval` desde Supervised. El archivado de una sesión con trabajo activo requiere cancelar y esperar el desenlace del turno.
 - El servidor MCP escucha mediante Streamable HTTP en `127.0.0.1` y exige autenticación bearer. Codex Desktop usa el servidor de su configuración local, un helper para obtener el bearer y la aprobación solicitada para las herramientas.
 - La integración de Events prevista entrega MCP Events mediante el webhook firmado de una suscripción válida. Un turno con desenlace confirmado genera un evento de finalización con sus identificadores y su motivo de cierre.
 - El evento pendiente se registra junto con el desenlace antes de intentar entregarlo. Los reintentos tras fallos temporales y reinicios reutilizan el ID del evento.
@@ -59,7 +59,7 @@ La interfaz MCP y la recepción del webhook son el punto principal de prueba. Lo
 - **Descubrimiento en Desktop.** Configurar el servidor local y comprobar mediante una consulta de solo lectura que Codex Desktop descubre sus herramientas.
 - **Aceptación con el Dot del usuario.** Solo ante una solicitud explícita del usuario para la demostración interactiva, comprobar mediante una ruta permitida que el Dot conectado descubre la integración y tiene una suscripción activa. El usuario le pide delegar una sesión real que responda `pong`. Verificar que el evento corresponde a sus IDs y que Dot comunica el resultado sin una segunda solicitud.
 - **Compatibilidad inicial.** Ejercitar la creación de sesión, el turno y la entrega del evento con Codex CLI y OpenCode. Verificar que un segundo turno conserva el ID de sesión y se reconoce por su propio ID. Incluir un workspace de Windows con carpeta proxy a Linux.
-- **Administración.** Verificar vía MCP el listado, la consulta, el permiso interactivo denegado, la cancelación y el archivado. Una sesión con trabajo activo sigue visible hasta que el turno alcanza un desenlace y se archiva. El historial sigue disponible.
+- **Administración.** Verificar vía MCP el listado, la consulta, la aprobación y el rechazo de permisos, la cancelación y el archivado. Una sesión con trabajo activo sigue visible hasta que el turno alcanza un desenlace y se archiva. El historial sigue disponible.
 - **Entrega persistente.** Simular un receptor temporalmente inaccesible y reiniciar el scheduler. Comprobar que el aviso llega al recuperarse el receptor, con el mismo ID.
 - **Recuperación.** Interrumpir la conexión ACP antes de la respuesta final. Comprobar la recuperación automática cuando hay evidencia del desenlace y el evento de recuperación requerida cuando se agotan los intentos. Verificar por MCP que la reconexión conserva la sesión y que recuperar la sesión evita repetir el encargo.
 

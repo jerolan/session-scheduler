@@ -1,3 +1,4 @@
+import { grantLifetime } from "./ingress.js"
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 
 const callback = 'https://chatgpt.com/connector_platform_oauth_redirect'
@@ -16,7 +17,6 @@ const maxPending = 16
 const consentLifetime = 300
 const codeLifetime = 60
 const accessLifetime = 3600
-const grantLifetime = 30 * 86400
 const opaque = /^[A-Za-z0-9_-]{43}$/
 const formType = 'application/x-www-form-urlencoded'
 
@@ -107,7 +107,7 @@ export async function clearIssuerGrant(resource, generation, vault) {
   }
 }
 
-export async function createIssuer({config, vault, report = () => {}}) {
+export async function createIssuer({config, vault, publishGrant = async () => {}, report = () => {}}) {
   const {resource, generation} = config
   const entry = vault(issuerEntryName(resource, generation))
   const origin = new URL(resource).origin
@@ -131,6 +131,7 @@ export async function createIssuer({config, vault, report = () => {}}) {
   async function save(change) {
     const next = {...state, ...change}
     await entry.setPassword(JSON.stringify(next))
+    if (Object.hasOwn(change, "grant")) await publishGrant(next.grant)
     state = next
   }
 
@@ -279,19 +280,23 @@ export async function createIssuer({config, vault, report = () => {}}) {
     const headers = {'set-cookie': `${consentCookie(handle)}=; Max-Age=0${cookieOptions}`}
     if (request.decision === 'denied') return redirect(res, request, {error: 'access_denied'}, headers)
     const code = secret()
-    codes.set(digest(code), {client: request.client, challenge: request.challenge, expires: now() + codeLifetime})
+    codes.set(digest(code), {idleExpiry: request.idleExpiry, runtimeModeCeiling: request.runtimeModeCeiling, client: request.client, challenge: request.challenge, expires: now() + codeLifetime})
     redirect(res, request, {code}, headers)
   }
 
-  function decide(handle, decision) {
+  function decide(handle, decision, ceiling, idleExpiry = false) {
+    if (typeof idleExpiry !== 'boolean') return false
+    if (decision === 'approved' && !['read-only','supervised','auto-accept-edits','auto','full-access'].includes(ceiling)) return false
     const request = pending.get(handle)
     if (!request || request.expires <= now() || request.decision) return false
+    request.idleExpiry = idleExpiry
+    request.runtimeModeCeiling = ceiling
     request.decision = decision
     return true
   }
 
-  function newGrant() {
-    return {id: secret(), key: secret(), rotation: 0, expires: now() + grantLifetime}
+  function newGrant(idleExpiry) {
+    return {id: secret(), key: secret(), rotation: 0, expires: idleExpiry ? now() + grantLifetime : null}
   }
 
   // Authenticate the rotation number so even an older, already rotated token
@@ -315,8 +320,8 @@ export async function createIssuer({config, vault, report = () => {}}) {
   async function issue(res, grant, previousAccess) {
     const token = secret()
     const nowSeconds = now()
-    const expiresIn = Math.min(accessLifetime, grant.expires - nowSeconds)
-    if (expiresIn <= 0) throw new OAuthError('invalid_grant')
+    const expiresIn = accessLifetime
+    if (grant.expires !== null && grant.expires <= nowSeconds) throw new OAuthError('invalid_grant')
     const access = {hash: digest(token), expires: nowSeconds + expiresIn}
     await save({grant: {...grant, access, previousAccess}})
     if (grant.rotation === 0) report('authorized')
@@ -332,7 +337,7 @@ export async function createIssuer({config, vault, report = () => {}}) {
   }
 
   function liveGrant() {
-    return state.grant?.expires > now() ? state.grant : null
+    return state.grant?.expires === null || state.grant?.expires > now() ? state.grant : null
   }
 
   function accessRecord(grant, value) {
@@ -358,7 +363,7 @@ export async function createIssuer({config, vault, report = () => {}}) {
           !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier) || digest(verifier) !== authorizationCode.challenge) {
         throw new OAuthError('invalid_grant')
       }
-      await issue(res, newGrant(), null)
+      await issue(res, {...newGrant(authorizationCode.idleExpiry), runtimeModeCeiling: authorizationCode.runtimeModeCeiling}, null)
       codes.delete(codeHash)
       return
     }
@@ -389,14 +394,28 @@ export async function createIssuer({config, vault, report = () => {}}) {
     })
   }
 
+  function expire() {
+    return serialize(async () => {
+      if (state.grant && !liveGrant()) await revokeGrant()
+    })
+  }
+
+  function renew(id) {
+    return serialize(async () => {
+      const grant = liveGrant()
+      if (!grant || grant.id !== id) throw Error('Inactive grant')
+      if (grant.expires !== null) await save({grant: {...grant, expires: now() + grantLifetime}})
+    })
+  }
+
   async function introspect(token) {
-    await saving
+    await expire()
     const grant = liveGrant()
     const access = grant && accessRecord(grant, token)
     if (!access || access.expires <= now()) return {active: false}
     return {
       active: true, iss: origin, sub: config.subject, aud: resource, client_id: config.clientId,
-      token_type: 'Bearer', scope: 'mcp', exp: access.expires, grant_id: grant.id
+      token_type: 'Bearer', scope: 'mcp', exp: access.expires, grant_id: grant.id, runtimeModeCeiling: grant.runtimeModeCeiling
     }
   }
 
@@ -455,14 +474,16 @@ export async function createIssuer({config, vault, report = () => {}}) {
     return true
   }
 
+  if (state.grant && !liveGrant()) await expire()
+  else await publishGrant(liveGrant())
   return {
-    handle, introspect,
+    handle, introspect, renew, expire,
     grantId: async () => {
       await saving
       return liveGrant()?.id
     },
     active: () => Boolean(liveGrant()),
-    approve: async handle => decide(handle, 'approved'),
+    approve: async (handle, ceiling, idleExpiry) => decide(handle, 'approved', ceiling, idleExpiry),
     deny: async handle => decide(handle, 'denied')
   }
 }

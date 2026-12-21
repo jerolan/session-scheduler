@@ -15,8 +15,8 @@ $reservation.Start()
 $port = $reservation.LocalEndpoint.Port
 $reservation.Stop()
 $base = "http://127.0.0.1:$port"
-@{workspaces=@($trial);connection=@{mode='https';generation=$generation;port=$port;resource=$resource}} |
-    ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "$trial/access.json" -Encoding utf8NoBOM
+@{connection=@{mode='https';generation=$generation;port=$port;resource=$resource}} |
+    ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "$trial/environment.json" -Encoding utf8NoBOM
 function Control([string]$Id) {
     $deadline = [datetime]::UtcNow.AddSeconds(18)
     do {

@@ -51,7 +51,7 @@ function run() {
       cleaning = args.cleanup === true
       const vault = name => new AsyncEntry('Session Scheduler',account(args.directory,name))
       if (cleaning) {
-        const settings = JSON.parse(await readFile(join(args.directory,'access.json'),'utf8'))
+        const settings = JSON.parse(await readFile(join(args.directory,'environment.json'),'utf8'))
         if (settings.revoked !== true || settings.cleanup?.generation !== args.generation) throw Error()
         await cleanupRevocation(args,settings.cleanup,vault)
         console.log('cleanup_complete '+args.generation)
@@ -59,20 +59,21 @@ function run() {
         process.stdin.pause()
         return
       }
-      const settings = JSON.parse(await readFile(join(args.directory,args.managed?'access.json':'connection.json'),'utf8'))
+      const settings = JSON.parse(await readFile(join(args.directory,args.managed?'environment.json':'connection.json'),'utf8'))
       const config = args.managed ? settings.connection : settings[args.mode]
+      if (args.managed && args.mode === "secure") config.runtimeModeCeiling = settings.runtimeModeCeiling
       if (args.managed && (settings.revoked || config.mode!==args.mode || !/^[a-f0-9]{32}$/.test(config.generation))) throw Error()
       // Only a disposable, empty-scope test may opt into an ephemeral hostname.
       // The production UI and persisted settings cannot enable this by themselves.
       const trial = args.managed && args.mode === 'https' && args.directory === process.env.SCHEDULER_DESKTOP_PROFILE &&
         dirname(args.directory) === tmpdir() && /^scheduler-cloudflare-[a-f0-9]{32}$/.test(basename(args.directory)) &&
-        Array.isArray(settings.workspaces) && settings.workspaces.length === 0 && !settings.start && !settings.continue && !settings.answer
+        (await readFile(join(args.directory,'state','workspaces.json'),'utf8').catch(e=>{if(e.code==='ENOENT') return '[]'; throw e})).trim() === '[]'
       args.trialResource = trial ? process.env.SCHEDULER_DESKTOP_TRIAL_HTTPS : undefined
       const create = args.mode === 'open' ? (await import('@opentunnel/client')).create : undefined
       service = await start(args,config,vault,status=>console.log(status),create)
       input.on('line',async message=>{
         try {
-          const {action,handle} = JSON.parse(message)
+          const {action,handle,runtimeModeCeiling,idleExpiry} = JSON.parse(message)
           if (action==='check') return await service.check?.()
           if (action==='copy' && args.managed && args.mode==='secure' && process.platform==='win32') {
             const value = await vault('secure-'+config.generation).getPassword()
@@ -83,7 +84,7 @@ function run() {
             clip.stdin.end(value,'ascii')
             return
           }
-          if (!['approve','deny'].includes(action) || !await service[action](handle)) throw Error()
+          if (!['approve','deny'].includes(action) || !await service[action](handle,runtimeModeCeiling,idleExpiry)) throw Error()
           console.log('consent_closed')
         } catch { console.log('control_failed') }
       })

@@ -40,7 +40,7 @@ $binaryFiles = @('scheduler-desktop.exe','session-scheduler.exe','node.exe','tra
 $stateFiles = @('state/registry/sessions.sqlite','state/registry/sessions.sqlite-wal',
     'state/registry/sessions.sqlite-shm','state/event-subscriptions.json','state/pending-events.json',
     'state/revoked-event-grants.json',
-    'state/trusted-workspaces.json','access.json','connection.json','tunnel.enc')
+    'state/workspaces.json','environment.json','oauth-grant.json','connection.json','tunnel.enc')
 $layout = [ordered]@{
     'legacy-service' = @{ Path = 'SessionSchedulerLocal'; Files = $stateFiles + @(
         'session-scheduler.exe','Start-SessionScheduler.ps1','Get-DesktopMcpHeaders.ps1',

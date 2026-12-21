@@ -67,9 +67,9 @@ fn start_local_reader(
                             "archived": s["archived"] == true,
                             "created_at": s["created_at"],
                         });
-                        if crate::access::scoped(){
+                        if crate::access::managed(){
                             row["messages"]=s["messages"].as_array().cloned().map(Value::Array).unwrap_or_else(||Value::Array(s["history"].as_array().into_iter().flatten().map(|m|json!({"author":if m["role"]=="agent" {"Agent"}else{"User"},"text":m["text"]})).collect()));
-                            row["permission_pending"]=json!(s["permission_pending"]==true);
+                            row["permission_pending"]=json!(crate::approvals::waiting(s));
                             row["unavailable_reason"]=s["unavailable_reason"].clone();
                             for key in ["question","capabilities"]{if s[key].is_object(){row[key]=s[key].clone();}}
                             crate::local::refresh(&clients, &mut row);
@@ -78,7 +78,7 @@ fn start_local_reader(
                     })
                     .collect();
                 let mut snapshot = json!({"sessions":rows});
-                if crate::access::scoped() {
+                if crate::access::managed() {
                     snapshot["access"] = crate::access::snapshot();
                     let (confirmed, receipt) = events.confirmations();
                     if let Some(id) = confirmed {

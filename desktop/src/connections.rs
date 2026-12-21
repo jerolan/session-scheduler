@@ -1,7 +1,7 @@
 use crate::{State, button, button_face, label, list, muted, transport::Transport};
 use rune::{El, TextEdit, Tx, col, row, text, text_input};
 use serde_json::{Value, json};
-use std::path::Path;
+use crate::transport::LEVELS;
 
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Route {
@@ -34,6 +34,12 @@ pub(super) struct Setup {
     draft: Option<Draft>,
     review: Option<Value>,
     consent_handle: Option<String>,
+    ceiling: usize,
+    idle_expiry: bool,
+    adding: bool,
+    name: TextEdit,
+    folder: TextEdit,
+    registry_error: Option<&'static str>,
     browser_code: TextEdit,
     confirm_revoke: bool,
     feedback: Option<&'static str>,
@@ -45,6 +51,8 @@ impl Setup {
             return false;
         }
         self.consent_handle = handle.map(str::to_owned);
+        self.ceiling = 0;
+        self.idle_expiry = false;
         self.browser_code = TextEdit::default();
         true
     }
@@ -54,15 +62,13 @@ impl Setup {
 struct Draft {
     route: Route,
     bring_own: bool,
-    workspace: TextEdit,
     resource: TextEdit,
     platform_workspace: TextEdit,
     association_confirmed: bool,
     port: TextEdit,
     ready_port: TextEdit,
-    start: bool,
-    resume: bool,
-    answer: bool,
+    ceiling: usize,
+    idle_expiry: bool,
     native_open_code: bool,
 }
 
@@ -72,10 +78,6 @@ impl Draft {
     }
 
     fn config(&self) -> Result<Value, &'static str> {
-        let workspace = self.workspace.text.trim();
-        if !Path::new(workspace).is_absolute() || !Path::new(workspace).is_dir() {
-            return Err("Introduce la ruta absoluta de una carpeta de workspace existente.");
-        }
         let mut resource = "";
         let mut platform_workspace = "";
         let port = if self.route == Route::Open {
@@ -108,8 +110,7 @@ impl Draft {
             }
         }
         Ok(json!({
-            "mode": self.route.mode(), "workspace": workspace,
-            "start": self.start, "continue": self.resume, "answer": self.answer,
+            "idleExpiry": self.idle_expiry, "mode": self.route.mode(), "runtimeModeCeiling": LEVELS[self.ceiling].0,
             "resource": resource, "platformWorkspace": platform_workspace,
             "port": port, "readyPort": ready_port, "nativeOpenCode": self.native_open_code,
         }))
@@ -191,6 +192,34 @@ fn show_destination(destination: &str) -> El {
             .on_press(move |_: &mut State, tx: &mut Tx| tx.copy(target.clone())))
 }
 
+fn choice(key: &'static str, title: &'static str, selected: bool) -> El {
+    let caption = if selected { format!("● {title}") } else { title.to_owned() };
+    button_face(key, caption, selected).role("radio").label(title).checked(selected)
+}
+
+fn levels(selected: usize, secure: bool, idle: bool) -> El {
+    let mut group = col().w_full().gap(4.0).role("radiogroup").label("Nivel máximo")
+        .child(detail("Nivel máximo para todo el entorno"));
+    for (i,(key,title)) in LEVELS.iter().copied().enumerate() {
+        group = group.child(choice(key,title,i == selected)
+            .on_press(move |s: &mut State| {
+                if secure {
+                    if let Some(draft) = &mut s.connections.draft { draft.ceiling = i; }
+                } else { s.connections.ceiling = i; }
+            }));
+    }
+    let mut expiry = row().gap(8.0).role("radiogroup").label("Vencimiento");
+    for (value,key,title) in [(false,"dot-never","No caduca"),(true,"dot-idle","30 días sin uso")] {
+        expiry = expiry.child(choice(key,title,idle == value)
+            .on_press(move |s: &mut State| {
+                if secure {
+                    if let Some(draft) = &mut s.connections.draft { draft.idle_expiry = value; }
+                } else { s.connections.idle_expiry = value; }
+            }));
+    }
+    col().w_full().gap(6.0).child(group).child(detail(if idle { "Vencimiento · 30 días sin uso" } else { "Vencimiento · No caduca" })).child(expiry)
+}
+
 fn draft_form(draft: &Draft, error: Option<&str>) -> El {
     let mut panel = card("dot-draft", "Conectar Dot · 1. Publicar")
         .child(note("Elige cómo llegará Dot a este equipo. La publicación empieza solo al confirmar."))
@@ -241,16 +270,10 @@ fn draft_form(draft: &Draft, error: Option<&str>) -> El {
         }
     }
     panel = panel
-        .child(field("dot-workspace", "Ruta absoluta del workspace local", &draft.workspace,
-            |s| s.connections.draft.as_mut().map(|draft| &mut draft.workspace)))
-        .child(note("Dot puede leer el workspace elegido. Selecciona otras operaciones solo si las necesitas."))
-        .child(toggle("dot-start", "Iniciar sesiones", draft.start, |d| d.start = !d.start))
-        .child(toggle("dot-continue", "Continuar sesiones", draft.resume, |d| d.resume = !d.resume))
-        .child(toggle("dot-answer", "Responder preguntas", draft.answer, |d| d.answer = !d.answer))
-        .child(note("Responder preguntas no permite aprobar la ejecución de herramientas del agente."))
         .child(toggle("dot-native-opencode", "Usar el OpenCode local que ya está en ejecución", draft.native_open_code,
             |d| d.native_open_code = !d.native_open_code))
         .child(note("Session Scheduler usa la CLI oficial de OpenCode para el acceso local. Si activas esta opción, cierra y vuelve a abrir Session Scheduler antes del primer turno de OpenCode."));
+    if draft.route == Route::Secure { panel = panel.child(levels(draft.ceiling,true,draft.idle_expiry)); }
     if let Some(error) = error {
         panel = panel.child(detail(error).key("dot-form-error"));
     }
@@ -273,16 +296,12 @@ fn review(state: &mut State) {
 }
 
 fn confirm_publication(config: &Value, draft: &Draft) -> El {
-    let mut operations = vec!["leer"];
-    for (enabled, operation) in [(draft.start, "iniciar"), (draft.resume, "continuar"), (draft.answer, "responder")] {
-        if enabled {
-            operations.push(operation);
-        }
-    }
     let mut panel = card("dot-confirmation", "1. Confirmar publicación")
-        .child(detail(draft.route.title()))
-        .child(detail(format!("Workspace local · {}", config["workspace"].as_str().unwrap_or_default())))
-        .child(detail(format!("Operaciones · {}", operations.join(", "))));
+        .child(detail(draft.route.title()));
+    if draft.route == Route::Secure {
+        panel = panel.child(detail(format!("Nivel máximo · {}", LEVELS[draft.ceiling].1)))
+            .child(detail(if draft.idle_expiry { "30 días sin uso" } else { "No caduca" }));
+    }
     if draft.native_open_code {
         panel = panel.child(detail("OpenCode local · activado"))
             .child(note("Tras publicar, cierra y vuelve a abrir Session Scheduler antes del primer turno de OpenCode."));
@@ -339,7 +358,7 @@ fn consent(state: &mut State, handle: &str, approve: bool) {
             if state.connections.browser_code.text.trim() != handle {
                 return;
             }
-            server.transport.approve(handle);
+            server.transport.approve(handle, LEVELS[state.connections.ceiling].0, state.connections.idle_expiry);
         } else {
             server.transport.deny(handle);
         }
@@ -361,6 +380,7 @@ pub(super) fn pending_consent(state: &State, handle: &str) -> El {
                 .wrap(),
         )
         .child(note("Comprueba que el código coincide con el del navegador. Pega el código del navegador y pulsa Aprobar."))
+        .child(levels(state.connections.ceiling,false,state.connections.idle_expiry))
         .child(field("dot-browser-code", "Código del navegador", &state.connections.browser_code,
             |s| Some(&mut s.connections.browser_code)))
         .child(row().gap(8.0)
@@ -451,7 +471,7 @@ fn route(state: &State, transport: &Transport) -> El {
             s.refresh();
         }))
     } else if !published && state.connections.draft.is_none() {
-        lines.push(line("Conecta Dot para leer sesiones del workspace que elijas y recibir avisos de finalización."));
+        lines.push(line("Conecta Dot para leer sesiones del entorno y recibir avisos de finalización."));
         Some(button("dot-connect", "Conectar Dot", true, |s| {
             s.connections.draft = Some(Draft { port: TextEdit::new("49211"), ..Draft::default() });
         }))
@@ -490,6 +510,12 @@ fn dot(state: &State, transport: &Transport) -> El {
     } else {
         "No autorizado"
     })];
+    if (transport.authorized || transport.mode == "secure")
+        && let Ok(snapshot) = &state.rows
+        && let Some(expiry) = snapshot.dot_expiry()
+    {
+        lines.push(line(expiry));
+    }
     if let Some(message) = state.connections.feedback {
         lines.push(line(message).key("dot-action-feedback"));
     }
@@ -552,10 +578,12 @@ fn connection_rows(state: &State, transport: &Transport, rows: &mut Vec<El>) {
     rows.push(route(state, transport));
     let published = has_publication(transport) && transport.phase != "cleanup_pending";
     if published {
-        rows.push(setting("dot-workspace", "Workspace local", vec![
-            line(transport.workspace.clone()),
-            line(format!("Alcance · {}", transport.scope)),
-        ], None));
+        if transport.mode == "secure" && transport.grant_revoked {
+            rows.push(setting("dot-authorization", "Dot", vec![line("No autorizado"),
+                line("Retira la conexión y vuelve a configurar Secure MCP Tunnel para generar otro bearer.")],
+                Some(button("dot-cancel-publication", "Retirar conexión", false, revoke))));
+            return;
+        }
         rows.push(mcp_url(transport));
         if needs_authorization_request(transport)
             && let Some(destination) = &transport.destination
@@ -586,9 +614,45 @@ pub(super) fn view(state: &State) -> El {
         if let Some(agents) = snapshot.agents() {
             rows.push(setting("agents", "Agentes disponibles", vec![line(agents)], None));
         }
-        rows.push(setting("permissions", "Permisos de Dot", vec![line(snapshot.dot_permissions())], None));
+        rows.push(setting("permissions", "Nivel máximo de Dot", vec![line(snapshot.dot_permissions())], None));
     }
     let transport = &server.transport;
+    let mut entries = vec![];
+    for (index,entry) in transport.workspaces.iter().enumerate() {
+        let name = &entry.name;
+        let path = entry.path.clone();
+        entries.push(row().key(format!("workspace-{index}")).w_full().center_y().gap(8.0)
+            .child(col().grow(1.0).child(detail(name.to_owned())).child(line(path.display().to_string())))
+            .child(button_face("remove-workspace","Quitar",false).key(format!("remove-{index}"))
+                .label(format!("Quitar {name}"))
+                .on_press(move |s: &mut State| {
+                    if let Some(server) = &mut s.server {
+                        s.connections.registry_error = server.transport.remove_workspace(&path).err();
+                    }
+                })));
+    }
+    if entries.is_empty() { entries.push(line("Sin workspaces registrados")); }
+    if state.connections.adding {
+        entries.push(field("workspace-name","Nombre",&state.connections.name,|s| Some(&mut s.connections.name)));
+        entries.push(field("workspace-folder","Ruta absoluta",&state.connections.folder,|s| Some(&mut s.connections.folder)));
+        entries.push(button("workspace-save","Guardar",true,|s| {
+            if let Some(server) = &mut s.server {
+                let setup = &mut s.connections;
+                setup.registry_error = server.transport.add_workspace(&setup.name.text,&setup.folder.text).err();
+                if setup.registry_error.is_none() {
+                    setup.adding = false;
+                    setup.name = TextEdit::default();
+                    setup.folder = TextEdit::default();
+                }
+            }
+        }));
+    }
+    if let Some(error) = state.connections.registry_error { entries.push(line(error)); }
+    rows.push(setting("workspace-registry","Workspaces",entries,
+        Some(button("workspace-add",if state.connections.adding { "Cancelar" } else { "Agregar" },false,|s| {
+            s.connections.adding = !s.connections.adding;
+            s.connections.registry_error = None;
+        }))));
     connection_rows(state, transport, &mut rows);
     let mut content = col().w_full().gap(12.0).child(list("connection", rows));
     if !has_publication(transport)
@@ -628,6 +692,56 @@ mod tests {
         }
         result.extend(el.children.iter().flat_map(labels));
         result
+    }
+
+    #[test]
+    fn consent_and_secure_publication_offer_all_levels() {
+        let (state, _) = connection();
+        let draft = Draft { route: Route::Secure, ..Draft::default() };
+        for view in [pending_consent(&state,"code"),draft_form(&draft,None)] {
+            let text = labels(&view);
+            assert!(text.iter().any(|s| s == "● Read-only"));
+            assert!(text.iter().any(|s| s == "● No caduca"));
+            assert!(text.iter().any(|s| s == "Vencimiento · No caduca"));
+            for level in ["Read-only","Supervised","Auto-accept edits","Auto","Full access","No caduca","30 días sin uso"] {
+                assert!(text.iter().any(|s| s.trim_start_matches("● ") == level), "{level}");
+            }
+        }
+    }
+
+    #[test]
+    fn changed_choices_move_both_selection_markers() {
+        let text = labels(&levels(4, false, true));
+        assert_eq!(text.iter().filter(|s| s.starts_with("● ")).map(String::as_str).collect::<Vec<_>>(),
+                   ["● Full access", "● 30 días sin uso"]);
+    }
+
+    #[test]
+    fn expired_secure_requires_new_authorization() {
+        let (state,mut transport) = connection();
+        transport.mode = "secure";
+        transport.receive("authorized");
+        transport.receive("revoked");
+        transport.receive("accepted");
+        let mut rows = Vec::new();
+        connection_rows(&state,&transport,&mut rows);
+        let text: Vec<_> = rows.iter().flat_map(labels).collect();
+        assert!(text.contains(&"No autorizado".into()));
+        assert!(!text.contains(&"Bearer MCP".into()));
+    }
+
+    #[test]
+    fn expiry_follows_the_committed_grant() {
+        let (mut state,mut transport) = connection();
+        transport.authorized = true;
+        for (expiry,expected) in [(Value::Null,"No caduca"),(json!("2027-01-19 12:00 UTC"),"30 días sin uso · Vence el 2027-01-19 12:00 UTC")] {
+            state.rows = Ok(serde_json::from_value(json!({"sessions":[],"access":{
+                "revoked":false,"runtimeModeCeiling":"auto","harnesses":[],"expiresAt":expiry
+            }})).unwrap());
+            assert!(labels(&dot(&state,&transport)).contains(&expected.into()));
+        }
+        transport.receive("revoked");
+        assert_eq!(labels(&dot(&state,&transport)), ["Dot","No autorizado","Abrir ChatGPT"]);
     }
 
     #[test]

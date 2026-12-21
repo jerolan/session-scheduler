@@ -1,15 +1,15 @@
 # Session Scheduler para escritorio
 
-Abre Session Scheduler. La ventana supervisa el servidor de su perfil. **Sesiones** muestra un resumen de las 20 sesiones más recientes: agente, proyecto, identificadores, estado y desenlace. Marca **Mostrar archivadas** para incluir las archivadas. **Conexión** reúne el estado del servicio local, los agentes, los permisos de Dot, la ruta remota y la entrega de eventos. **Actualizar** vuelve a consultar el servicio. Cerrar la ventana propietaria detiene el servidor. Finaliza los turnos en curso antes de cerrar.
+Abre Session Scheduler. La ventana supervisa el servidor de su perfil. **Sesiones** muestra un resumen de las 20 sesiones más recientes: agente, proyecto, identificadores, estado y desenlace. Marca **Mostrar archivadas** para incluir las archivadas. **Conexión** reúne el estado del servicio local, los agentes, el nivel máximo de Dot, la ruta remota y la entrega de eventos. **Actualizar** vuelve a consultar el servicio. Cerrar la ventana propietaria detiene el servidor. Finaliza los turnos en curso antes de cerrar.
 
 En Windows, el perfil nuevo está en `%LOCALAPPDATA%\Session Scheduler\Connections`. La app no importa las sesiones anteriores. Para un ensayo, define `SCHEDULER_DESKTOP_PROFILE` con la ruta de una carpeta vacía fuera del proyecto.
 
 ## Conectar Dot
 
 1. Abre **Session Scheduler** desde Inicio. Comprueba el servidor en Conexión. Antes de publicar, la aplicación solo atiende en el equipo local.
-2. Abre **Conexión** y elige **Conectar Dot**. Indica la ruta absoluta del proyecto. Concede solo las operaciones que necesitas. Responder preguntas no permite aprobar herramientas.
+2. En **Conexión → Workspaces → Agregar**, escribe un nombre y la ruta absoluta de la carpeta. Pulsa **Guardar**. Puedes repetirlo sin reconectar a Dot. Elige **Conectar Dot**.
 3. Para usar el servicio de OpenCode que ya está en ejecución en Windows, activa la opción correspondiente. Después de guardar, cierra y vuelve a abrir Session Scheduler. La app comprueba la firma de la CLI y que el servicio escucha en loopback. Si tienes varios agentes, consulta la [guía de proveedores](../docs/proveedores.md).
-4. Revisa el alcance y confirma la publicación. Elige una de las rutas siguientes.
+4. Para Secure MCP Tunnel elige primero el nivel máximo. Revisa y confirma la publicación. Elige una de las rutas siguientes.
 
 ### Configurar por mí
 
@@ -26,9 +26,9 @@ Para **Secure MCP Tunnel**, comprueba en [Platform](https://developers.openai.co
 En ChatGPT registra la app como **Session Scheduler** en el workspace de ensayo. Elige la opción que corresponde a tu ruta:
 
 - **Secure MCP Tunnel:** elige **Tunnel** en ChatGPT y selecciona el túnel que autorizaste para ese workspace. Usa la credencial MCP de Conexión para la autenticación bearer. No uses la clave de ejecución del cliente ni sigas los pasos de OAuth.
-- **HTTPS propio y OpenTunnel:** usa la URL publicada con OAuth. Pulsa **Copiar código** en el navegador. La solicitud aparece arriba en Conexión. Si los códigos coinciden, pega el del navegador y pulsa **Aprobar**. Vuelve al navegador y pulsa **Continuar en ChatGPT**. Si los códigos no coinciden o no iniciaste la solicitud, recházala.
+- **HTTPS propio y OpenTunnel:** usa la URL publicada con OAuth. Pulsa **Copiar código** en el navegador. La solicitud aparece arriba en Conexión. Si los códigos coinciden, elige el nivel máximo, pega el del navegador y pulsa **Aprobar**. Vuelve al navegador y pulsa **Continuar en ChatGPT**. Si los códigos no coinciden o no iniciaste la solicitud, recházala.
 
-Pide a Dot que llame a `list_sessions`. Una lectura válida puede devolver una lista vacía. Suscribe a Dot a `turn.completed` antes de iniciar un turno inocuo. Espera el aviso sin consultar el estado y pide a Dot que confirme el evento con `confirm_event`. El acuse actualiza Conexión sin pulsar Actualizar. Compara los identificadores del evento, sesión y turno con los de la app. Repite tras reiniciar, sin crear otra conexión. La respuesta HTTP del callback por sí sola no prueba recepción.
+El máximo inicial es **Read-only**. Consulta los [niveles de acceso](../README.md#acceso-al-entorno). Pide a Dot que llame a `list_workspaces` y `list_sessions`. Una lectura válida puede devolver una lista vacía. Suscribe a Dot a `turn.completed` antes de iniciar un turno inocuo. Espera el aviso sin consultar el estado y pide a Dot que confirme el evento con `confirm_event`. El acuse actualiza Conexión sin pulsar Actualizar. Compara los identificadores del evento, sesión y turno con los de la app. Repite tras reiniciar, sin crear otra conexión. La respuesta HTTP del callback por sí sola no prueba recepción.
 
 Para retirar el acceso, revoca la conexión en la app. Comprueba que la credencial anterior no permite leer, actuar ni recibir avisos pendientes. La app conserva el historial y no elimina un proxy externo.
 

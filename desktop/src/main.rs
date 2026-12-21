@@ -65,7 +65,7 @@ impl State {
 
     fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         const TRANSPORT_WAKE: WakeKey = WakeKey::new(1);
-        let Some(server) = self.server.as_mut().filter(|server| !server.transport.mode.is_empty())
+        let Some(server) = self.server.as_mut().filter(|server| self.pane == Pane::Connection || !server.transport.mode.is_empty())
         else {
             tx.cancel_wake(TRANSPORT_WAKE);
             self.transport_wake = 0.0;
@@ -77,12 +77,12 @@ impl State {
         self.transport_wake = now + 0.25;
         tx.wake_at_key(TRANSPORT_WAKE, self.transport_wake);
 
-        // Drain child stdout locally. Read the private snapshot only on a new receipt.
+        // Drain child stdout locally. Refresh the private snapshot when authorization or delivery changes.
         let transport = &mut server.transport;
         let before = transport_status(transport);
         transport.refresh();
         let consent_changed = self.connections.sync_consent(transport.consent.as_deref());
-        if std::mem::take(&mut transport.receipt_changed) {
+        if std::mem::take(&mut transport.snapshot_changed) {
             self.rows = server.list();
             return true;
         }
@@ -116,12 +116,13 @@ fn muted(value: impl Into<String>) -> El {
     text(value.into()).font(k.ty.ui).color(k.c.text_muted)
 }
 
-fn button_face(id: &'static str, title: &'static str, selected: bool) -> El {
+fn button_face(id: &'static str, title: impl Into<String>, selected: bool) -> El {
+    let title = title.into();
     let k = rune_theme_opencode::kit(true);
     row()
         .key(id)
         .role("button")
-        .label(title)
+        .label(title.clone())
         .focusable(true)
         .press_on_return()
         .h(32.0)
@@ -226,21 +227,20 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         false,
         State::refresh,
     ));
-    let mut panel = col()
+    let panel = col()
         .grow(1.0)
         .h_full()
         .padding(24.0)
         .gap(12.0)
         .fill(k.c.surface_raised)
         .child(heading);
-    if state.pane == Pane::Connection
-        && let Some(handle) = consent
-    {
-        panel = panel.child(connections::pending_consent(state, handle));
-    }
     let body = match state.pane {
         Pane::Sessions => sessions(state),
-        Pane::Connection => connections::view(state),
+        Pane::Connection => match consent {
+            Some(handle) => col().w_full().gap(12.0)
+                .child(connections::pending_consent(state, handle)).child(connections::view(state)),
+            None => connections::view(state),
+        },
     };
     row()
         .w_full()

@@ -32,6 +32,7 @@ function Assert-ProtectedSecret([string]$stored, [string]$expected) {
 }
 function Free-Port { $l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $l.Start(); try { return $l.LocalEndpoint.Port } finally { $l.Stop() } }
 function Rpc([string]$method, $params) {
+    if ($method -eq 'tools/call' -and $params.name -in 'delegate','follow_up') { $params.arguments.runtimeMode = 'supervised' }
     $body = @{jsonrpc='2.0'; id=1; method=$method; params=$params} | ConvertTo-Json -Depth 20 -Compress
     Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$port/mcp" -Headers @{Authorization='Bearer test-token'; Accept='application/json, text/event-stream'} -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 10
 }
@@ -127,7 +128,7 @@ $receiver = Start-Job -ArgumentList $receiverPort,([Convert]::ToBase64String($ke
     } finally { $listener.Stop() }
 }
 $callback = "http://127.0.0.1:$receiverPort/callback"
-$names = 'SESSION_SCHEDULER_HTTP_PORT','SESSION_SCHEDULER_BEARER_TOKEN','SESSION_SCHEDULER_ACCOUNT','SESSION_SCHEDULER_STATE_DIR','SESSION_SCHEDULER_CALLBACK_URL','SESSION_SCHEDULER_CALLBACK_IP','SESSION_SCHEDULER_TEST_LOOPBACK_CALLBACK','SESSION_SCHEDULER_WORKSPACES','SESSION_SCHEDULER_ACP_COMMAND','cOnTrOl_PlAnE_ApI_KeY','OPENAI_ADMIN_KEY','sEsSiOn_ScHeDuLeR_SMOKE_SECRET'
+$names = 'SESSION_SCHEDULER_HTTP_PORT','SESSION_SCHEDULER_BEARER_TOKEN','SESSION_SCHEDULER_ACCOUNT','SESSION_SCHEDULER_STATE_DIR','SESSION_SCHEDULER_CALLBACK_URL','SESSION_SCHEDULER_CALLBACK_IP','SESSION_SCHEDULER_TEST_LOOPBACK_CALLBACK','SESSION_SCHEDULER_RUNTIME_MODE_CEILING','SESSION_SCHEDULER_ACP_COMMAND','cOnTrOl_PlAnE_ApI_KeY','OPENAI_ADMIN_KEY','sEsSiOn_ScHeDuLeR_SMOKE_SECRET'
 $inherited = @(Get-ChildItem Env: | Where-Object Name -Like 'SESSION_SCHEDULER_*' | ForEach-Object Name)
 $environmentNames = @($names + $inherited + 'SESSION_SCHEDULER_OPENCODE_COMMAND' | Sort-Object -Unique)
 $old = @{}
@@ -136,7 +137,7 @@ $process = $null
 try {
     foreach ($name in $environmentNames) { [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
     $allowedWorkspace = if ($useOpenCode) { $ProxyWorkspace } else { $workspace }
-    $values = @($port, 'test-token', 'test-account', $state, $callback, '127.0.0.1', '1', $allowedWorkspace, $FixtureExe, 'hidden', 'hidden', 'hidden')
+    $values = @($port, 'test-token', 'test-account', $state, $callback, '127.0.0.1', '1', 'supervised', $FixtureExe, 'hidden', 'hidden', 'hidden')
     for ($i = 0; $i -lt $names.Count; $i++) { [Environment]::SetEnvironmentVariable($names[$i], "$($values[$i])", 'Process') }
     if ($useOpenCode) { $env:SESSION_SCHEDULER_OPENCODE_COMMAND = $OpenCodeExe }
     $ready = $false
@@ -147,6 +148,10 @@ try {
     } until ($ready -or [DateTime]::UtcNow -ge $deadline -or $receiver.State -ne 'Running')
     Assert $ready 'Local receiver did not start'
     Start-Scheduler
+    $registry = Join-Path $state 'workspaces.json'
+    $entries = ConvertTo-Json -InputObject @(@{name='Trial';path=$allowedWorkspace})
+    Set-Content $registry $entries -Encoding utf8NoBOM
+    & "$PSScriptRoot/private_registry.ps1" $registry
     $initial = Rpc 'initialize' @{protocolVersion='2025-03-26'; capabilities=@{}; clientInfo=@{name='windows-smoke';version='1'}}
     Assert ($null -ne $initial.result.capabilities.events) 'Events capability missing'
     $catalog = Rpc 'events/list' @{}
@@ -173,6 +178,21 @@ try {
         $response = Rpc 'tools/call' $call
         Assert ($null -eq $response.error -and -not $response.result.isError) "$($call.name) failed: $($response | ConvertTo-Json -Depth 10 -Compress)"
         $ids = $response.result.content[0].text | ConvertFrom-Json
+        if ($prompt -eq 'permission') {
+            $ref = @{session_id=$ids.session_id}
+            $deadline = [DateTime]::UtcNow.AddSeconds(5)
+            do {
+                $list = Rpc 'tools/call' @{name='list_approvals';arguments=$ref}
+                $pending = ($list.result.content[0].text | ConvertFrom-Json).approvals
+                if ($pending.Count) { break }
+                Start-Sleep -Milliseconds 50
+            } while ([DateTime]::UtcNow -lt $deadline)
+            Assert ($pending.Count -eq 1 -and $pending[0].turn_id -eq $ids.turn_id) 'Expected one pending approval'
+            $answer = Rpc 'tools/call' @{name='respond_approval';arguments=@{
+                session_id=$ids.session_id;turn_id=$ids.turn_id;request_id=$pending[0].request_id;decision='reject'
+            }}
+            Assert (-not $answer.result.isError) 'Failed to reject tool request'
+        }
         $message = Next-Message -signatures $signatures; $event = $message.body | ConvertFrom-Json
         Assert ($message.subscription -eq $id -and $event.name -eq 'turn.completed' -and $event.eventId -and $event.data.session_id -eq $ids.session_id -and $event.data.turn_id -eq $ids.turn_id -and $event.data.reason -eq $reason) "Completion mismatch: $($message.body)"
         return @{ids=$ids;event=$event}
@@ -273,15 +293,12 @@ try {
     $activeBefore = Inspect $activeIds.session_id
     Assert ($activeBefore.status -eq 'running' -and $activeBefore.acp_session_id -ceq $probeNativeId) 'Probe was not active with a native session ID'
     $tools = Rpc 'tools/list' @{}
-    Assert ('revoke_workspace' -in $tools.result.tools.name) 'Revocation missing from MCP discovery'
-    $revocation = Rpc 'tools/call' @{name='revoke_workspace';arguments=@{workspace=$workspace}}
-    $revoked = $revocation.result.content[0].text | ConvertFrom-Json
-    Assert (-not $revocation.result.isError -and $revoked.status -eq 'revoked' -and $revoked.workspace -ceq $after.workspace) 'Revocation did not confirm the exact workspace'
-    Check-PrivateAcl (Join-Path $state 'trusted-workspaces.json')
+    Assert ('list_workspaces' -in $tools.result.tools.name) 'Missing registry'
+    Set-Content $registry '[]' -Encoding utf8NoBOM
     $blocked = Rpc 'tools/call' @{name='follow_up';arguments=@{session_id=$first.ids.session_id;prompt='blocked'}}
-    Assert ($blocked.result.isError -and ($blocked.result.content[0].text | ConvertFrom-Json).status -eq 'workspace_not_trusted') 'Revocation did not block follow-up'
+    Assert ($blocked.result.isError -and ($blocked.result.content[0].text | ConvertFrom-Json).status -eq 'workspace_not_registered') 'Removal did not block follow-up'
     $blocked = Rpc 'tools/call' @{name='reconnect_session';arguments=@{session_id=$unknown.session_id;turn_id=$unknown.turn_id}}
-    Assert ($blocked.result.isError -and ($blocked.result.content[0].text | ConvertFrom-Json).status -eq 'workspace_not_trusted') 'Revocation did not block reconnection'
+    Assert ($blocked.result.isError -and ($blocked.result.content[0].text | ConvertFrom-Json).status -eq 'workspace_not_registered') 'Removal did not block reconnection'
     $afterRevoke = Inspect $first.ids.session_id
     Assert (($afterRevoke.history.text -join '|') -ceq ($after.history.text -join '|')) 'Revocation changed readable history'
 
@@ -329,23 +346,22 @@ try {
     Assert (@(Receive-Job $receiver).Count -eq 0) 'Restart delivered an extra event'
     $delegation = Rpc 'tools/call' @{name='delegate';arguments=@{workspace=$workspace;prompt='error'}}
     $pending = $delegation.result.content[0].text | ConvertFrom-Json
-    Assert (-not $delegation.result.isError -and $pending.status -eq 'approval_required' -and $pending.workspace -ceq $revoked.workspace) 'Revoked startup workspace regained trust after restart'
+    Assert ($delegation.result.isError -and $pending.status -eq 'workspace_not_registered') 'Removal lost on restart'
     $sessions = Rpc 'tools/call' @{name='list_sessions';arguments=@{}}
-    Assert ($sessions.result.content[0].text -ceq $listed.result.content[0].text) 'Unapproved delegation changed the active list'
-    $approval = @{name='approve_workspace';arguments=@{attempt_id=$pending.attempt_id}}
-    $approved = Rpc 'tools/call' $approval
-    $retry = Rpc 'tools/call' $approval
+    Assert ($sessions.result.content[0].text -ceq $listed.result.content[0].text) 'Rejected delegation changed the active list'
+    Set-Content $registry $entries -Encoding utf8NoBOM
+    $approved = Rpc 'tools/call' @{name='delegate';arguments=@{workspace=$workspace;prompt='error'}}
     $approvedIds = $approved.result.content[0].text | ConvertFrom-Json
-    Assert (-not $approved.result.isError -and $approvedIds.session_id -and $approvedIds.turn_id -and -not $retry.result.isError -and $retry.result.content[0].text -ceq $approved.result.content[0].text) 'Explicit reapproval was not idempotent'
+    Assert (-not $approved.result.isError -and $approvedIds.session_id -and $approvedIds.turn_id) 'Registration failed'
     # The original subscription must deliver before any attempt to subscribe again.
     $message = Next-Message; $event = $message.body | ConvertFrom-Json
-    Assert ($message.subscription -eq $id -and $event.name -eq 'turn.completed' -and $event.data.session_id -eq $approvedIds.session_id -and $event.data.turn_id -eq $approvedIds.turn_id -and $event.data.reason -eq 'failed') 'Reapproved turn completion was not delivered to the original subscription'
+    Assert ($message.subscription -eq $id -and $event.name -eq 'turn.completed' -and $event.data.session_id -eq $approvedIds.session_id -and $event.data.turn_id -eq $approvedIds.turn_id -and $event.data.reason -eq 'failed') 'New turn completion was not delivered to the original subscription'
     $sessions = Rpc 'tools/call' @{name='list_sessions';arguments=@{}}
-    Assert (@($sessions.result.content[0].text | ConvertFrom-Json).Count -eq ($listedBeforeApproval.Count + 1)) 'Reapproval created duplicate sessions'
+    Assert (@($sessions.result.content[0].text | ConvertFrom-Json).Count -eq ($listedBeforeApproval.Count + 1)) 'Registration created duplicate sessions'
     $requestsBefore = Get-Content -LiteralPath $requestsLog -Raw
     $follow = Rpc 'tools/call' @{name='follow_up';arguments=@{session_id=$activeIds.session_id;prompt='must stay blocked'}}
     $reconnect = Rpc 'tools/call' @{name='reconnect_session';arguments=@{session_id=$activeIds.session_id;turn_id=$activeIds.turn_id}}
-    Assert ($follow.result.isError -and $reconnect.result.isError) 'Restored unconfirmed turn accepted execution in a trusted workspace'
+    Assert ($follow.result.isError -and $reconnect.result.isError) 'Restored unconfirmed turn accepted execution in a registered workspace'
     Assert-Restored $activeBefore 'pending_confirmation' $false
     Assert ((Get-Content -LiteralPath $requestsLog -Raw) -ceq $requestsBefore) 'An unconfirmed turn reached ACP after restart'
     Assert (@(Receive-Job $receiver).Count -eq 0) 'Restored execution attempt delivered an event'
@@ -470,7 +486,7 @@ try {
     Write-Host 'PASS: recovered history and result matched the original turn; explicit follow-up reused an unconfirmed session'
     Write-Host 'PASS: persisted subscription, atomic replacement, protected ACLs and denied ACP approval'
     Write-Host 'PASS: current-user DPAPI protected both webhook secrets, legacy JSON preserved receipts, and undecryptable state prevented startup'
-    Write-Host 'PASS: exact-workspace revocation, readable history, blocked follow-up and reconnect, persisted revocation and idempotent reapproval'
+    Write-Host 'PASS: persisted workspace removal, history, blocked follow-up and reconnect, registration'
     Write-Host 'PASS: restart preserved exact scheduler, turn and native IDs, terminal outcome and archived visibility'
     Write-Host 'PASS: restart held the active turn for confirmation, blocked execution and sent no replay or extra event'
     Write-Host 'PASS: reconciliation preserved the native ID without replay or duplicates, and only the new turn emitted a signed completion'

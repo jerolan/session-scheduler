@@ -6,7 +6,8 @@ Ejecuta [la verificación local](../SKILL.md) desde la raíz. Cada ficha indica 
 | --- | --- | --- |
 | [Acceso y revocación](access.md) | `dot_access`, `revocation` | Permisos del perfil de Rune y del transporte |
 | [Turnos e historial](sessions.md) | `acceptance`, `http_events` | Sesiones en Rune, con y sin archivadas |
-| [Cesión de Codex](codex.md) | `native_codex` | Hilo persistente liberado por su propietario |
+| [Importación de Codex](codex.md) | `native_codex` | Hilo persistente liberado por su propietario |
+| [Aprobaciones](providers.md#aprobaciones) | `native_codex`, `forms`, `providers`, `acceptance` | Edición real y rechazo con motivo |
 | [Preguntas nativas](questions.md) | `forms`, `windows_dot31` | OpenCode V2 y Claude autenticados por separado |
 | [Avisos y acuse](events.md) | `windows_dot31` | Aviso automático en Dot y acuse en Conexión |
 | [Proveedores y ACP local](providers.md) | `providers`, `local_acp` en Rust | Agente real, continuidad, cambio de modelo y aviso a Dot |

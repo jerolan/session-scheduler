@@ -1,5 +1,6 @@
 import { createServer } from 'node:http'
 
+export const grantLifetime = 30 * 86400
 export function authorized(claims, config) {
   const now = Date.now() / 1000
   const audiences = [claims?.aud].flat()

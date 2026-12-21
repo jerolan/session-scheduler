@@ -12,20 +12,20 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 mod windows;
 
 pub enum StateFile {
+    Workspaces,
     Subscriptions,
     RevokedGrants,
     PendingEvents,
-    Workspaces,
     OpenCodeOwner(Uuid),
 }
 
 impl StateFile {
     fn name(&self) -> String {
         match self {
+            Self::Workspaces => "workspaces.json".into(),
             Self::Subscriptions => "event-subscriptions.json".into(),
             Self::RevokedGrants => "revoked-event-grants.json".into(),
             Self::PendingEvents => "pending-events.json".into(),
-            Self::Workspaces => "trusted-workspaces.json".into(),
             Self::OpenCodeOwner(id) => format!("owner-{id}.json"),
         }
     }

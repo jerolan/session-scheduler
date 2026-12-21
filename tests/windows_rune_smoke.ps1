@@ -50,7 +50,7 @@ try {
 if (!$servers[0].WaitForExit(5000)) { throw 'Orphaned trial server' }
 $doctor = Save-RuneView doctor
 if (!$doctor.Contains('Operativo')) { throw 'Local read failed after restart' }
-if (!$doctor.Contains('Permisos de Dot')) { throw 'Missing Dot permissions in the connection view' }
+if (!$doctor.Contains('Nivel máximo de Dot')) { throw 'Missing Dot permissions in the connection view' }
 if ($ExpectedLocalAcp -and $doctor -notmatch '(?m)^Agentes disponibles\r?\n(?:[^\r\n]*, )?acp(?:, |\r?$)') {
     throw 'Configured ACP provider is missing from diagnostics'
 }
@@ -59,15 +59,13 @@ $connectionsTree = Join-Path $root 'connections.json'
 $reviewTree = Join-Path $root 'connections-validation.json'
 & "$PSScriptRoot/windows_view.ps1" -DesktopExe $DesktopExe -Tree $reviewTree -Scene connections -Actions 'dot-connect,dot-review'
 $review = Get-Content -Raw -LiteralPath $reviewTree | ConvertFrom-Json
-if ($review -notcontains 'OpenTunnel integrado · Session Scheduler administra la ruta y recupera el mismo hostname.' -or
-    $review -notcontains 'Introduce la ruta absoluta de una carpeta de workspace existente.' -or
-    $review -contains 'Publicar') {
-    throw 'The default OpenTunnel route must require a workspace before showing the publish confirmation'
+if ($review -notcontains 'Publicar' -or $review -notcontains 'Workspaces') {
+    throw 'OpenTunnel publication should be independent of the workspace registry'
 }
 & "$PSScriptRoot/windows_view.ps1" -DesktopExe $DesktopExe -Tree $connectionsTree -Scene connections -Actions 'dot-connect,dot-cancel-draft'
 $connections = (Get-Content -Raw -LiteralPath $connectionsTree | ConvertFrom-Json) -join "`n"
 if (!$connections.Contains('Solo local') -or !$connections.Contains('Conectar Dot') -or
-    (Test-Path -LiteralPath (Join-Path $env:SCHEDULER_DESKTOP_PROFILE 'access.json'))) {
+    (Test-Path -LiteralPath (Join-Path $env:SCHEDULER_DESKTOP_PROFILE 'environment.json'))) {
     throw 'Opening and cancelling Dot setup must return to the local-only connection view'
 }
 $missing = [IO.Directory]::CreateDirectory((Join-Path $root 'missing-core')).FullName

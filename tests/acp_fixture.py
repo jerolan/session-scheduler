@@ -230,10 +230,11 @@ for line in sys.stdin:
             counter = Path('invocations')
             counter.write_text(counter.read_text() + 'x' if counter.exists() else 'x')
             sys.exit(0)
-        if prompt in ('permission', 'identify_agent'):
+        if prompt in ('permission', 'permit'):
             print(json.dumps({'jsonrpc':'2.0','id':99,'method':'session/request_permission','params':{'sessionId':session_id,'toolCall':{'toolCallId':'x','title':'test'},'options':[{'optionId':'allow','name':'Allow','kind':'allow_once'}]}}), flush=True)
             answer = json.loads(sys.stdin.readline())
-            if answer.get('result',{}).get('outcome',{}).get('outcome') != 'cancelled': sys.exit(1)
+            expected = dict(outcome='selected',optionId='allow') if prompt == 'permit' else dict(outcome='cancelled')
+            if answer['result']['outcome'] != expected: sys.exit(1)
         if prompt == 'foreign':
             print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'foreign','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'foreign secret'}}}}), flush=True)
             print(json.dumps({'jsonrpc':'2.0','id':99,'method':'session/request_permission','params':{'sessionId':'foreign','toolCall':{'toolCallId':'foreign-secret'},'options':[]}}), flush=True)

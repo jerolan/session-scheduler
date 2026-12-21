@@ -17,6 +17,23 @@ class Revocation(unittest.TestCase):
     workspace_mcp = http_events.HttpEvents.workspace_mcp
     workspace_session = http_events.HttpEvents.workspace_session
 
+    def test_removal_keeps_completion_delivery_for_an_active_turn(self):
+        with self.granted_core() as (start, receiver, guard, _, subscription, workspace, state):
+            grant = 'a' * 64
+            guard.permitted.add(grant)
+            receiver.recovered.set()
+            with start() as (rpc, call):
+                sub = rpc('events/subscribe', dict(subscription, _schedulerGrant=grant))
+                error, ids = call('delegate', dict(workspace=str(workspace),prompt='hold_turn'))
+                self.assertFalse(error, ids)
+                http_events.register(state)
+                (workspace / 'release-turn').touch()
+                code, _, recipient, event, signed = receiver.attempts.get(timeout=5)
+                self.assertEqual((code, recipient, signed), (200, sub['id'], True))
+                self.assertEqual(event['data'], dict(http_events.turn_ref(ids), reason='end_turn'))
+                self.assertFalse(call('archive_session',ids)[0])
+                self.assertTrue(call('inspect_session',ids)[1]['archived'])
+
     def test_private_snapshot_correlates_only_the_exact_acknowledged_turn_after_restart(self):
         with self.granted_core() as (start, receiver, guard, request, subscription, workspace, _):
             grant, other = 'a' * 64, 'b' * 64
@@ -27,7 +44,7 @@ class Revocation(unittest.TestCase):
                 _, ids = call('delegate', {'workspace': str(workspace), 'prompt': 'hello'})
                 code, event_id, recipient, event, signed = receiver.attempts.get(timeout=5)
                 self.assertEqual((code, recipient, signed), (200, first['id'], True))
-                self.assertEqual(event['data'], dict(ids, reason='end_turn'))
+                self.assertEqual(event['data'], dict(http_events.turn_ref(ids), reason='end_turn'))
                 self.assertNotIn('receipt', request('/sessions', reader=True)[1])
                 _, unrelated = call('delegate', {'workspace': str(workspace), 'prompt': 'hold_turn'})
                 error, newer = call('follow_up', {'session_id': ids['session_id'], 'prompt': 'hold_turn'})
@@ -50,11 +67,11 @@ class Revocation(unittest.TestCase):
                 self.assertEqual(current['turn_id'], newer['turn_id'])
                 self.assertTrue(confirm(session_id, event_id, grant))
                 self.assertFalse(confirm(session_id, event_id, grant))
-                self.assertEqual(request('/sessions', reader=True)[1]['receipt'], dict(ids, event_id=event_id))
+                self.assertEqual(request('/sessions', reader=True)[1]['receipt'], dict(http_events.turn_ref(ids), event_id=event_id))
 
             with start():
                 snapshot = request('/sessions', reader=True)[1]
-                self.assertEqual(snapshot['receipt'], dict(ids, event_id=event_id))
+                self.assertEqual(snapshot['receipt'], dict(http_events.turn_ref(ids), event_id=event_id))
                 self.assertEqual(snapshot['confirmed_event'], event_id)
 
     def test_core_only_revocation_discards_just_one_grant_and_survives_restart(self):
@@ -92,12 +109,12 @@ class Revocation(unittest.TestCase):
             receiver.recovered.set()
             with start() as (rpc, call):
                 status, _, recipient, event, _ = receiver.attempts.get(timeout=5)
-                self.assertEqual((status, recipient, event['data']), (200, retained['id'], dict(ids, reason='end_turn')))
+                self.assertEqual((status, recipient, event['data']), (200, retained['id'], dict(http_events.turn_ref(ids), reason='end_turn')))
                 with self.assertRaisesRegex(KeyError, 'result'):
                     rpc('events/subscribe', dict(subscription, _schedulerGrant=grant))
                 _, fresh = call('delegate', {'workspace': str(workspace), 'prompt': 'fresh'})
                 _, _, recipient, event, _ = receiver.attempts.get(timeout=5)
-                self.assertEqual((recipient, event['data']), (retained['id'], dict(fresh, reason='end_turn')))
+                self.assertEqual((recipient, event['data']), (retained['id'], dict(http_events.turn_ref(fresh), reason='end_turn')))
                 self.assertEqual(self.workspace_session(call, fresh, 'completed')['turn_id'], fresh['turn_id'])
                 with self.assertRaises(queue.Empty):
                     receiver.attempts.get(timeout=1.2)
@@ -158,11 +175,11 @@ class Revocation(unittest.TestCase):
             state, workspace = root / 'state', root / 'workspace'
             state.mkdir(mode=0o700)
             workspace.mkdir()
-            policy = root / 'access.json'
-            policy.write_text(json.dumps({'workspaces': [str(workspace)], 'start': True, 'continue': True}))
+            policy = root / 'environment.json'
+            policy.write_text(json.dumps(dict(runtimeModeCeiling='supervised')))
             callback = f'http://127.0.0.1:{receiver.server_port}/callback'
             extra = {
-                'SESSION_SCHEDULER_ACCESS_FILE': str(policy),
+                'SESSION_SCHEDULER_ENVIRONMENT_FILE': str(policy),
                 'SESSION_SCHEDULER_CALLBACK_URL': callback,
                 'SESSION_SCHEDULER_TEST_LOOPBACK_CALLBACK': '1',
                 'SESSION_SCHEDULER_DELIVERY_PORT': str(guard.server_port),
@@ -215,10 +232,10 @@ class Revocation(unittest.TestCase):
         state, allowed, other = (root / name for name in ('state', 'allowed', 'other'))
         for path in (state, allowed, other):
             path.mkdir(mode=0o700)
-        policy = root / 'access.json'
+        policy = root / 'environment.json'
         callback = f'http://127.0.0.1:{receiver.server_port}/callback'
         extra = {
-            'SESSION_SCHEDULER_ACCESS_FILE': str(policy),
+            'SESSION_SCHEDULER_ENVIRONMENT_FILE': str(policy),
             'SESSION_SCHEDULER_CALLBACK_URL': callback,
             'SESSION_SCHEDULER_TEST_LOOPBACK_CALLBACK': '1',
         }
@@ -228,14 +245,15 @@ class Revocation(unittest.TestCase):
         }
 
         def grant(workspace):
-            policy.write_text(json.dumps(dict(workspaces=[str(workspace)], start=True)))
+            http_events.register(state, workspace)
+            policy.write_text(json.dumps(dict(runtimeModeCeiling='supervised')))
 
         def expect_delivery(status, sub, ids):
             actual, event_id, recipient, event, signed = receiver.attempts.get(timeout=5)
             self.assertTrue(signed)
             self.assertEqual((actual, recipient), (status, sub['id']))
             self.assertEqual(event['eventId'], event_id)
-            self.assertEqual(event['data'], dict(ids, reason='end_turn'))
+            self.assertEqual(event['data'], dict(http_events.turn_ref(ids), reason='end_turn'))
 
         with self.workspace_mcp(state, '', extra=extra) as (rpc, call):
             def delegate(workspace, prompt):
@@ -243,13 +261,31 @@ class Revocation(unittest.TestCase):
                 self.assertFalse(error, ids)
                 return ids
 
-            # Complete work outside the subscription's scope while it is active.
+            grant(allowed)
+            sub = rpc('events/subscribe', subscription)
+            held = delegate(allowed, 'hold_turn')
+            queued = delegate(allowed, 'hello')
+            expect_delivery(503, sub, queued)
+            policy.write_text('{')
+            receiver.recovered.set()
+            (allowed / 'release-turn').touch()
+            with self.assertRaises(queue.Empty):
+                receiver.attempts.get(timeout=2.2)
+            self.assertEqual({event['turn_id'] for event in json.loads((state / 'pending-events.json').read_text())},
+                             {queued['turn_id'], held['turn_id']})
+            grant(allowed)
+            delivered = [receiver.attempts.get(timeout=6) for _ in range(2)]
+            self.assertCountEqual([event['data']['turn_id'] for status, _, _, event, signed in delivered if signed and status == 200],
+                                  [queued['turn_id'], held['turn_id']])
+            receiver.recovered.clear()
+            (allowed / 'release-turn').unlink()
+
+            # Removing a workspace preserves its active turn and history.
             grant(other)
             outside = delegate(other, 'hold_turn')
             grant(allowed)
             sub = rpc('events/subscribe', subscription)
-            self.assertTrue(call('inspect_session', outside)[0])
-            (other / 'release-turn').touch()
+            self.assertFalse(call('inspect_session', outside)[0])
             held = delegate(allowed, 'hold_turn')
             pending = delegate(allowed, 'hello')
             before = self.workspace_session(call, pending, 'completed')
@@ -276,6 +312,7 @@ class Revocation(unittest.TestCase):
             with self.assertRaises(queue.Empty):
                 receiver.attempts.get(timeout=1.5)
             grant(other)
+            (other / 'release-turn').touch()
             self.workspace_session(call, outside, 'completed')
 
 

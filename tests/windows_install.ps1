@@ -36,7 +36,7 @@ $desktop = Join-Path $install 'scheduler-desktop.exe'
 $legacy = Join-Path $root 'SessionSchedulerLocal'
 $owned = 'session-scheduler.exe','Start-SessionScheduler.ps1','Get-DesktopMcpHeaders.ps1',
     'state/registry/sessions.sqlite','state/event-subscriptions.json','state/pending-events.json',
-    'state/trusted-workspaces.json','tunnel-client-v0.0.21/tunnel-client.exe'
+    'state/workspaces.json','tunnel-client-v0.0.21/tunnel-client.exe'
 function New-TrialLayout {
     foreach ($name in $owned) {
         $path = Join-Path $legacy $name

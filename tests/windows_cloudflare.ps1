@@ -62,7 +62,7 @@ try {
     $drain=$tunnel.StandardError.ReadToEndAsync()
     $resource=$origin+'/mcp'
     $env:SCHEDULER_DESKTOP_TRIAL_HTTPS=$resource
-    @{workspaces=@();connection=@{mode='https';generation=$generation;port=$port;resource=$resource}}|ConvertTo-Json -Depth 4|Set-Content "$trial/access.json" -Encoding utf8NoBOM
+    @{connection=@{mode='https';generation=$generation;port=$port;resource=$resource}}|ConvertTo-Json -Depth 4|Set-Content "$trial/environment.json" -Encoding utf8NoBOM
     $reservation.Stop()
     foreach ($run in 1,2) {
         # Windows HTTP and Node's DNS resolver can see a new Quick Tunnel at different times.

@@ -39,10 +39,11 @@ struct Question {
 
 #[derive(Deserialize)]
 struct Access {
-    start: bool,
-    r#continue: bool,
-    answer: bool,
+    #[serde(rename="runtimeModeCeiling")]
+    ceiling: Option<String>,
     revoked: bool,
+    #[serde(rename="expiresAt")]
+    expires_at: Option<String>,
     harnesses: Vec<String>,
 }
 
@@ -60,10 +61,10 @@ impl Session {
         (at.len() >= 16).then(|| format!("{} UTC", at[..16].replacen('T', " ", 1)))
     }
 
-    /// One line for the state that needs someone at the local agent.
+    /// One line for a session that needs attention.
     pub fn attention(&self) -> Option<&'static str> {
         if self.permission_pending == Some(true) {
-            return Some("Permiso pendiente · revisa el agente local. Dot no puede aprobarlo.");
+            return Some("Aprobación pendiente");
         }
         if self.question.as_ref().is_some_and(|q| q.status == "pending") {
             return Some("Pregunta pendiente de respuesta");
@@ -72,7 +73,6 @@ impl Session {
             "codex_question_unavailable" | "claude_question_unavailable" => {
                 "Pregunta nativa · respuesta no disponible"
             }
-            "codex_approval_unavailable" => "Permiso de herramienta · aprobación no disponible",
             "codex_settings_changed" => "Cambió la configuración de Codex · continuación bloqueada",
             _ => "El agente no completó el turno",
         })
@@ -89,25 +89,21 @@ impl Snapshot {
         (rows, total)
     }
 
+    pub fn dot_expiry(&self) -> Option<String> {
+        let access = self.access.as_ref().filter(|a| !a.revoked)?;
+        Some(match &access.expires_at {
+            None => "No caduca".into(),
+            Some(date) => format!("30 días sin uso · Vence el {date}"),
+        })
+    }
+
     pub fn dot_permissions(&self) -> String {
         match &self.access {
             None => "Sin información".into(),
             Some(access) if access.revoked => "Acceso revocado".into(),
-            Some(access) => {
-                let names: Vec<_> = [
-                    (access.start, "iniciar"),
-                    (access.r#continue, "continuar"),
-                    (access.answer, "responder"),
-                ]
-                .into_iter()
-                .filter_map(|(enabled, name)| enabled.then_some(name))
-                .collect();
-                if names.is_empty() {
-                    "Solo lectura".into()
-                } else {
-                    format!("Leer, {}", names.join(", "))
-                }
-            }
+            Some(access) => crate::transport::LEVELS.iter()
+                .find(|(mode,_)| Some(*mode) == access.ceiling.as_deref())
+                .map_or("Sin autorización", |(_,label)| *label).into(),
         }
     }
 
@@ -181,7 +177,7 @@ mod tests {
         assert_eq!(
             lines,
             [
-                Some("Permiso pendiente · revisa el agente local. Dot no puede aprobarlo."),
+                Some("Aprobación pendiente"),
                 Some("Pregunta pendiente de respuesta"),
                 Some("Cambió la configuración de Codex · continuación bloqueada"),
                 None,
@@ -193,8 +189,8 @@ mod tests {
     fn reports_access_delivery_and_receipt_and_keeps_legacy_snapshots_readable() {
         let view: Snapshot = serde_json::from_str(r#"{"sessions":[],"delivery":"callback_accepted","confirmed_event":"evt_1",
             "receipt":{"session_id":"session_1","turn_id":"turn_1","event_id":"evt_1"},
-            "access":{"start":true,"continue":false,"answer":true,"revoked":false,"harnesses":["opencode","acp"]}}"#).unwrap();
-        assert_eq!(view.dot_permissions(), "Leer, iniciar, responder");
+            "access":{"runtimeModeCeiling":"auto-accept-edits","revoked":false,"harnesses":["opencode","acp"]}}"#).unwrap();
+        assert_eq!(view.dot_permissions(), "Auto-accept edits");
         assert_eq!(view.agents().as_deref(), Some("opencode, acp"));
         assert_eq!(view.delivery(), "Último callback aceptado");
         assert_eq!(view.confirmed_event(), "evt_1");
@@ -208,7 +204,7 @@ mod tests {
         assert_eq!(legacy.agents(), None);
         assert_eq!(legacy.confirmed_event(), "sin constancia");
 
-        let revoked: Snapshot = serde_json::from_str(r#"{"sessions":[],"access":{"start":true,"continue":true,"answer":true,"revoked":true,"harnesses":[]}}"#).unwrap();
+        let revoked: Snapshot = serde_json::from_str(r#"{"sessions":[],"access":{"revoked":true,"harnesses":[]}}"#).unwrap();
         assert_eq!(revoked.dot_permissions(), "Acceso revocado");
         assert_eq!(revoked.agents().as_deref(), Some("Ninguno"));
     }

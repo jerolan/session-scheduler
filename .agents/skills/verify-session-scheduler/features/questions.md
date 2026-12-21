@@ -6,7 +6,7 @@ Recuperar una pregunta de OpenCode V2, contestarla una vez y distinguirla de un 
 
 ## How to get to it (user POV)
 
-En el perfil de ensayo, comprueba con `list_providers` que `opencode` indica `adapter: api-v2`, `configured: true` y `capabilities.answer: true`. El ACP heredado no sirve para este recorrido. Con `start` y `answer` concedidos, pide a Dot que use `delegate` con `agent: opencode`, carpeta exacta y `request_id` único. Indica en el prompt que pregunte una vez por el color con opciones Blue y Green y devuelva la elegida. Espera [el aviso](events.md) antes de inspeccionar.
+En el perfil de ensayo, comprueba con `list_providers` que `opencode` indica `adapter: api-v2`, `configured: true` y `capabilities.answer: true`. El ACP heredado no sirve para este recorrido. Con nivel Supervised o superior, pide a Dot que use `delegate` con `agent: opencode`, `runtimeMode: supervised`, carpeta registrada y `request_id` único. Indica en el prompt que pregunte una vez por el color con opciones Blue y Green y devuelva la elegida. Espera [el aviso](events.md) antes de inspeccionar.
 
 ## Driving it with MCP
 
@@ -17,4 +17,4 @@ En el perfil de ensayo, comprueba con `list_providers` que `opencode` indica `ad
 
 ## Gotchas
 
-`submitted` no prueba que Claude aceptó la respuesta. No conviertas permisos de herramientas en formularios. Los fixtures V2 no certifican un proveedor autenticado ni resuelven [#35](https://github.com/jerolan/session-scheduler/issues/35).
+`submitted` no prueba que Claude aceptó la respuesta. Usa `respond_approval` para [permisos de herramientas](providers.md#aprobaciones) y `answer_question` solo para formularios. Los fixtures V2 no certifican un proveedor autenticado ni resuelven [#35](https://github.com/jerolan/session-scheduler/issues/35).

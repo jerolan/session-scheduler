@@ -23,6 +23,7 @@ for line in sys.stdin:
     if method == "initialize":
         result = {}
     elif method == "thread/start":
+        if case == "remove-at-start": Path("state/workspaces.json").write_text("[]")
         assert params == {"cwd": os.getcwd()}
         result = settings
     elif method == "thread/read":
@@ -115,6 +116,10 @@ for line in sys.stdin:
             thread["turns"][-1].update(status="interrupted",completedAt=None)
         elif case == "revoke-resume":
             Path("grant.json").write_text('{"revoked":true}')
+        if case == "own-thread" and Path("turn.json").exists():
+            previous = json.loads(Path("turn.json").read_text())
+            settings.update(sandbox=previous["sandboxPolicy"], approvalPolicy=previous["approvalPolicy"],
+                            approvalsReviewer=previous["approvalsReviewer"], activePermissionProfile=None)
         if case == "model-change": settings["model"] = "other"
         if case == "provider-change": settings["modelProvider"] = "other"
         if case == "effort-change": settings["reasoningEffort"] = "high"
@@ -123,7 +128,11 @@ for line in sys.stdin:
         result = settings
     elif method == "turn/start":
         prompt = params["input"][0]["text"]
-        assert params == dict(threadId=thread["id"],input=[dict(type="text",text=prompt)])
+        if case == "own-thread":
+            Path("turn.json").write_text(json.dumps(params))
+        else:
+            assert params == dict(threadId=thread["id"],input=[dict(type="text",text=prompt)],
+                                  sandboxPolicy=dict(type="readOnly",networkAccess=False), approvalPolicy="untrusted", approvalsReviewer="user")
         result = dict(turn=dict(id="native-turn",status="inProgress"))
     else:
         raise AssertionError(method)
@@ -131,11 +140,21 @@ for line in sys.stdin:
     if method == "turn/start":
         if prompt == "disconnect":
             break
-        if prompt in ("question","approval"):
+        if prompt == "batch":
+            scope = dict(threadId=thread["id"], turnId="native-turn")
+            send(method="item/started",params=dict(scope,item=dict(type="fileChange",id="edit",changes=[dict(path="example.txt")])))
+            send(id="file",method="item/fileChange/requestApproval",params=dict(scope,itemId="edit"))
+            send(id=33,method="item/commandExecution/requestApproval",params=dict(scope,command="echo test",availableDecisions=["accept","decline"]))
+            for key, choice in [(33,"accept"),("file","acceptForSession")]:
+                reply = json.loads(sys.stdin.readline())
+                assert reply["id"] == key and reply["result"] == {"decision":choice}
+        elif prompt in ("question","approval"):
             name = "item/tool/requestUserInput" if prompt == "question" else "item/commandExecution/requestApproval"
-            send(id=99,method=name,params=dict(threadId=thread["id"],turnId="native-turn"))
-            continue
-        assert prompt == "hello"
+            send(id=99,method=name,params=dict(threadId=thread["id"],turnId="native-turn",command="echo test",availableDecisions=["decline","cancel"]))
+            if prompt == "question": continue
+            reply = json.loads(sys.stdin.readline())
+            assert reply["id"] == 99 and reply["result"] == {"decision":"decline"}
+        else: assert prompt == "hello"
         for tid, text in [("other","wrong"),("native-turn","world")]:
             send(method="item/completed",params=dict(threadId=thread["id"],turnId=tid,item=dict(type="agentMessage",text=text)))
             send(method="turn/completed",params=dict(threadId=thread["id"],turn=dict(id=tid,status="completed")))

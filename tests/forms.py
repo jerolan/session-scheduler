@@ -21,6 +21,10 @@ class OpenCode(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(json.dumps({"data": value}).encode())
 
+    def do_PATCH(self):
+        self.server.session.update(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+        self.data(self.server.session)
+
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         server = self.server
@@ -30,11 +34,20 @@ class OpenCode(BaseHTTPRequestHandler):
             server.path = "/api/session/" + body["id"]
             self.data(body)
         elif self.path == server.path + "/prompt":
+            server.at_prompt = server.session.get("permissions")
             server.message = body["id"]
             if server.lose_ack:
                 self.close_connection = True
                 return
             self.data(dict(id=server.message, sessionID=server.session["id"], type="user"))
+        elif self.path == server.path + "/permission/per_trial/reply":
+            if getattr(server, 'fail_reply', False):
+                server.fail_reply = False
+                self.send_error(503)
+                return
+            server.approved = True
+            self.send_response(204)
+            self.end_headers()
         elif self.path == server.path + "/form/frm_color/reply":
             server.state = dict(status="answered", answer=body["answer"])
             self.send_response(204)
@@ -51,7 +64,7 @@ class OpenCode(BaseHTTPRequestHandler):
         if self.path == server.path:
             self.data(server.session)
         elif self.path == server.path + "/permission":
-            self.data([dict(id="per_trial",sessionID=sid)] if server.state["status"]=="pending" else [])
+            self.data([dict(id="per_trial",sessionID=sid,action="edit",resources=["a.txt"],save=["*.txt"])] if not getattr(server,"approved",False) and server.state["status"]=="pending" else [])
         elif self.path == server.path + "/form":
             server.polls += 1
             self.data([form] if server.polls > 1 and server.state["status"] == "pending" else [])
@@ -93,6 +106,37 @@ class Forms(unittest.TestCase):
             time.sleep(.05)
         self.fail(row)
 
+    def test_opencode_runtime_modes(self):
+        with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(('127.0.0.1', 0), OpenCode) as server:
+            state = Path(root, 'state')
+            state.mkdir(mode=0o700)
+            server.posts, server.polls = [], 0
+            server.watermark = server.lose_ack = False
+            server.state = dict(status='answered')
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.shutdown)
+            env = dict(SESSION_SCHEDULER_V2_URL=f'http://127.0.0.1:{server.server_port}',
+                       SESSION_SCHEDULER_V2_PASSWORD='test', SESSION_SCHEDULER_RUNTIME_MODE_CEILING='full-access')
+            with self.workspace_mcp(state, root, extra=env) as (_, call):
+                args = dict(agent='opencode', workspace=root, prompt='edit', runtimeMode='auto', request_id='first')
+                error, ids = call('delegate', args)
+                self.assertFalse(error, ids)
+                self.assertEqual(ids['runtimeMode'], 'supervised')
+                for mode, edit in [('auto', 'ask'), ('full-access', 'allow'), ('supervised', 'ask'), ('auto-accept-edits', 'allow')]:
+                    if mode != 'auto':
+                        error, ids = call('follow_up', dict(session_id=ids['session_id'], prompt='again', runtimeMode=mode))
+                        self.assertFalse(error, ids)
+                        self.assertEqual(ids['runtimeMode'], mode)
+                    for _ in range(100):
+                        row = call('inspect_session', ids)[1]
+                        if row['status'] == 'completed': break
+                        time.sleep(.02)
+                    self.assertEqual(row['status'], 'completed', row)
+                    self.assertEqual(row['runtimeMode'], ids['runtimeMode'])
+                    expected = {'*':'allow'} if mode == 'full-access' else {'shell':'ask', 'edit':edit, 'external_directory':'ask'}
+                    self.assertEqual(server.at_prompt, [dict(action=k, resource='*', effect=v) for k,v in expected.items()])
+                self.assertEqual(call('delegate', args)[1]['runtimeMode'], 'supervised')
+
     def test_reply_after_restart(self):
         self.exercise_question(None)
 
@@ -116,9 +160,10 @@ class Forms(unittest.TestCase):
             self.addCleanup(receiver.shutdown)
             state = Path(root, "state")
             state.mkdir(mode=0o700)
-            policy = Path(root, "access.json")
+            policy = Path(root, "environment.json")
+            policy.write_text(json.dumps(dict(runtimeModeCeiling='read-only')))
             callback = f"http://127.0.0.1:{receiver.server_port}/callback"
-            env = dict(SESSION_SCHEDULER_ACCESS_FILE=str(policy),
+            env = dict(SESSION_SCHEDULER_ENVIRONMENT_FILE=str(policy),
                        SESSION_SCHEDULER_CALLBACK_URL=callback,
                        SESSION_SCHEDULER_TEST_LOOPBACK_CALLBACK="1")
             ids = dict(session_id="session", turn_id="turn")
@@ -153,11 +198,16 @@ class Forms(unittest.TestCase):
                     saved = json.loads(db.execute("SELECT metadata FROM sessions").fetchone()[0])
                     self.assertNotIn("question_event_pending", saved)
             with self.workspace_mcp(state, "", extra=env) as (_, call):
-                self.assertEqual(call("list_sessions", {}), (False, []))
+                self.assertFalse(call("inspect_session", ids)[0])
                 policy.write_text("{")
                 self.assertTrue(call("list_sessions", {})[0])
 
-    def exercise_question(self, native_status, watermark=False, lose_ack=False):
+    def test_opencode_approval_and_question_are_independent(self):
+        for choice in ['once', 'always', 'reject']:
+            with self.subTest(choice=choice):
+                self.exercise_question(None, approval=choice)
+
+    def exercise_question(self, native_status, watermark=False, lose_ack=False, approval=None):
         with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(("127.0.0.1", 0), OpenCode) as server:
             server.watermark = watermark
             server.lose_ack = lose_ack
@@ -169,8 +219,9 @@ class Forms(unittest.TestCase):
             state = Path(root, "state")
             state.mkdir(mode=0o700)
             policy = Path(root, "grant.json")
-            policy.write_text(json.dumps(dict(workspaces=[root], start=True)))
-            env = dict(SESSION_SCHEDULER_ACCESS_FILE=str(policy),
+            http_events.register(state, root)
+            policy.write_text(json.dumps(dict(runtimeModeCeiling='supervised')))
+            env = dict(SESSION_SCHEDULER_ENVIRONMENT_FILE=str(policy),
                        SESSION_SCHEDULER_V2_URL=f"http://127.0.0.1:{server.server_port}",
                        SESSION_SCHEDULER_V2_PASSWORD="fixture")
             args = dict(agent="opencode", workspace=root, prompt="Choose", request_id="start")
@@ -180,25 +231,61 @@ class Forms(unittest.TestCase):
                 row = self.wait_for(call, ids, "pending")
                 self.assertEqual(row["question"]["questions"][0]["question"], "Which color?")
                 self.assertTrue(row["permission_pending"])
+                if approval:
+                    ref = dict(session_id=ids['session_id'])
+                    request, = call('list_approvals', ref)[1]['approvals']
+                    self.assertEqual(request['action']['resources'], ['a.txt'])
+                    response = dict(ids, request_id=request['request_id'], decision=approval)
+                    body = dict(decision=approval)
+                    if approval == 'reject':
+                        response['reason'] = body['message'] = 'Keep original'
+                    policy.write_text(json.dumps(dict(runtimeModeCeiling='read-only')))
+                    self.assertTrue(call('respond_approval', response)[0])
+                    policy.write_text(json.dumps(dict(runtimeModeCeiling='supervised')))
+                    http_events.register(state)
+                    if approval == 'once':
+                        server.fail_reply = True
+                        self.assertEqual(call('respond_approval', response), (True, dict(status='approval_delivery_failed')))
+                        for _ in range(50):
+                            waiting = call('list_approvals', ref)[1]['approvals']
+                            if waiting: break
+                            time.sleep(.05)
+                        retry, = waiting
+                        self.assertNotEqual(retry['request_id'],response['request_id'])
+                        response['request_id'] = retry['request_id']
+                    self.assertEqual(call('respond_approval', response), (False, dict(status='resolved', reasonDelivered=approval=='reject')))
+                    self.assertEqual(server.posts[2:], [(server.path+'/permission/per_trial/reply', body)] * (2 if approval == 'once' else 1))
+                    self.assertTrue(call('respond_approval', response)[0])
+                    self.assertEqual(call('inspect_session', ids)[1]['question'], row['question'])
+                    self.assertFalse(call('answer_question', dict(ref,request_id='frm_color',answer={'color':'red'}))[0])
+                    for _ in range(70):
+                        final = call('inspect_session', ids)[1]
+                        if final['status'] == 'completed': break
+                        time.sleep(.05)
+                    self.assertEqual(final['status'], 'completed', final)
+                    self.assertEqual(call('list_approvals',ref), (False, {'approvals':[]}))
+                    return
                 self.assertTrue(call("answer_question",dict(ids,request_id="per_trial",answer={"allow":True}))[0])
                 reply = dict(session_id=ids["session_id"], request_id="frm_color", answer={"color": "red"})
-                self.assertTrue(call("answer_question", reply)[0])
+                policy.write_text(json.dumps(dict(runtimeModeCeiling='read-only')))
+                self.assertTrue(call('answer_question', reply)[0])
             with sqlite3.connect(state / "registry" / "sessions.sqlite") as db:
                 saved = json.loads(db.execute("SELECT metadata FROM sessions").fetchone()[0])
-                self.assertEqual(saved["requests"]["start"], dict(turn_id=ids["turn_id"], follow=False))
+                self.assertEqual(saved["requests"]["start"], dict(turn_id=ids["turn_id"], follow=False, runtimeMode="supervised", appliedMode="supervised"))
             if native_status:
                 server.state = dict(status=native_status)
             with self.workspace_mcp(state, "", extra=env) as (_, call):
                 if native_status:
-                    policy.write_text(json.dumps(dict(workspaces=[root], answer=True)))
+                    policy.write_text(json.dumps(dict(runtimeModeCeiling='supervised')))
                     self.wait_for(call, ids, native_status)
                     self.assertTrue(call("answer_question", reply)[0])
                     self.assertEqual(len(server.posts), 2)
                     return
-                self.assertEqual(call("delegate", args), (False, ids))
+                policy.write_text(json.dumps(dict(runtimeModeCeiling='supervised')))
+                self.assertEqual(call('delegate', args), (False, ids))
                 recovered = self.wait_for(call, ids, "pending")
                 self.assertEqual(recovered["question"], row["question"])
-                policy.write_text(json.dumps(dict(workspaces=[root], start=True, answer=True)))
+                http_events.register(state)
                 for change in [dict(session_id="elsewhere"), dict(request_id="frm_other"),
                                dict(answer={"other": "red"}), dict(answer={"color": "blue"}),
                                dict(answer={"color": True}), dict(answer={})]:

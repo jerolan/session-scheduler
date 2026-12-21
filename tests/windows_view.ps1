@@ -100,8 +100,7 @@ try {
         }
         $route = $labels -contains 'OpenTunnel integrado' -or $labels -contains 'URL HTTPS propia' -or
             $labels -contains 'Secure MCP Tunnel'
-        if ($labels -contains 'Workspace local' -or
-            ($route -and $labels -notcontains 'Solo local' -and $labels -notcontains 'Reintentar limpieza')) {
+        if ($route -and $labels -notcontains 'Solo local' -and $labels -notcontains 'Reintentar limpieza') {
             $secure = $labels -contains 'Secure MCP Tunnel'
             $credential = if ($secure) { 'Bearer MCP' } else { 'URL MCP' }
             if ($labels -notcontains $credential) { throw "Missing $credential row" }

@@ -1,3 +1,4 @@
+import {writeRegistry} from './private_registry.mjs'
 import { windowsView } from './windows_view.mjs'
 // Run from an isolated Windows install. Uses a disposable entry in Windows Credential Manager.
 import assert from 'node:assert/strict'
@@ -28,7 +29,7 @@ const port = reservation.address().port
 await new Promise(resolve=>reservation.close(resolve))
 const connection={mode:'secure',generation,port,readyPort:ready.address().port,platformWorkspace:'Trial'}
 
-await writeFile(join(directory,'access.json'),JSON.stringify({connection,workspaces:[]}))
+await writeFile(join(directory,'environment.json'),JSON.stringify({connection,runtimeModeCeiling:'supervised'}))
 const env = {...process.env,SCHEDULER_DESKTOP_PROFILE:directory}
 const fixture = process.argv.indexOf('--fixture')
 if (fixture !== -1) {
@@ -56,8 +57,8 @@ async function archiveTrial() {
   const workspace = join(directory,'Orchard')
   await mkdir(workspace)
   const prompt = 'Remember blue plum'
-  await writeFile(join(directory,'access.json'),JSON.stringify({connection,workspaces:[workspace],start:true,archive:true}))
-  const ids = await tool('delegate',{workspace,prompt})
+  await writeRegistry(join(directory,'state','workspaces.json'),[{name:'Orchard',path:workspace}])
+  const ids = await tool('delegate',{runtimeMode:'supervised',workspace,prompt})
   assert.ok(ids.session_id && ids.turn_id)
   const deadline = Date.now()+15000
   while (true) {
@@ -132,7 +133,7 @@ try {
     const tree = join(directory,'revoked.json')
     const view = await windowsView(resolve('scheduler-desktop.exe'),env,tree,'connections',['refresh','dot-cancel-publication'])
     assert.ok(view.includes('Acceso de Dot revocado'))
-    assert.deepEqual(JSON.parse(await readFile(join(directory,'access.json'),'utf8')),{revoked:true})
+    assert.deepEqual(JSON.parse(await readFile(join(directory,'environment.json'),'utf8')),{revoked:true})
     assert.equal(await entry.getPassword(),null)
     assert.equal(await grant.getPassword(),null)
     const reopened = await windowsView(resolve('scheduler-desktop.exe'),env,join(directory,'reopened.json'),'connections')

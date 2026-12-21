@@ -1,6 +1,10 @@
 #![cfg(unix)]
+#[path = "../src/mode.rs"]
+mod mode;
 #[path = "../src/codex.rs"]
 mod codex;
+#[path = "../src/approvals.rs"]
+mod approvals;
 use serde_json::json;
 
 fn run(
@@ -10,7 +14,7 @@ fn run(
     expected: &serde_json::Value,
     emit: impl FnMut(serde_json::Value) -> bool,
 ) -> Result<String, String> {
-    codex::prepare(workspace, native, expected, |head| head == "finished")?.send(prompt, emit)
+    codex::prepare(workspace, native, expected, None, |head| head == "finished")?.send(prompt, mode::RuntimeMode::Supervised, emit)
 }
 
 fn fixture() -> std::path::PathBuf {
@@ -43,8 +47,9 @@ fn codex_retains_the_native_thread_and_filters_events_by_turn() {
 #[test]
 fn attach_reads_history_and_refuses_policy_drift_before_dispatch() {
     let workspace = fixture();
-    let (messages, settings) =
+    let (messages, settings, head) =
         codex::inspect(&workspace, "native-thread", |head| head == "finished").unwrap();
+    assert_eq!(head, "finished");
     assert_eq!(
         messages,
         vec![
@@ -92,7 +97,6 @@ fn unsupported_requests_are_never_answered_as_prompts() {
     let workspace = fixture();
     for (prompt, reason) in [
         ("question", "codex_question_unavailable"),
-        ("approval", "codex_approval_unavailable"),
         ("disconnect", "codex_recovery_required"),
     ] {
         assert_eq!(

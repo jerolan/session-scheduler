@@ -38,11 +38,10 @@ class Providers(unittest.TestCase):
                 'SESSION_SCHEDULER_V2_URL': 'http://127.0.0.1:1/',
                 'SESSION_SCHEDULER_V2_PASSWORD': 'catalog-password-sentinel',
             }
-            policy = Path(root, 'access.json')
+            policy = Path(root, 'environment.json')
             if scoped:
-                env['SESSION_SCHEDULER_ACCESS_FILE'] = str(policy)
-                policy.write_text(json.dumps({'workspaces': [str(workspace)], 'start': True,
-                                              'continue': True, 'answer': True}))
+                env['SESSION_SCHEDULER_ENVIRONMENT_FILE'] = str(policy)
+                policy.write_text(json.dumps(dict(runtimeModeCeiling='supervised')))
             yield state, workspace, log, env, policy
 
     def success(self, call, tool, args):
@@ -102,12 +101,76 @@ class Providers(unittest.TestCase):
                 rpc('tools/call', {'name': 'list_providers', 'arguments': {}}, authenticated=False)
                 rows = self.catalog(call)
                 self.assertEqual(set(rows), PROVIDERS - {'acp'})
-                self.assertTrue(all(rows[a]['configured'] for a in PROVIDERS - {'acp'}))
+                self.assertTrue(all(rows[a]['configured'] for a in PROVIDERS - {'acp','claude'}))
                 self.assertEqual(rows['claude']['verification'], 'unverified')
                 self.assertNotIn('catalog-password-sentinel', json.dumps(rows))
                 self.denied(call, 'delegate', self.delegate_args(workspace))
                 self.assertEqual(self.success(call, 'list_sessions', {}), [])
                 self.assertEqual(self.wire(log), [])
+
+    def test_claude_requires_packaged_sdk(self):
+        with self.harness() as (state, workspace, log, env, _):
+            with self.workspace_mcp(state, workspace, extra=env) as (_, call):
+                row = self.catalog(call)['claude']
+                self.assertFalse(row['configured'])
+                self.assertEqual(row['adapter'], 'agent-sdk')
+                error = self.denied(call, 'delegate', dict(agent='claude', workspace=str(workspace), prompt='edit'))
+                self.assertEqual(error['status'], 'claude_unavailable')
+                self.assertIn('Agent SDK', error['message'])
+                self.assertEqual(self.success(call,'list_sessions',{}), [])
+
+    def test_acp_approval_uses_offered_option(self):
+        with self.harness() as (state, workspace, log, env, _):
+            with self.workspace_mcp(state, workspace, extra=env) as (_, call):
+                ids = None
+                for choice, option in [('once','allow'), ('always','persistent'), ('reject','reject')]:
+                    args = self.session_ref(ids) if ids else dict(agent='acp', workspace=str(workspace))
+                    ids = self.success(call, 'follow_up' if ids else 'delegate', dict(args, prompt='edit file'))
+                    request, = self.await_value(lambda: self.success(call,'list_approvals',self.session_ref(ids))['approvals'], bool)
+                    self.assertEqual(request['action']['title'], 'Edit')
+                    reply = dict(ids, request_id=request['request_id'], decision=choice)
+                    self.denied(call, 'respond_approval', dict(reply, turn_id='wrong'))
+                    self.assertFalse(self.success(call,'respond_approval',reply)['reasonDelivered'])
+                    self.completed(call, ids)
+                    self.assertEqual([m['result']['outcome'] for m in self.wire(log) if m.get('id') == 80][-1],
+                                     dict(outcome='selected',optionId=option))
+
+    def test_persistent_only_edit_requires_approval(self):
+        with self.harness() as (state, workspace, log, env, _):
+            env['SESSION_SCHEDULER_RUNTIME_MODE_CEILING'] = 'auto-accept-edits'
+            with self.workspace_mcp(state, workspace, extra=env) as (_, call):
+                ids = self.success(call, 'delegate', self.delegate_args(workspace, 'edit always', runtimeMode='auto-accept-edits'))
+                request, = self.await_value(lambda: self.success(call,'list_approvals',self.session_ref(ids))['approvals'], bool)
+                self.assertCountEqual(request['decisions'], ['always','reject'])
+                self.success(call,'respond_approval',dict(ids,request_id=request['request_id'],decision='always'))
+                self.completed(call, ids)
+                self.assertEqual([m['result']['outcome'] for m in self.wire(log) if m.get('id') == 80],
+                                 [dict(outcome='selected',optionId='persistent')])
+
+    def test_acp_runtime_modes(self):
+        with self.harness() as (state, workspace, log, env, _):
+            env['SESSION_SCHEDULER_RUNTIME_MODE_CEILING'] = 'full-access'
+            with self.workspace_mcp(state, workspace, extra=env) as (_, call):
+                ids = None
+                for requested, applied, path in [
+                    ('full-access','full-access','always'), ('full-access','full-access','../file'), ('supervised','supervised','wait'),
+                    ('auto-accept-edits','auto-accept-edits','file'),
+                    ('auto-accept-edits','auto-accept-edits','../wait'), ('auto','supervised','wait')]:
+                    args = self.session_ref(ids) if ids else dict(agent='acp', workspace=str(workspace))
+                    before = len(self.wire(log))
+                    ids = self.success(call, 'follow_up' if ids else 'delegate', dict(args, prompt='edit '+path, runtimeMode=requested))
+                    self.assertEqual(ids['runtimeMode'], applied)
+                    if path.endswith('wait'):
+                        self.await_value(lambda: self.success(call,'inspect_session',ids), lambda row: row.get('permission_pending'))
+                        (workspace / 'release').touch()
+                    row = self.completed(call, ids)
+                    (workspace / 'release').unlink(missing_ok=True)
+                    self.assertEqual(row['runtimeMode'], applied)
+                    self.assertFalse(row.get('permission_pending'))
+                    answers = [m['result']['outcome'] for m in self.wire(log)[before:] if m.get('id') == 80]
+                    self.assertEqual(answers, [] if path.endswith('wait') else [dict(outcome='selected',optionId='persistent' if path == 'always' else 'allow')])
+                self.assertFalse(self.wire(log, 'session/set_mode'))
+                self.assertFalse(self.wire(log, 'session/set_config_option'))
 
     def test_relative_acp_executable_does_not_register(self):
         with self.harness() as (state, workspace, log, env, _):
@@ -238,18 +301,19 @@ class Providers(unittest.TestCase):
     def test_policy_injection_and_native_option_writes_are_rejected_before_dispatch(self):
         with self.harness(scoped=True) as (state, workspace, log, env, _):
             with self.workspace_mcp(state, workspace, extra=env) as (_, call):
-                self.assertTrue(all(self.catalog(call)[a]['configured'] for a in PROVIDERS))
+                catalog = self.catalog(call)
+                self.assertEqual({a for a in PROVIDERS if catalog[a]['configured']}, PROVIDERS - {'claude'})
                 for agent in sorted(PROVIDERS):
                     args = dict(agent=agent, workspace=str(workspace), prompt='must not run')
                     for key, value in PROHIBITED_POLICY.items():
                         with self.subTest(agent=agent, policy=key):
-                            self.denied(call, 'delegate', dict(args, options={key: value}))
-                            self.denied(call, 'delegate', dict(args, **{key: value}))
+                            self.assertEqual(self.denied(call, 'delegate', dict(args, options={key: value}))['status'], 'unsupported_option')
+                            self.assertEqual(self.denied(call, 'delegate', dict(args, **{key: value}))['status'], 'unsupported_option')
                     if agent != 'acp':
                         for key, value in {'model': 'large', 'effort': 'high', 'mode': 'other',
                                            'context': 'extra'}.items():
                             with self.subTest(agent=agent, option=key):
-                                self.denied(call, 'delegate', dict(args, options={key: value}))
+                                self.assertEqual(self.denied(call, 'delegate', dict(args, options={key: value}))['status'], 'unsupported_option')
                 self.assertEqual(self.success(call, 'list_sessions', {}), [])
                 self.assertEqual(self.wire(log), [])
 
@@ -329,13 +393,17 @@ class Providers(unittest.TestCase):
                 self.assertEqual(len(self.wire(log, 'initialize')), 1)
                 self.assertEqual(len(self.wire(log, 'session/prompt')), 1)
 
-    def test_permission_request_is_cancelled_not_answerable_and_revocation_blocks_access(self):
+    def test_permission_rejection_without_reject_option_and_revocation_blocks_access(self):
         with self.harness(scoped=True) as (state, workspace, log, env, policy):
             with self.workspace_mcp(state, workspace, extra=env) as (_, call):
                 first = self.success(call, 'delegate', self.delegate_args(workspace))
                 self.completed(call, first)
                 ref = self.session_ref(first)
                 ids = self.success(call, 'follow_up', dict(ref, prompt='request permission'))
+                request, = self.await_value(lambda: self.success(call,'list_approvals',ref)['approvals'], bool)
+                reply = dict(ids, request_id=request['request_id'], decision='reject')
+                self.assertEqual(self.denied(call,'respond_approval',dict(reply, decision='always')), {'status':'unsupported_decision'})
+                self.success(call, 'respond_approval', reply)
                 self.await_value(lambda: [m for m in self.wire(log) if m.get('id') == 79
                                          and 'result' in m], bool)
                 try:
@@ -354,6 +422,8 @@ class Providers(unittest.TestCase):
                 policy.write_text(json.dumps({'revoked': True}))
                 for tool, args in (
                     ('inspect_session', ref),
+                    ('respond_approval', reply),
+                    ('list_approvals', ref),
                     ('follow_up', dict(ref, prompt='must not run', options={'model': 'large'})),
                     ('answer_question', dict(ref, turn_id=ids['turn_id'], request_id='79', answer={})),
                 ):

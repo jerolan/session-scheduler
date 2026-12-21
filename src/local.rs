@@ -2,6 +2,7 @@
 //! even with loadSession support, is not evidence of exclusive ownership.
 use super::*;
 use local_acp::Client;
+use crate::mode::RuntimeMode;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -66,12 +67,18 @@ pub fn refresh(pool: &Pool, row: &mut Value) {
     row["options_source"] = json!("last_observed");
 }
 
+pub fn applied_mode(args: &Value) -> RuntimeMode {
+    let requested = serde_json::from_value(args["runtimeMode"].clone()).expect("authorized runtime mode");
+    if requested == RuntimeMode::Auto { RuntimeMode::Supervised } else { requested }
+}
+
 pub struct Pending {
     client: Lease,
     pool: Pool,
     prompt: String,
     model: Option<String>,
-    follow: bool,
+    mode: RuntimeMode,
+    workspace: PathBuf,
 }
 
 fn describe(row: &mut Value, info: &Value, live: bool) {
@@ -111,7 +118,7 @@ impl Pending {
         }
         row["native_session_id"] = info["session_id"].clone();
         describe(row, &info, true);
-        Ok(Self { client, pool:pool.clone(), prompt:args["prompt"].as_str().unwrap().to_owned(), model, follow })
+        Ok(Self { client, pool:pool.clone(), prompt:args["prompt"].as_str().unwrap().to_owned(), model, mode:applied_mode(args), workspace:workspace.to_owned() })
     }
 
     pub fn register(&self, id: &str) {
@@ -124,8 +131,8 @@ impl Pending {
         let tid = &job.turn_id;
         let mut client = self.client.lock().unwrap();
         let allowed = || {
-            let grant = access::policy();
-            !access::scoped() || (grant[if self.follow { "continue" } else { "start" }] == true && access::allows_session(id))
+            access::registered(&self.workspace)
+                && access::permits("delegate", &json!({"runtimeMode":self.mode}))
         };
         let mut sent = false;
         let outcome = (|| {
@@ -136,7 +143,12 @@ impl Pending {
                 update(&job.sessions,id,|row| describe(row,&client.info(),true));
             }
             if !allowed() { return Err("access_denied"); }
-            client.prompt(&self.prompt, &mut sent)
+            let writer = client.permission_writer()?;
+            let mut approvals = Permissions::new(job.events.as_deref(), id, tid);
+            client.prompt(&self.prompt, &mut sent, |frame| {
+                let writer = writer.clone();
+                approvals.handle(self.mode, &self.workspace, frame, move |reply| writer.try_send(reply).is_ok())
+            })
         })();
         let live = outcome.is_ok() && client.alive();
         let info = client.info();
@@ -146,6 +158,7 @@ impl Pending {
         }
         update(&job.sessions, id, |row| {
             describe(row, &info, live);
+            row["permission_pending"] = json!(false);
             match &outcome {
                 Ok(text) => {
                     row["result"] = json!(text);
@@ -165,4 +178,107 @@ impl Pending {
             finish_turn(&job.sessions, job.events.as_deref(), id, tid, status, Some(reason), reason);
         }
     }
+}
+
+// The prompt owns its outstanding replies, including when the agent ends
+// the turn or disconnects before Dot answers.
+pub struct Permissions<'a> {
+    events: Option<&'a events::Events>,
+    session: &'a str,
+    turn: &'a str,
+    requests: Vec<approvals::Request>,
+}
+
+impl<'a> Permissions<'a> {
+    pub fn new(events: Option<&'a events::Events>, session: &'a str, turn: &'a str) -> Self {
+        Self { events, session, turn, requests: Vec::new() }
+    }
+
+    pub fn handle(&mut self, mode: RuntimeMode, workspace: &Path, frame: &Value,
+                  send: impl FnOnce(Value) -> bool + Send + 'static) -> Option<Value> {
+        let params = &frame["params"];
+        if let Some(outcome) = permission(mode, workspace, params) { return Some(outcome); }
+        let mut options = BTreeMap::new();
+        if let Some(list) = params["options"].as_array() {
+            for option in list {
+                let choice = match option["kind"].as_str() {
+                    Some("allow_once") => "once",
+                    Some("allow_always") => "always",
+                    Some("reject_once") => "reject",
+                    _ => continue,
+                };
+                if let Some(id) = option["optionId"].as_str().filter(|s| !s.is_empty()) {
+                    options.insert(choice, id.to_owned());
+                }
+            }
+        }
+        let mut choices: Vec<_> = options.keys().copied().collect();
+        if !options.contains_key("reject") { choices.push("reject"); }
+        let id = frame["id"].clone();
+        let request = approvals::Request::open(params["toolCall"].clone(), choices, move |decision, _| {
+            let outcome = match options.get(decision) {
+                Some(option) => json!({"outcome":"selected","optionId":option}),
+                None => json!({"outcome":"cancelled"}),
+            };
+            if !send(json!({"jsonrpc":"2.0","id":id,"result":{"outcome":outcome}})) {
+                return Err("approval_delivery_failed");
+            }
+            Ok(false)
+        });
+        let key = request.id();
+        approvals::bind(key, self.session, self.turn);
+        if self.events.is_some_and(|e| e.queue_approval(self.session,self.turn,key).is_err()) {
+            return Some(json!({"outcome":"cancelled"}));
+        }
+        self.requests.push(request);
+        None
+    }
+}
+
+// Only Full access may automatically choose a persistent grant.
+fn permission(mode: RuntimeMode, workspace: &Path, params: &Value) -> Option<Value> {
+    let tool = &params["toolCall"];
+    let kind = tool["kind"].as_str();
+    let allow = mode == RuntimeMode::FullAccess || matches!(kind, Some("read" | "search" | "think"))
+        || (mode == RuntimeMode::AutoAcceptEdits && kind == Some("edit") && workspace_edit(workspace, tool));
+    if allow {
+        for kind in ["allow_once", "allow_always"] {
+            if let Some(option) = params["options"].as_array().and_then(|options| options.iter().find(|o|
+                o["kind"] == kind && o["optionId"].as_str().is_some_and(|id| !id.is_empty()))) {
+                if kind == "allow_always" && mode != RuntimeMode::FullAccess { return None; }
+                return Some(json!({"outcome":"selected","optionId":option["optionId"]}));
+            }
+        }
+    } else if kind.is_some() || tool["toolCallId"].is_string() || tool["title"].is_string() {
+        return None;
+    }
+    Some(json!({"outcome":"cancelled"}))
+}
+
+fn workspace_edit(workspace: &Path, tool: &Value) -> bool {
+    let mut paths = Vec::new();
+    for field in ["locations", "content"] {
+        if tool[field].is_null() { continue; }
+        let Some(entries) = tool[field].as_array() else { return false; };
+        for entry in entries {
+            if field == "content" && (entry["type"] != "diff" || !entry["changes"].is_null()) { return false; }
+            paths.push(&entry["path"]);
+        }
+    }
+    for key in ["path", "filePath", "file_path"] {
+        if let Some(value) = tool["rawInput"].get(key) { paths.push(value); }
+    }
+    !paths.is_empty() && paths.iter().all(|value| {
+        let Some(name) = value.as_str().filter(|s| !s.is_empty()) else { return false; };
+        let path = workspace.join(name);
+        let resolved = match path.symlink_metadata() {
+            Ok(_) => path.canonicalize(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && path.file_name().is_some() => {
+                let Some(parent) = path.parent() else { return false; };
+                parent.canonicalize()
+            }
+            Err(_) => return false,
+        };
+        resolved.is_ok_and(|p| p.starts_with(workspace))
+    })
 }

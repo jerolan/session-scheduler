@@ -1,4 +1,5 @@
 // Opt-in check with an installed, authorized ACP agent. No Dot or tunnel.
+import {writeRegistry} from './private_registry.mjs'
 import assert from 'node:assert/strict'
 import {spawn} from 'node:child_process'
 import {createHash, randomUUID} from 'node:crypto'
@@ -18,8 +19,8 @@ const token = randomUUID()
 let core
 try {
   await mkdir(workspace)
-  const access = join(root, 'access.json')
-  await writeFile(access, JSON.stringify({workspaces:[workspace], start:true, continue:true}))
+  const access = join(root, 'environment.json')
+  await writeFile(access, JSON.stringify({runtimeModeCeiling:'supervised'}))
   const socket = createServer().listen(0, '127.0.0.1')
   await once(socket,'listening')
   const {port} = socket.address()
@@ -28,7 +29,7 @@ try {
     !/^(SESSION_SCHEDULER_|SCHEDULER_DESKTOP_|CONTROL_PLANE_|OPENAI_ADMIN_KEY)/i.test(key)))
   core = spawn(binary, [], {cwd:root, windowsHide:true, stdio:['pipe','ignore','inherit'], env:{...env,
     SESSION_SCHEDULER_ACCOUNT:'acp-trial', SESSION_SCHEDULER_STATE_DIR:join(root,'state'),
-    SESSION_SCHEDULER_ACCESS_FILE:access, SESSION_SCHEDULER_BEARER_TOKEN:token,
+    SESSION_SCHEDULER_ENVIRONMENT_FILE:access, SESSION_SCHEDULER_BEARER_TOKEN:token,
     SESSION_SCHEDULER_HTTP_PORT:String(port), SESSION_SCHEDULER_PARENT_PIPE:'1',
     SESSION_SCHEDULER_LOCAL_ACP:JSON.stringify({executable,args})}})
   async function rpc(method, params) {
@@ -50,6 +51,7 @@ try {
     if (n>=50) throw Error('Scheduler unavailable')
     await pause(100)
   }
+  await writeRegistry(join(root,'state','workspaces.json'),[{name:'Trial',path:workspace}])
   const provider = (await call('list_providers',{})).find(p=>p.agent==='acp')
   assert.ok(provider?.configured)
   assert.deepEqual(await call('list_sessions',{}),[])
@@ -65,8 +67,8 @@ try {
       assert.ok(previous.capabilities.change_model && previous.models.includes(model))
       assert.ok(previous.effective_options.model && previous.effective_options.model !== model)
     }
-    const ids = previous ? await call('follow_up',{session_id:previous.session_id,prompt,options,request_id:randomUUID()})
-      : await call('delegate',{agent:'acp',workspace,prompt,request_id:randomUUID()})
+    const ids = previous ? await call('follow_up',{runtimeMode:'supervised',session_id:previous.session_id,prompt,options,request_id:randomUUID()})
+      : await call('delegate',{runtimeMode:'supervised',agent:'acp',workspace,prompt,request_id:randomUUID()})
     const deadline = Date.now()+310000
     let row
     do {

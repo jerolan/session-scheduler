@@ -14,7 +14,7 @@ La integración prevista permite a Dot delegar trabajo a Codex CLI y OpenCode me
 - Listar e inspeccionar sesiones gestionadas y enviar nuevos encargos en una sesión existente.
 - Cancelar un turno y esperar su desenlace antes de archivar su sesión. Archivar retira la sesión del listado activo y conserva el historial.
 - Consultar el estado y pedir la reconexión de una sesión existente por MCP.
-- Las solicitudes de permiso interactivo del agente se deniegan. El CLI de observación es opcional.
+- Dot responde las solicitudes de permiso interactivo por MCP según el [proveedor](proveedores.md#aprobaciones-por-mcp). El CLI de observación es opcional.
 
 ## Avisos y recuperación
 
