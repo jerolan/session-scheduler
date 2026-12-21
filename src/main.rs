@@ -1353,6 +1353,7 @@ impl State {
                     "name":"list_providers", "description":"List adapters and supported operations, not access grants. Inspect a session for negotiated options.",
                     "inputSchema":{"type":"object","properties":{},"additionalProperties":false}
                 }));
+                catalog["tools"].as_array_mut().unwrap().push(queue::tool());
                 let local = Provider::Acp.configured();
                 if local {
                     catalog["tools"][0]["inputSchema"]["properties"]["agent"]["enum"].as_array_mut().unwrap().push(json!("acp"));
@@ -1402,6 +1403,7 @@ impl State {
                 }
                 let local = if name == "delegate" { args["agent"] == "acp" } else { local_session };
                 match name {
+                    "queue" => queue::manage(self, args),
                     "list_workspaces" => result(json!(access::registry()), false),
                     "register_workspace" | "remove_workspace" => access::change_workspace(name, args),
                     "list_providers" => result(json!(Provider::catalog(&self.local_clients)), false),

@@ -117,3 +117,43 @@ fn drain(weak: std::sync::Weak<State>) {
         thread::park_timeout(std::time::Duration::from_secs(if retry { 2 } else { 30 }));
     }
 }
+
+pub fn tool() -> Value {
+    json!({"name":"queue","description":"List waiting messages in dispatch order.",
+        "inputSchema":{"type":"object","required":["session_id","action"],"additionalProperties":false,
+            "properties":{
+                "session_id":{"type":"string"},
+                "action":{"type":"string","enum":["list","read"]},
+                "message_id":{"type":"string"},
+                "offset":{"type":"integer","minimum":0,"default":0},
+                "limit":{"type":"integer","minimum":1,"maximum":100,"default":20}
+            }}})
+}
+
+pub fn manage(state: &State, args: &Value) -> Value {
+    let Some(id) = args["session_id"].as_str() else { return result(json!("Session required"), true) };
+    let sessions = state.sessions.lock().unwrap();
+    let Some(row) = sessions.get(id) else { return result(json!("Session not found"), true) };
+    let items = waiting(row);
+    if args["action"] == "list" {
+        let (Some(offset), Some(limit @ 1..=100)) = (
+            args.get("offset").map_or(Some(0), Value::as_u64),
+            args.get("limit").map_or(Some(20), Value::as_u64),
+        ) else { return result(json!({"status":"invalid_page"}), true) };
+        let start = offset.min(items.len() as u64) as usize;
+        let messages: Vec<_> = items[start..].iter().take(limit as usize).map(|item| json!({
+            "message_id":item["receipt"]["message_id"],
+            "preview":item["args"]["prompt"].as_str().unwrap_or_default().chars().take(120).collect::<String>()
+        })).collect();
+        let next = start + messages.len();
+        return result(json!({"messages":messages,"next_offset":(next < items.len()).then_some(next)}), false);
+    }
+    let locate = |key: &Value| items.iter().position(|item| item["receipt"]["message_id"] == *key);
+    let message = &args["message_id"];
+    let Some(index) = locate(message) else { return result(json!({"status":"message_not_queued"}), true) };
+    let item = &items[index];
+    if args["action"] == "read" {
+        return result(json!({"message_id":message,"text":item["args"]["prompt"]}), false);
+    }
+    result(json!({"status":"invalid_queue_action"}), true)
+}

@@ -861,6 +861,46 @@ for line in sys.stdin:
                 with self.assertRaises(queue.Empty):
                     receiver.messages.get(timeout=1.2)
 
+    def queued(self, call, root, *texts):
+        error, first = call('delegate', dict(workspace=root, prompt='hold_turn'))
+        self.assertFalse(error, first)
+        ids = []
+        for text in texts:
+            error, reply = call('follow_up', dict(first, prompt=text))
+            self.assertFalse(error, reply)
+            self.assertEqual(reply['delivery'], 'queued')
+            ids.append(reply['message_id'])
+        return first['session_id'], ids
+
+    def test_manage_list_in_dispatch_order(self):
+        with tempfile.TemporaryDirectory() as root, self.workspace_mcp(root, root) as (rpc, call):
+            sid, ids = self.queued(call, root, 'B', 'C', 'D')
+            self.assertIn('queue', [t['name'] for t in rpc('tools/list', {})['tools']])
+            args = dict(session_id=sid, action='list', limit=2)
+            error, page = call('queue', args)
+            self.assertFalse(error, page)
+            self.assertEqual([m['message_id'] for m in page['messages']], ids[:2])
+            error, last = call('queue', dict(args, offset=page['next_offset']))
+            self.assertFalse(error, last)
+            self.assertEqual([m['message_id'] for m in last['messages']], ids[2:])
+            self.assertIsNone(last['next_offset'])
+
+    def test_manage_read_only(self):
+        with tempfile.TemporaryDirectory() as root:
+            policy = Path(root, 'grant.json')
+            policy.write_text(json.dumps(dict(runtimeModeCeiling='supervised')))
+            with self.workspace_mcp(root, root, extra=dict(SESSION_SCHEDULER_ENVIRONMENT_FILE=str(policy))) as (_, call):
+                text = 'á' * 500
+                sid, [mid] = self.queued(call, root, text)
+                policy.write_text(json.dumps(dict(runtimeModeCeiling='read-only')))
+                error, page = call('queue', dict(session_id=sid, action='list'))
+                self.assertFalse(error, page)
+                self.assertEqual(page['messages'], [dict(message_id=mid, preview='á' * 120)])
+                args = dict(session_id=sid, message_id=mid)
+                self.assertEqual(call('queue', dict(args, action='read')), (False, dict(message_id=mid, text=text)))
+                for action in ['edit', 'cancel', 'reorder', 'resume']:
+                    self.assertEqual(call('queue', dict(args, action=action, text='change')), (True, dict(status='read_only')))
+
     def test_queue_rechecks_original_grant(self):
         with tempfile.TemporaryDirectory() as root:
             policy = Path(root, 'grant.json')
