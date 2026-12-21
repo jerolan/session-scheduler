@@ -117,3 +117,48 @@ fn subscription_failed() {
     app.receive("unsubscribed");
     assert_eq!(app.health.subscription, Subscription::Removed);
 }
+
+#[test]
+fn local_failure_precedes_tunnel() {
+    let mut app = connection("secure");
+    app.receive("disconnected");
+    let now = std::time::Instant::now();
+    app.health.snapshot(None, now);
+    assert_eq!(app.health.first_failure(), Some(Stage::Local));
+    let snapshot = serde_json::from_str(r#"{"sessions":[]}"#).unwrap();
+    app.health.snapshot(Some(&snapshot), now);
+    assert_eq!(app.health.stages(), [Healthy, Failed, Pending, Pending]);
+    assert_eq!(app.health.first_failure(), Some(Stage::Tunnel));
+}
+
+#[test]
+fn delivery_failed() {
+    let mut health = Health::default();
+    let now = std::time::Instant::now();
+    let failed = serde_json::from_str(r#"{"sessions":[],"delivery":"failed"}"#).unwrap();
+    health.snapshot(Some(&failed), now);
+    assert_eq!(health.problems(), [DeliveryFailed]);
+    assert_eq!(DeliveryFailed.classification(), Permanent);
+    let accepted = serde_json::from_str(r#"{"sessions":[],"delivery":"callback_accepted"}"#).unwrap();
+    health.snapshot(Some(&accepted), now);
+    assert!(health.problems().is_empty());
+}
+
+#[test]
+fn retrying_preserves_start() {
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    let mut health = Health::default();
+    let retry = serde_json::from_str(r#"{"sessions":[],"delivery":"retrying"}"#).unwrap();
+    health.snapshot(Some(&retry), start);
+    assert_eq!(health.problems(), [Retrying { since: start }]);
+    assert_eq!(health.problems()[0].classification(), Transient);
+    let later = start + Duration::from_secs(61);
+    health.snapshot(Some(&retry), later);
+    assert_eq!(health.problems(), [Retrying { since: start }]);
+    let idle = serde_json::from_str(r#"{"sessions":[]}"#).unwrap();
+    health.snapshot(Some(&idle), later);
+    assert!(health.problems().is_empty());
+    health.snapshot(Some(&retry), later);
+    assert_eq!(health.problems(), [Retrying { since: later }]);
+}

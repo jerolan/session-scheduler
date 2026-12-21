@@ -191,6 +191,12 @@ impl Local {
 
     pub fn list(&mut self) -> Result<Snapshot, &'static str> {
         self.transport.refresh();
+        let result = self.fetch_snapshot();
+        self.transport.health.snapshot(result.as_ref().ok(), std::time::Instant::now());
+        result
+    }
+
+    fn fetch_snapshot(&self) -> Result<Snapshot, &'static str> {
         let mut response = self
             .http
             .get(&self.endpoint)

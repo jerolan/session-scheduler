@@ -8,7 +8,17 @@ pub enum Stage { Local, Tunnel, Route, Dot }
 pub enum Status { #[default] Pending, Healthy, Failed }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Problem { SecureDisconnected, OpenDisconnected, HttpsFailed, TransportExited, Denied, CoreRejected, SubscriptionFailed }
+pub enum Problem {
+    SecureDisconnected,
+    OpenDisconnected,
+    HttpsFailed,
+    TransportExited,
+    Denied,
+    CoreRejected,
+    SubscriptionFailed,
+    DeliveryFailed,
+    Retrying { since: std::time::Instant },
+}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Subscription { #[default] Unchecked, Subscribed, Removed, Failed }
@@ -16,6 +26,7 @@ pub enum Subscription { #[default] Unchecked, Subscribed, Removed, Failed }
 #[derive(Default)]
 pub struct Health {
     local: Status,
+    delivery_problem: Option<Problem>,
     tunnel: Status,
     tunnel_problem: Option<Problem>,
     route: Status,
@@ -47,6 +58,7 @@ impl Health {
             .chain((self.route == Status::Failed).then_some(Problem::HttpsFailed))
             .chain(self.access_problem)
             .chain((self.subscription == Subscription::Failed).then_some(Problem::SubscriptionFailed))
+            .chain(self.delivery_problem)
             .collect()
     }
 }
@@ -57,13 +69,27 @@ pub enum Classification { Transient, Permanent }
 impl Problem {
     pub fn classification(self) -> Classification {
         match self {
-            Self::HttpsFailed | Self::Denied | Self::CoreRejected | Self::SubscriptionFailed => Classification::Permanent,
-            Self::SecureDisconnected | Self::OpenDisconnected | Self::TransportExited => Classification::Transient,
+            Self::HttpsFailed | Self::Denied | Self::CoreRejected | Self::SubscriptionFailed | Self::DeliveryFailed => Classification::Permanent,
+            Self::SecureDisconnected | Self::OpenDisconnected | Self::TransportExited | Self::Retrying { .. } => Classification::Transient,
         }
     }
 }
 
 impl Health {
+    pub fn snapshot(&mut self, snapshot: Option<&crate::snapshot::Snapshot>, now: std::time::Instant) {
+        self.local = if snapshot.is_some() { Status::Healthy } else { Status::Failed };
+        if let Some(snapshot) = snapshot {
+            self.delivery_problem = match snapshot.delivery.as_deref() {
+                Some("retrying") => match self.delivery_problem {
+                    Some(problem @ Problem::Retrying { .. }) => Some(problem),
+                    _ => Some(Problem::Retrying { since: now }),
+                },
+                Some("failed") => Some(Problem::DeliveryFailed),
+                _ => None,
+            };
+        }
+    }
+
     pub fn exited(&mut self) {
         self.tunnel = Status::Failed;
         self.tunnel_problem = Some(Problem::TransportExited);

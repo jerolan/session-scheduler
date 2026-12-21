@@ -20,8 +20,8 @@ pub struct Session {
 pub struct Snapshot {
     pub sessions: Vec<Session>,
     pub receipt: Option<Receipt>,
-    delivery: Option<String>,
-    confirmed_event: Option<String>,
+    pub delivery: Option<String>,
+    pub confirmed_event: Option<String>,
     access: Option<Access>,
 }
 
