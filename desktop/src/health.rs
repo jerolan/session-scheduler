@@ -19,7 +19,7 @@ pub enum Problem {
     CoreRejected,
     SubscriptionFailed,
     DeliveryFailed,
-    Retrying { since: std::time::Instant },
+    Retrying { since: std::time::Instant, observed: std::time::Instant },
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -83,8 +83,8 @@ impl Health {
         if let Some(snapshot) = snapshot {
             self.delivery_problem = match snapshot.delivery {
                 Some(Delivery::Retrying) => match self.delivery_problem {
-                    Some(problem @ Problem::Retrying { .. }) => Some(problem),
-                    _ => Some(Problem::Retrying { since: now }),
+                    Some(Problem::Retrying { since, .. }) => Some(Problem::Retrying { since, observed: now }),
+                    _ => Some(Problem::Retrying { since: now, observed: now }),
                 },
                 Some(Delivery::Failed) => Some(Problem::DeliveryFailed),
                 _ => None,

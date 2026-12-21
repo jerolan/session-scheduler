@@ -67,7 +67,7 @@ impl State {
 
     fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         const TRANSPORT_WAKE: WakeKey = WakeKey::new(1);
-        let Some(server) = self.server.as_mut().filter(|server| self.pane == Pane::Connection || !server.transport.mode.is_empty())
+        let Some(server) = self.server.as_mut().filter(|server| self.pane != Pane::Sessions || !server.transport.mode.is_empty())
         else {
             tx.cancel_wake(TRANSPORT_WAKE);
             self.transport_wake = 0.0;
@@ -84,13 +84,15 @@ impl State {
         let before = transport_status(transport);
         transport.refresh();
         let consent_changed = self.connections.sync_consent(transport.consent.as_deref());
-        if std::mem::take(&mut transport.snapshot_changed) {
-            self.rows = server.list();
-            return true;
+        let transport_changed = before != transport_status(transport);
+        let mut changed = false;
+        if let Some(rows) = server.poll_snapshot() {
+            changed = self.rows != rows;
+            self.rows = rows;
         }
         let banner_changed = self.pane == Pane::Connection
-            && self.connections.tick_banner(&transport.health, std::time::Instant::now());
-        banner_changed || consent_changed || before != transport_status(transport)
+            && self.connections.tick_banner(&server.transport.health);
+        changed || banner_changed || consent_changed || transport_changed
     }
 
     fn show(&mut self, pane: Pane) {
@@ -242,7 +244,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         .child(heading);
     if state.pane == Pane::Connection
         && let Some(server) = &state.server
-        && let Some(banner) = connections::banner(&server.transport.health, std::time::Instant::now())
+        && let Some(banner) = connections::banner(&server.transport.health)
     {
         panel = panel.child(banner);
     }

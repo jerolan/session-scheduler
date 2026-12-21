@@ -151,16 +151,16 @@ fn retrying_preserves_start() {
     let mut health = Health::default();
     let retry = serde_json::from_str(r#"{"sessions":[],"delivery":"retrying"}"#).unwrap();
     health.snapshot(Some(&retry), start);
-    assert_eq!(health.problems(), [Retrying { since: start }]);
+    assert_eq!(health.problems(), [Retrying { since: start, observed: start }]);
     assert_eq!(health.problems()[0].classification(), Transient);
     let later = start + Duration::from_secs(61);
     health.snapshot(Some(&retry), later);
-    assert_eq!(health.problems(), [Retrying { since: start }]);
+    assert_eq!(health.problems(), [Retrying { since: start, observed: later }]);
     let idle = serde_json::from_str(r#"{"sessions":[]}"#).unwrap();
     health.snapshot(Some(&idle), later);
     assert!(health.problems().is_empty());
     health.snapshot(Some(&retry), later);
-    assert_eq!(health.problems(), [Retrying { since: later }]);
+    assert_eq!(health.problems(), [Retrying { since: later, observed: later }]);
 }
 
 #[test]

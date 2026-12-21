@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use std::path::Path;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 pub struct Session {
     pub session_id: String,
     pub turn_id: Option<String>,
@@ -16,7 +16,7 @@ pub struct Session {
     unavailable_reason: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 pub struct Snapshot {
     pub sessions: Vec<Session>,
     pub receipt: Option<Receipt>,
@@ -36,19 +36,19 @@ pub enum Delivery {
     Unknown,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 pub struct Receipt {
     pub session_id: String,
     pub turn_id: String,
     pub event_id: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct Question {
     status: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct Access {
     #[serde(rename="runtimeModeCeiling")]
     ceiling: Option<String>,
