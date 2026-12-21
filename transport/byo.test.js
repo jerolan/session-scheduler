@@ -186,16 +186,16 @@ test('a disposable Cloudflare test admits only its exact public resource and nev
   assert.throws(()=>validateResource(trial))
 })
 
-test('gateway outages during any HTTPS probe step are retryable', async t => {
-  const proof = json(200, {nonce})
-  const discovery = {statusCode: 401, headers: {'www-authenticate': challenge}}
-  mockNetwork(t, {replies: [
-    {statusCode: 502}, proof, {statusCode: 503}, proof, discovery, {statusCode: 504}
-  ]})
-  for (const step of ['nonce', 'MCP', 'metadata']) {
-    assert.equal(await probeResource(resource, nonce), 'unreachable', step)
-  }
-})
+for (const statusCode of [408, 429, 502, 503, 504]) {
+  test(`HTTP ${statusCode} is retryable at every HTTPS probe step`, async t => {
+    const proof = json(200, {nonce})
+    const discovery = {statusCode: 401, headers: {'www-authenticate': challenge}}
+    mockNetwork(t, {replies: [{statusCode}, proof, {statusCode}, proof, discovery, {statusCode}]})
+    for (const step of ['nonce', 'MCP', 'metadata']) {
+      assert.equal(await probeResource(resource, nonce), 'unreachable', step)
+    }
+  })
+}
 
 test('a manual HTTPS check supersedes a slower periodic probe', async t => {
   const {start} = await import('./service.js')
