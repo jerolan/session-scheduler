@@ -82,6 +82,8 @@ class NativeCodex(unittest.TestCase):
                 self.assertEqual(row['queue_pause'], 'recovery_required')
                 _, second = call('follow_up', dict(first, prompt='B'))
                 self.assertEqual(second['delivery'], 'queued')
+                promote = dict(session_id=first['session_id'], action='promote_to_steer', message_id=second['message_id'])
+                self.assertEqual(call('queue', promote), (True, dict(status='no_running_turn')))
                 scenario.write_text('own-thread')
                 self.assertEqual(call('queue', dict(first, action='resume')), (False, dict(resumed=True)))
                 http_events.HttpEvents.wait_queue_end(self, call, second)

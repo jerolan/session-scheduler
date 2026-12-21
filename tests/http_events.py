@@ -1035,7 +1035,9 @@ for line in sys.stdin:
                 self.assertEqual(page['messages'], [dict(message_id=mid, preview='á' * 120)])
                 args = dict(session_id=sid, message_id=mid)
                 self.assertEqual(call('queue', dict(args, action='read')), (False, dict(message_id=mid, text=text)))
-                for action in ['edit', 'cancel', 'reorder', 'resume']:
+                for mode in ['steer', 'restart']:
+                    self.assertEqual(call('follow_up', dict(session_id=sid, mode=mode, prompt='change')), (True, dict(status='read_only')))
+                for action in ['edit', 'cancel', 'reorder', 'resume','promote_to_steer']:
                     self.assertEqual(call('queue', dict(args, action=action, text='change')), (True, dict(status='read_only')))
 
     def dispatched(self, root, call, sid, last):
