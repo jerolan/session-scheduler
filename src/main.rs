@@ -224,8 +224,10 @@ fn finish_turn(
     stop_reason: Option<&str>,
     event_reason: &str,
 ) {
+    let mut pause = None;
     if events.is_some() {
         update(sessions, id, |record| {
+            if status == "failed" && record["turn_id"] == turn_id { pause = Some("provider_failed"); }
             if let Some(turn) = turn_state_mut(record, turn_id) {
                 turn["status"] = json!("completion_pending");
             }
@@ -257,7 +259,7 @@ fn finish_turn(
     };
     if let Some(events) = events {
         if let Err(error) =
-            events.queue_turn_event(TurnEvent::Completed, id, turn_id, event_reason, publish)
+            events.queue_turn_event(TurnEvent::Completed, id, turn_id, event_reason, pause, publish)
         {
             eprintln!("could not persist completion of turn {turn_id}: {error}");
         }
@@ -284,6 +286,7 @@ fn require_recovery(sessions: &Sessions, events: Option<&events::Events>, id: &s
             id,
             turn_id,
             "outcome_unknown",
+            Some("recovery_required"),
             publish,
         ) {
             eprintln!("could not persist recovery notice for turn {turn_id}: {error}");

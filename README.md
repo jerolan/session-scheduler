@@ -92,6 +92,19 @@ Para gestionar los mensajes pendientes, llama a `queue` con `session_id` y `acti
 - `reorder`: mueve `message_id` delante de `before_message_id`. Omite el destino o usa `null` para moverlo al final.
 - `resume`: reanuda la cola pausada. Si la sesión está libre, el core intenta iniciar el primer mensaje. Sin pausa devuelve `resumed: false`.
 
+Consulta `queue_pause` en `inspect_session`. Mientras la cola esté pausada,
+`follow_up` devuelve `delivery: "queued"` incluso si no hay mensajes pendientes.
+
+- `provider_failed`: llama a `queue` con `action: "resume"` para continuar.
+- `recovery_required`: la cola continúa cuando se confirma el desenlace o al usar `resume`. El proveedor debe permitir continuar la sesión. Si la recuperación confirma un fallo, la pausa cambia a `provider_failed`.
+- `access_revoked`: Rune muestra la pausa en todas las sesiones al revocar o vencer el acceso. Vuelve a autorizar a Dot. El core comprueba el modo de cada mensaje y conserva cualquier pausa del turno anterior. `resume` no concede acceso.
+
+En HTTP, suscribe a Dot a `queue.paused` mediante `events/subscribe` con
+`arguments: {}` o con `arguments.session_id` para una sesión. El webhook
+incluye `session_id`, `turn_id` y `reason` (`provider_failed` o
+`recovery_required`). Admite nuevos motivos. La suscripción es independiente
+de `turn.completed` y `turn.recovery_required`. Sin acceso no se envían avisos.
+
 Con `read-only` solo puedes usar `list` y `read`. Para modificar un mensaje se exige el acceso de su `follow_up`. Si el mensaje o el destino ya salió de la cola, recibes `message_not_queued` con el ID correspondiente.
 
 `inspect_session` conserva el ID de sesión ACP y el historial de la
@@ -137,7 +150,7 @@ recuperados compatibles. Si la carga no permite identificar el turno,
 conserva el historial observado.
 
 Si queda disponible la conexión y la sesión está sin un turno activo, una
-llamada explícita a `follow_up` puede iniciar un turno con otro ID, aunque
+llamada a `queue` con `action: "resume"` permite iniciar el siguiente turno con otro ID, aunque
 el desenlace original siga indeterminado. En ese caso,
 `inspect_session` conserva su ID en `unresolved_turn_ids` y muestra el
 estado y resultado del nuevo turno en los campos habituales.

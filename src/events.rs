@@ -26,12 +26,14 @@ pub(super) enum TurnEvent {
     QuestionAsked,
     QuestionResolved,
     ApprovalRequested,
+    QueuePaused,
 }
 
 impl TurnEvent {
     fn name(self) -> &'static str {
         match self {
             Self::Completed => "turn.completed",
+            Self::QueuePaused => "queue.paused",
             Self::RecoveryRequired => "turn.recovery_required",
             Self::QuestionAsked => "question.asked",
             Self::QuestionResolved => "question.resolved",
@@ -683,6 +685,7 @@ impl Events {
                 TurnEvent::RecoveryRequired.catalog_entry("A delegated turn still has an unknown outcome after automatic recovery."),
                 TurnEvent::QuestionAsked.catalog_entry("An agent requested user input."),
                 TurnEvent::QuestionResolved.catalog_entry("An agent question was resolved."),
+                TurnEvent::QueuePaused.catalog_entry("The session queue paused. Inspect queue_pause before resuming."),
                 TurnEvent::ApprovalRequested.catalog_entry("A tool needs approval. Fetch details with list_approvals."),
             ]}))),
             "events/subscribe" | "events/unsubscribe" => Some(self.change(method, params)),
@@ -691,6 +694,7 @@ impl Events {
     }
     fn change(&self, method: &str, p: &Value) -> Result<Value, Value> {
         let event = match p.get("name").and_then(Value::as_str) {
+            Some("queue.paused") => TurnEvent::QueuePaused,
             Some("turn.completed") => TurnEvent::Completed,
             Some("turn.recovery_required") => TurnEvent::RecoveryRequired,
             Some("question.asked") => TurnEvent::QuestionAsked,
@@ -873,6 +877,7 @@ impl Events {
         session_id: &str,
         turn_id: &str,
         reason: &str,
+        pause: Option<&str>,
         publish: impl FnOnce() + Send + 'static,
     ) -> io::Result<()> {
         if !valid_id(session_id)
@@ -896,11 +901,11 @@ impl Events {
             ));
         }
 
-        self.enqueue(event, session_id, turn_id, reason, None, publish)
+        self.enqueue(event, session_id, turn_id, reason, None, pause, publish)
     }
 
     pub fn queue_approval(&self, session: &str, turn: &str, request: &str) -> io::Result<()> {
-        self.enqueue(TurnEvent::ApprovalRequested, session, turn, "", Some(request), || {})
+        self.enqueue(TurnEvent::ApprovalRequested, session, turn, "", Some(request), None, || {})
     }
 
     pub fn queue_question(
@@ -921,7 +926,7 @@ impl Events {
         } else {
             TurnEvent::QuestionAsked
         };
-        self.enqueue(event, session, turn, "", Some(request), || {})
+        self.enqueue(event, session, turn, "", Some(request), None, || {})
     }
 
     fn enqueue(
@@ -931,6 +936,7 @@ impl Events {
         turn_id: &str,
         reason: &str,
         request: Option<&str>,
+        pause: Option<&str>,
         publish: impl FnOnce() + Send + 'static,
     ) -> io::Result<()> {
         if crate::access::policy()["revoked"] == true {
@@ -945,21 +951,28 @@ impl Events {
         let events = subscriptions
             .iter()
             .filter(|sub| {
-                sub.event == event
+                (sub.event == event || (pause.is_some() && sub.event == TurnEvent::QueuePaused))
                     && sub.expires > now
                     && !self.is_revoked(sub.grant.as_deref())
                     && sub.session_id.as_deref().is_none_or(|id| id == session_id)
             })
             .filter_map(|sub| {
+                // Persist both notices before publishing the turn. A recovered turn
+                // can pause again for a different reason under the same subscription.
+                let identity = if sub.event == TurnEvent::QueuePaused {
+                    json!([sub.id, session_id, turn_id, pause])
+                } else {
+                    json!([sub.id, session_id, turn_id, request])
+                };
                 let event_id = format!(
                     "evt_{:x}",
-                    Sha256::digest(json!([sub.id, session_id, turn_id, request]).to_string())
+                    Sha256::digest(identity.to_string())
                 );
                 if sub.delivered_questions.contains(&event_id) {
                     return None;
                 }
                 Some(PendingEvent {
-                    event,
+                    event: sub.event,
                     subscription_id: sub.id.clone(),
                     grant: sub.grant.clone(),
                     event_id,
@@ -967,7 +980,7 @@ impl Events {
                     timestamp: now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
                     session_id: session_id.to_owned(),
                     turn_id: turn_id.to_owned(),
-                    reason: reason.to_owned(),
+                    reason: if sub.event == TurnEvent::QueuePaused { pause? } else { reason }.to_owned(),
                 })
             })
             .collect::<Vec<_>>();

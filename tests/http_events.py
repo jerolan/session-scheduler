@@ -738,7 +738,7 @@ for line in sys.stdin:
                 status, data=post({'jsonrpc':'2.0','id':2,'method':'events/list','params':{}})
                 self.assertEqual(status, 200)
                 events=json.loads(data)['result']['events']
-                self.assertEqual([event['name'] for event in events], ['turn.completed', 'turn.recovery_required', 'question.asked', 'question.resolved', 'approval.requested'])
+                self.assertEqual([event['name'] for event in events], ['turn.completed', 'turn.recovery_required', 'question.asked', 'question.resolved', 'queue.paused', 'approval.requested'])
                 for event in events:
                     self.assertIn('session_id', event['inputSchema']['properties'])
                 for event in events[2:]:
@@ -754,7 +754,7 @@ for line in sys.stdin:
             finally:
                 p.kill(); p.wait(); conn.close()
     @contextmanager
-    def recovery_mcp(self, guard=None):
+    def recovery_mcp(self, guard=None, notices=False):
         with ExitStack() as cleanup:
             receiver = cleanup.enter_context(ThreadingHTTPServer(('127.0.0.1', 0), Receiver))
             receiver.messages = queue.Queue()
@@ -819,7 +819,7 @@ for line in sys.stdin:
                 self.fail('isolated scheduler did not start')
 
             self.assertIn('reconnect_session', [tool['name'] for tool in rpc('tools/list', {})['tools']])
-            for name in ('turn.completed', 'turn.recovery_required'):
+            for name in (('queue.paused',) if notices else ('turn.completed', 'turn.recovery_required')):
                 subscriptions[name] = rpc('events/subscribe', {
                     **({'_schedulerGrant': 'test-grant'} if guard else {}),
                     'name': name, 'arguments': {},
@@ -829,7 +829,7 @@ for line in sys.stdin:
                 self.assertEqual(challenge['type'], 'verification')
                 self.assertEqual(signature, expected)
                 self.assertEqual(subscription, subscriptions[name])
-            self.assertNotEqual(*subscriptions.values())
+            self.assertEqual(len(set(subscriptions.values())), len(subscriptions))
 
             yield state, call, expect_event, receiver
 
@@ -872,6 +872,13 @@ for line in sys.stdin:
             self.assertEqual(reply['delivery'], 'queued')
             ids.append(reply['message_id'])
         return first['session_id'], ids
+
+    def test_pause_notice(self):
+        with self.recovery_mcp(notices=True) as (root, call, event, receiver):
+            _, first = call('delegate', dict(workspace=root, prompt='error'))
+            event('queue.paused', first, 'provider_failed')
+            _, other = call('delegate', dict(workspace=root, prompt='recover_manual'))
+            event('queue.paused', other, 'recovery_required')
 
     def test_pause_until_recovered(self):
         with self.recovery_mcp() as (root, call, event, receiver):

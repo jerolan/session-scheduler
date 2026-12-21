@@ -29,7 +29,7 @@ Configura en el proceso que inicia Session Scheduler únicamente los agentes de 
 
 ### Aprobaciones de herramientas
 
-Suscribe `approval.requested` y `turn.completed` antes de delegar. En una carpeta de ensayo pide una edición con `runtimeMode: "supervised"`. Al recibir el aviso, llama a `list_approvals` con `session_id`. Comprueba la acción y coteja `turn_id` y `request_id`. Envía los tres identificadores a `respond_approval` con `decision: "once"`. Espera el cierre y comprueba el archivo. Repite con `decision: "reject"` y un motivo en `reason`. Comprueba que el archivo se conserva y que `reasonDelivered` coincide con la [matriz](proveedores.md#aprobaciones-por-mcp). Rune muestra «Aprobación pendiente» mientras espera.
+Suscribe `approval.requested`, `turn.completed`, `turn.recovery_required` y `queue.paused` antes de delegar. En una carpeta de ensayo pide una edición con `runtimeMode: "supervised"`. Al recibir el aviso, llama a `list_approvals` con `session_id`. Comprueba la acción y coteja `turn_id` y `request_id`. Envía los tres identificadores a `respond_approval` con `decision: "once"`. Espera el cierre y comprueba el archivo. Repite con `decision: "reject"` y un motivo en `reason`. Comprueba que el archivo se conserva y que `reasonDelivered` coincide con la [matriz](proveedores.md#aprobaciones-por-mcp). Rune muestra «Aprobación pendiente» mientras espera.
 
 ### Preguntas de Claude
 
@@ -49,7 +49,7 @@ Usa solo una cuenta de ensayo autorizada. El argumento opcional `--login` inicia
 
 ## Recorrido y evidencia
 
-1. Comprueba en Conexión el proceso, acceso, suscripción y agentes. Desde Dot suscribe `question.asked`, `question.resolved` y `turn.completed`. Para restringir una suscripción usa `arguments.session_id`. Verifica que el cliente se conectó al perfil correcto descubriendo `answer_question` y `confirm_event`.
+1. Comprueba en Conexión el proceso, acceso, suscripción y agentes. Desde Dot suscribe `question.asked`, `question.resolved`, `turn.completed`, `turn.recovery_required` y `queue.paused`. Para restringir una suscripción usa `arguments.session_id`. Verifica que el cliente se conectó al perfil correcto descubriendo `answer_question` y `confirm_event`.
 2. Llama a `delegate` con `runtimeMode`, `agent`, `workspace`, `prompt` y una clave única `request_id`. Reutiliza esa clave al reintentar exactamente la misma operación. Para continuar usa `follow_up` con `session_id`, `runtimeMode`, `prompt` y una clave nueva. Sin clave no hay deduplicación de dos solicitudes independientes.
 3. Cuando Dot reciba la pregunta, consulta la sesión. Envía `answer_question` con `session_id`, `turn_id`, el ID del formulario como `request_id` y `answer` como objeto de claves y valores. Verifica el rechazo de otro ID y de una opción inválida. Para OpenCode, reinicia con el formulario pendiente antes de contestar. Para Claude, contesta con el callback vivo y ensaya la pérdida del proceso por separado. Comprueba que hay una sola respuesta y un solo turno.
 4. Registra en Dot los ID observados en cada aviso automático. Tras recibirlo, llama a `confirm_event` con `session_id` y `event_id` del aviso. Doctor distingue el acuse explícito del HTTP del receptor. Se aceptan los últimos 32 eventos por suscripción activa y se conserva la confirmación mientras la suscripción exista. El acuse del cliente es una declaración de recepción. La evidencia de aceptación requiere observar el aviso automático en Dot.
