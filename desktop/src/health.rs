@@ -16,6 +16,10 @@ pub enum Problem {
     HttpsFailed,
     IdentityMissing,
     TransportExited,
+    PortInUse,
+    CredentialsMissing,
+    PackageMissing,
+    PermissionDenied,
     Denied,
     CoreRejected,
     SubscriptionFailed,
@@ -72,7 +76,8 @@ pub enum Classification { Transient, Permanent }
 impl Problem {
     pub fn stage(self) -> Stage {
         match self {
-            Self::TransportExited | Self::SecureDisconnected | Self::OpenDisconnected | Self::IdentityMissing => Stage::Tunnel,
+            Self::PortInUse | Self::CredentialsMissing | Self::PackageMissing | Self::PermissionDenied
+                | Self::TransportExited | Self::SecureDisconnected | Self::OpenDisconnected | Self::IdentityMissing => Stage::Tunnel,
             Self::HttpsFailed => Stage::Route,
             Self::Denied | Self::CoreRejected | Self::SubscriptionFailed | Self::DeliveryFailed | Self::Retrying { .. } => Stage::Dot,
         }
@@ -80,7 +85,8 @@ impl Problem {
 
     pub fn classification(self) -> Classification {
         match self {
-            Self::IdentityMissing | Self::HttpsFailed | Self::Denied | Self::CoreRejected | Self::SubscriptionFailed | Self::DeliveryFailed => Classification::Permanent,
+            Self::PortInUse | Self::CredentialsMissing | Self::PackageMissing | Self::PermissionDenied
+                | Self::IdentityMissing | Self::HttpsFailed | Self::Denied | Self::CoreRejected | Self::SubscriptionFailed | Self::DeliveryFailed => Classification::Permanent,
             Self::SecureDisconnected | Self::OpenDisconnected | Self::TransportExited | Self::Retrying { .. } => Classification::Transient,
         }
     }
@@ -105,17 +111,40 @@ impl Health {
         *self = Self { local: self.local, ..Self::default() };
     }
 
-    pub fn exited(&mut self) {
-        self.tunnel = Status::Failed;
-        // Missing identity terminates the child; keep the actionable cause.
-        if self.tunnel_problem != Some(Problem::IdentityMissing) {
-            self.tunnel_problem = Some(Problem::TransportExited);
-        }
+    pub fn restarting(&mut self) {
+        self.tunnel_problem = None;
+        self.tunnel = Status::Pending;
+        if self.access_problem == Some(Problem::Denied) { self.access_problem = None; }
+    }
+
+    pub fn exited(&mut self) -> Classification {
         self.route = Status::Pending;
         self.read_verified = false;
+        if self.tunnel_problem.is_some_and(|p| p.classification() == Classification::Permanent) {
+            return Classification::Permanent;
+        }
+        if self.access_problem == Some(Problem::Denied) {
+            self.tunnel = Status::Pending;
+            self.tunnel_problem = None;
+            return Classification::Permanent;
+        }
+        self.tunnel = Status::Failed;
+        self.tunnel_problem = Some(Problem::TransportExited);
+        Classification::Transient
     }
 
     pub fn observe(&mut self, mode: &str, event: &str) -> Option<RouteFailure> {
+        let startup = match event {
+            "port_in_use" => Some(Problem::PortInUse),
+            "credential_required" => Some(Problem::CredentialsMissing),
+            "package_missing" => Some(Problem::PackageMissing),
+            "permission_denied" => Some(Problem::PermissionDenied),
+            _ => None,
+        };
+        if startup.is_some() {
+            self.tunnel = Status::Failed;
+            self.tunnel_problem = startup;
+        }
         let failure = match event {
             "tls_failed" => Some(RouteFailure::Tls),
             "auth_failed" => Some(RouteFailure::Auth),

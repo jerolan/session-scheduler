@@ -59,3 +59,11 @@ test('installed OpenTunnel preflight checks discovery without sending credential
   await assert.rejects(run('sensitive'),fails('discovery_failed'))
   assert.deepEqual(await readdir(profile),['connection.json'])
 })
+
+test('missing transport dependencies report a permanent startup failure', async t=>{
+  const root = await mkdtemp(join(tmpdir(),'scheduler-incomplete-'))
+  t.after(()=>rm(root,{recursive:true,force:true}))
+  const main = join(root,'main.mjs')
+  await copyFile(new URL('main.js',import.meta.url),main)
+  await assert.rejects(promisify(execFile)(process.execPath,[main]), {code:1, stdout:'package_missing\n'})
+})

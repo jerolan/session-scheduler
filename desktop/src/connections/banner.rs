@@ -12,6 +12,10 @@ pub(super) fn stage_cause(problems: &[Problem], stage: Stage) -> Option<&'static
     let problem = problems.iter().copied().filter(|p| p.stage() == stage)
         .min_by_key(|p| p.classification() == Classification::Transient)?;
     Some(match problem {
+        Problem::PortInUse => "El puerto del transporte está en uso.",
+        Problem::CredentialsMissing => "Faltan credenciales o no se puede acceder al almacén de credenciales.",
+        Problem::PackageMissing => "Falta el paquete de transporte. Reinstala la aplicación.",
+        Problem::PermissionDenied => "Faltan permisos para ejecutar el transporte.",
         Problem::TransportExited => "El proceso de transporte terminó.",
         Problem::SecureDisconnected => "El túnel seguro se desconectó.",
         Problem::OpenDisconnected => "OpenTunnel se desconectó.",

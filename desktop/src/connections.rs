@@ -1,4 +1,6 @@
 mod banner;
+#[cfg(test)]
+pub(crate) use tests::banner_message;
 pub(super) use banner::banner;
 mod diagnostics;
 pub use diagnostics::diagnostics;
@@ -468,13 +470,6 @@ fn route(state: &State, transport: &Transport) -> El {
                 server.transport.retry();
             }
         }))
-    } else if published && transport.route_failed {
-        Some(button("dot-retry", "Reintentar ruta", false, |s| {
-            if let Some(server) = s.server.as_mut() {
-                server.transport.retry();
-            }
-            s.refresh();
-        }))
     } else if !published && state.connections.draft.is_none() {
         lines.push(line("Conecta Dot para leer sesiones del entorno y recibir avisos de finalización."));
         Some(button("dot-connect", "Conectar Dot", true, |s| {
@@ -658,6 +653,10 @@ mod tests {
         (state, transport)
     }
 
+    pub(crate) fn banner_message(health: &crate::health::Health) -> Option<String> {
+        super::banner(health).and_then(|el| labels(&el).into_iter().next())
+    }
+
     fn labels(el: &El) -> Vec<String> {
         let mut result = Vec::new();
         if let Some(text) = &el.text {
@@ -747,17 +746,17 @@ mod tests {
     }
 
     #[test]
-    fn retry_survives_authorization_until_route_recovers() {
+    fn failed_route_has_no_manual_retry() {
         let (state, mut transport) = connection();
-        for (event, retry) in [
+        for (event, failed) in [
             ("verified", false), ("tls_failed", true), ("authorized", true),
             ("read_verified", true), ("revoked", true), ("accepted", true),
             ("verified", false), ("disconnected", true), ("connected", false),
         ] {
             transport.receive(event);
             let row = labels(&route(&state, &transport));
-            assert_eq!(row.contains(&"Reintentar ruta".into()), retry, "{event}");
-            assert_eq!(row.contains(&"La comprobación de la ruta falló".into()), retry, "{event}");
+            assert!(!row.contains(&"Reintentar ruta".into()), "{event}");
+            assert_eq!(row.contains(&"La comprobación de la ruta falló".into()), failed, "{event}");
             assert!(!row.contains(&"Conectar Dot".into()));
         }
     }
