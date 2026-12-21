@@ -294,7 +294,7 @@ fn drain(weak: std::sync::Weak<State>) {
 }
 
 pub fn tool() -> Value {
-    json!({"name":"queue","description":"list: dispatch order, page by offset and limit. With message_id: read full text, edit with text, cancel, or reorder before before_message_id (omit or null for end). resume: continue a paused queue.",
+    json!({"name":"queue","description":"list: dispatch order, page by offset and limit. With message_id: read full text, edit with text, cancel, promote_to_steer on a compatible running turn, or reorder before before_message_id (omit or null for end). resume: continue a paused queue.",
         "inputSchema":{"type":"object","required":["session_id","action"],"additionalProperties":false,
             "properties":{
                 "session_id":{"type":"string"},

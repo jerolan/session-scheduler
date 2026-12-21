@@ -1370,7 +1370,7 @@ impl State {
                 }
                 for tool in catalog["tools"].as_array_mut().unwrap() {
                     if tool["name"] == "follow_up" {
-                        tool["description"] = json!("Start a turn or queue it if busy or paused. Returns delivery and message_id (the future turn_id). Reuse clientRequestId for retries within this session.");
+                        tool["description"] = json!("Auto steers a compatible running turn in the same mode, otherwise starts or queues. Use queue to wait, steer to intervene, or restart to cancel and reserve the next turn. Returns delivery and message_id. Reuse clientRequestId for retries within this session.");
                         tool["inputSchema"]["properties"]["mode"] = json!({"type":"string","enum":["auto","queue","steer","restart"],"default":"auto"});
                         tool["inputSchema"]["properties"]["clientRequestId"] = json!({"type":"string","minLength":1,"maxLength":128});
                     }

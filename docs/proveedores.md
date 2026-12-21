@@ -62,9 +62,21 @@ En `effective_options`, `null` indica un valor desconocido. Omitir `options` con
 
 Para cambiar el modelo en `follow_up`, exige `capabilities.change_model: true` y elige un ID de `models`. Envía `options: {"model":"ID"}` junto con el prompt. Scheduler exige que el agente confirme el modelo antes de enviar el prompt. Al reintentar usa el mismo `request_id` y los mismos argumentos. Un cambio de modelo es otra petición.
 
+## Intervenir en el turno
+
+`capabilities.steer` indica si `follow_up` puede enviar texto al turno en curso.
+Codex app-server usa `turn/steer` con el ID del turno esperado. OpenCode API V2
+usa `delivery: "steer"` y `resume: false` en el buzón de la sesión. La aceptación
+no garantiza que el modelo haya leído el mensaje. Claude Agent SDK y los adaptadores
+ACP (incluidos Codex y OpenCode por ACP) requieren `queue` o `restart`.
+
+`restart` usa `turn/interrupt` en Codex, `session.interrupt` en OpenCode,
+el controlador de cancelación del SDK en Claude y `session/cancel` en ACP.
+Si el proveedor aún no está listo, `turn_not_ready` permite reintentar con el mismo `clientRequestId`.
+
 ## Cuándo detenerse
 
-Scheduler ofrece ACP v2 y acepta un interlocutor compatible con v1. Rechaza versiones desconocidas y respuestas contradictorias. No reenvía el prompt si pierde la conexión. Solo permite continuar mientras conserva el proceso original, su ID de sesión y un cierre confirmado. Un hilo ocupado, incompleto o de dueño incierto no admite escritura. Tras reiniciar, `last_observed` identifica la última configuración conocida de una sesión ACP completada. No hay importación, reconexión, cancelación, archivo ni respuesta a preguntas por este adaptador.
+Scheduler ofrece ACP v2 y acepta un interlocutor compatible con v1. Rechaza versiones desconocidas y respuestas contradictorias. No reenvía el prompt si pierde la conexión. Solo permite continuar mientras conserva el proceso original, su ID de sesión y un cierre confirmado. Un hilo ocupado, incompleto o de dueño incierto no admite escritura. Tras reiniciar, `last_observed` identifica la última configuración conocida de una sesión ACP completada. No hay importación, reconexión, `cancel_turn` independiente, archivo ni respuesta a preguntas por este adaptador.
 
 ## Diferencias con T3
 
