@@ -1,3 +1,5 @@
+mod banner;
+pub(super) use banner::banner;
 mod diagnostics;
 pub use diagnostics::diagnostics;
 use crate::{State, button, button_face, label, list, muted, transport::Transport};
@@ -637,6 +639,7 @@ pub(super) fn view(state: &State) -> El {
 
 #[cfg(test)]
 mod tests {
+    mod banner;
     use super::*;
 
     fn connection() -> (State, Transport) {

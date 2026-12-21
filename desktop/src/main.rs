@@ -231,13 +231,19 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         false,
         State::refresh,
     ));
-    let panel = col()
+    let mut panel = col()
         .grow(1.0)
         .h_full()
         .padding(24.0)
         .gap(12.0)
         .fill(k.c.surface_raised)
         .child(heading);
+    if state.pane == Pane::Connection
+        && let Some(server) = &state.server
+        && let Some(banner) = connections::banner(&server.transport.health, std::time::Instant::now())
+    {
+        panel = panel.child(banner);
+    }
     let body = match state.pane {
         Pane::Sessions => sessions(state),
         Pane::Diagnostics => connections::diagnostics(state, state.server.as_ref().map(|server| &server.transport)),

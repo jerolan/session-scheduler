@@ -1,0 +1,29 @@
+use crate::health::{Health, Problem};
+use rune::{El, row, text};
+use std::time::{Duration, Instant};
+
+fn cause(health: &Health, now: Instant) -> Option<&'static str> {
+    health.problems().into_iter().find_map(|problem| Some(match problem {
+        Problem::TransportExited => "El proceso de transporte terminó.",
+        Problem::SecureDisconnected => "El túnel seguro se desconectó.",
+        Problem::OpenDisconnected => "OpenTunnel se desconectó.",
+        Problem::HttpsFailed => "Falló la comprobación HTTPS del túnel propio.",
+        Problem::Denied => "Se denegó el acceso a Dot.",
+        Problem::CoreRejected => "Session Scheduler rechazó la solicitud de Dot.",
+        Problem::SubscriptionFailed => "Falló la suscripción de Dot a los eventos de finalización.",
+        Problem::DeliveryFailed => "Falló la entrega del aviso a Dot.",
+        Problem::Retrying { since } if now.duration_since(since) <= Duration::from_secs(60) => return None,
+        Problem::Retrying { .. } => "La entrega del aviso a Dot lleva más de un minuto en reintentos.",
+    }))
+}
+
+pub(crate) fn banner(health: &Health, now: Instant) -> Option<El> {
+    let message = cause(health, now)?;
+    let k = rune_theme_opencode::kit(true);
+    Some(row().w_full().padding(12.0).gap(12.0).center_y().radius(6.0)
+        .border(1.0, k.c.warning.fg)
+        .child(text(message).font(k.ty.ui_medium).color(k.c.warning.fg).grow(1.0).wrap())
+        .child(crate::button("banner-diagnostics", "Ver en Diagnóstico", false, |state| {
+            state.show(crate::Pane::Diagnostics);
+        })))
+}
