@@ -22,7 +22,7 @@ use acp::{AcpJob, Start};
 use events::TurnEvent;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use session_registry::{SessionRegistry, Sessions};
+use session_registry::{Activity, SessionRegistry, Sessions};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env,
@@ -1280,7 +1280,7 @@ impl State {
         if let Some(events) = &self.events {
             if let Some(response) = events.dispatch(method, &request["params"]) {
                 if method == "events/subscribe" && request["params"]["name"] == "turn.completed" && response.is_ok() {
-                    self.sessions.record_activity("subscription");
+                    self.sessions.record_activity(Activity::Subscription);
                 }
                 return (
                     Some(match response {
@@ -1473,7 +1473,7 @@ impl State {
                             .filter(|s| s["archived"] != true)
                             .map(|s| json!({"session_id":s["session_id"],"turn_id":s["turn_id"],"workspace":s["workspace"],"status":s["status"]}))
                             .collect::<Vec<_>>();
-                        sessions.record_activity("read");
+                        sessions.record_activity(Activity::Read);
                         result(json!(listed), false)
                     }
                     "inspect_session" => match args["session_id"]

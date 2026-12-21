@@ -1,3 +1,4 @@
+use crate::session_registry::Activity;
 use crate::{events::Events, launch, State};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -86,10 +87,10 @@ fn start_local_reader(
                     })
                     .collect();
                 let mut snapshot = json!({"sessions":rows});
-                if let Some(at) = sessions.last_activity("read") {
+                if let Some(at) = sessions.last_activity(Activity::Read) {
                     snapshot["last_read_at"] = json!(at);
                 }
-                if let Some(at) = sessions.last_activity("subscription") {
+                if let Some(at) = sessions.last_activity(Activity::Subscription) {
                     snapshot["last_subscription_at"] = json!(at);
                 }
                 if crate::access::managed() {

@@ -72,21 +72,32 @@ impl Drop for SessionGuard<'_> {
         }
     }
 }
+pub(crate) enum Activity { Read, Subscription }
+
+impl Activity {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Subscription => "subscription",
+        }
+    }
+}
+
 impl SessionRegistry {
-    pub(crate) fn record_activity(&self, kind: &str) {
+    pub(crate) fn record_activity(&self, kind: Activity) {
         let Some(database) = &self.database else { return };
         let database = database.lock().unwrap();
         if let Err(error) = database.execute(
             "INSERT OR REPLACE INTO dot_activity (kind, at) VALUES (?, ?)",
-            [kind, &chrono::Utc::now().to_rfc3339()],
+            [kind.key(), &chrono::Utc::now().to_rfc3339()],
         ) {
             eprintln!("could not save Dot activity: {error}");
         }
     }
 
-    pub(crate) fn last_activity(&self, kind: &str) -> Option<String> {
+    pub(crate) fn last_activity(&self, kind: Activity) -> Option<String> {
         self.database.as_ref()?.lock().unwrap().query_row(
-            "SELECT at FROM dot_activity WHERE kind = ?", [kind], |row| row.get(0),
+            "SELECT at FROM dot_activity WHERE kind = ?", [kind.key()], |row| row.get(0),
         ).ok()
     }
 

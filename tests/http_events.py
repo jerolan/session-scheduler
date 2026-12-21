@@ -892,19 +892,28 @@ for line in sys.stdin:
             ids.append(reply['message_id'])
         return first['session_id'], ids
 
-    def test_last_read_survives_restart(self):
+    @contextmanager
+    def activity_across_restart(self, root, extra=None):
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0))
             port = sock.getsockname()[1]
+        with self.workspace_mcp(root, root, read_port=port, extra=extra) as (rpc, call):
+            rpc('tools/call', {'name': 'list_sessions'}, authenticated=False)
+            self.assertNotIn('last_read_at', self.desktop_snapshot(port))
+            self.assertEqual(call('list_sessions', {}), (False, []))
+            read = self.desktop_snapshot(port)['last_read_at']
+            self.assertRegex(read, r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}')
+            yield rpc, port
+            before = self.desktop_snapshot(port)
+        with self.workspace_mcp(root, root, read_port=port, extra=extra):
+            reopened = self.desktop_snapshot(port)
+            self.assertEqual(reopened['last_read_at'], read)
+            self.assertEqual(reopened.get('last_subscription_at'), before.get('last_subscription_at'))
+
+    def test_last_read_survives_restart(self):
         with tempfile.TemporaryDirectory() as root:
-            with self.workspace_mcp(root, root, read_port=port) as (rpc, call):
-                rpc('tools/call', {'name': 'list_sessions'}, authenticated=False)
-                self.assertNotIn('last_read_at', self.desktop_snapshot(port))
-                self.assertEqual(call('list_sessions', {}), (False, []))
-                read = self.desktop_snapshot(port)['last_read_at']
-                self.assertRegex(read, r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}')
-            with self.workspace_mcp(root, root, read_port=port):
-                self.assertEqual(self.desktop_snapshot(port)['last_read_at'], read)
+            with self.activity_across_restart(root) as (_, port):
+                self.assertNotIn('last_subscription_at', self.desktop_snapshot(port))
 
     def test_last_completion_subscription_and_read_survive_restart(self):
         with ExitStack() as cleanup:
@@ -916,25 +925,17 @@ for line in sys.stdin:
             cleanup.callback(receiver.shutdown)
             callback = f'http://127.0.0.1:{receiver.server_port}/callback'
             extra = dict(SESSION_SCHEDULER_CALLBACK_URL=callback, SESSION_SCHEDULER_TEST_LOOPBACK_CALLBACK='1')
-            with socket.socket() as sock:
-                sock.bind(('127.0.0.1', 0))
-                port = sock.getsockname()[1]
-            with self.workspace_mcp(root, root, read_port=port, extra=extra) as (rpc, call):
+            with self.activity_across_restart(root, extra) as (rpc, port):
                 delivery = dict(mode='webhook', url=callback, secret=SECRET)
                 params = dict(name='turn.completed', arguments={}, delivery=delivery)
                 rpc('events/subscribe', dict(params, name='question.asked'))
                 self.assertNotIn('last_subscription_at', self.desktop_snapshot(port))
-                self.assertEqual(call('list_sessions', {}), (False, []))
-                read = self.desktop_snapshot(port)['last_read_at']
                 subscription = rpc('events/subscribe', params)
                 self.assertTrue(subscription['id'])
                 accepted = self.desktop_snapshot(port)['last_subscription_at']
                 self.assertEqual(rpc('events/unsubscribe', params), {})
+                self.assertEqual(self.desktop_snapshot(port)['last_subscription_at'], accepted)
                 self.assertRegex(accepted, r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}')
-            with self.workspace_mcp(root, root, read_port=port, extra=extra):
-                reopened = self.desktop_snapshot(port)
-                self.assertEqual(reopened['last_read_at'], read)
-                self.assertEqual(reopened['last_subscription_at'], accepted)
 
     def desktop_rows(self, port):
         return self.desktop_snapshot(port)['sessions']
