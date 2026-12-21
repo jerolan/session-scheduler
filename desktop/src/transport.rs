@@ -18,6 +18,7 @@ pub struct Transport {
     pub workspace:String,
     pub scope:String,
     pub phase:String,
+    pub route_failed: bool,
     pub consent:Option<String>,
     pub verified:bool,
     pub receipt_changed:bool,
@@ -39,6 +40,7 @@ impl Transport {
     pub fn new(directory: PathBuf, port: u16, guard: u16, key: String) -> Self {
         let mut transport = Self {
             workspace:String::new(),scope:String::new(),phase:"local".into(),
+            route_failed: false,
             consent:None,verified:false,receipt_changed:false,authorized:false,destination:None,managed:false,
             directory,
             port,
@@ -167,7 +169,7 @@ impl Transport {
         self.phase="publishing".into();
         self.tunnel="Comprobando conexión";
         if self.launch().is_err() {
-            self.stop(); self.phase="failed".into();
+            self.stop(); self.route_failed=true; self.phase="failed".into();
             self.notice=Some("No arrancó el transporte. Revisa la instalación.");
         }
     }
@@ -181,7 +183,7 @@ impl Transport {
         let pending = json!({"revoked":true,"cleanup":config});
         if self.save_policy(&pending).is_err() {
             self.stop();
-            self.phase="failed".into();
+            self.route_failed=true; self.phase="failed".into();
             self.notice=Some("Transporte detenido. No se guardó la revocación. Reintenta antes de cerrar.");
             return;
         }
@@ -190,6 +192,7 @@ impl Transport {
         self.workspace.clear(); self.scope.clear();
         self.resource=None; self.destination=None; self.consent=None;
         self.authorized=false; self.verified=false;
+        self.route_failed = false;
         self.restore(&pending);
     }
 
@@ -335,6 +338,7 @@ impl Transport {
             }
         });
         self.events = Some(rx);
+        self.route_failed = false;
         if self.phase != "cleanup_pending" { self.tunnel = "Conectando…"; }
         Ok(())
     }
@@ -347,6 +351,14 @@ impl Transport {
         }.into()
     }
 
+    #[cfg(test)]
+    pub fn receive(&mut self, event: &str) {
+        let (tx, rx) = mpsc::channel();
+        self.events = Some(rx);
+        tx.send(event.into()).unwrap();
+        self.refresh();
+    }
+
     pub fn refresh(&mut self) {
         if self.phase == "cleanup_pending" { self.refresh_cleanup(); return; }
         if let Some(events) = &self.events {
@@ -354,9 +366,9 @@ impl Transport {
                 match event.as_str() {
                     "authorized" => {self.authorized=true; self.phase="verify".into(); self.consent=None; self.access="Autorizado · falta comprobar lectura";}
                     "read_verified" => {self.authorized=true;self.verified=true;self.phase="manage".into();self.access="Lectura MCP comprobada";}
-                    "verified" => {self.tunnel="HTTPS verificado";self.notice=None;self.phase = self.ready_phase();}
+                    "verified" => {self.route_failed=false;self.tunnel="HTTPS verificado";self.notice=None;self.phase = self.ready_phase();}
                     "tls_failed"|"auth_failed"|"wrong_ingress"|"unreachable"|"identity_missing" => {
-                        self.phase="failed".into();
+                        self.route_failed=true; self.phase="failed".into();
                         self.notice=Some(match event.as_str(){
                             "tls_failed"=>"Revisa el certificado TLS del proxy.",
                             "auth_failed"=>"El proxy no devuelve el desafío OAuth de Session Scheduler.",
@@ -388,9 +400,9 @@ impl Transport {
                     "oauth_challenge" => {
                         self.access = "OAuth solicitado · pendiente de autorización"
                     }
-                    "connected" => {self.tunnel = "Enlazado";self.phase = self.ready_phase();},
+                    "connected" => {self.route_failed=false;self.tunnel = "Enlazado";self.phase = self.ready_phase();},
                     "unsubscribed" => self.subscription = "Suscripción retirada",
-                    "disconnected" | "reconnecting" => { self.phase="failed".into(); self.tunnel = "Revisa la conexión del túnel"; },
+                    "disconnected" | "reconnecting" => { self.route_failed=true; self.phase="failed".into(); self.tunnel = "Revisa la conexión del túnel"; },
                     "denied" if self.mode == "secure" => {
                         self.access = "Acceso rechazado · revisa el bearer de Secure MCP Tunnel"
                     }
@@ -421,7 +433,7 @@ impl Transport {
             .is_some_and(|p| !matches!(p.try_wait(), Ok(None)))
         {
             self.stop();
-            self.phase="failed".into(); self.consent=None; self.verified=false; self.authorized=false;
+            self.route_failed=true; self.phase="failed".into(); self.consent=None; self.verified=false; self.authorized=false;
             self.tunnel = match self.mode {
                 "secure" => {
                     "Revisa los puertos y el cliente externo. Vuelve a pulsar Usar Secure MCP Tunnel."
@@ -430,7 +442,6 @@ impl Transport {
                 _ => "Revisa el almacén de credenciales y la red. Reintenta OpenTunnel.",
             };
             self.access = "Sin conexión";
-            self.resource = None;
             self.subscription = "Sin comprobar";
         }
     }
@@ -513,6 +524,22 @@ mod tests {
             transport.refresh();
             assert!(transport.notice.unwrap().contains(credential));
         }
+    }
+
+    #[test]
+    fn route_exit_preserves_url_until_replaced() {
+        let mut transport = test_transport();
+        transport.mode = "open";
+        transport.receive("url https://first.example/mcp");
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .arg("--list").stdout(Stdio::null()).spawn().unwrap();
+        child.wait().unwrap();
+        transport.process = Some(child);
+        transport.refresh();
+        assert!(transport.route_failed);
+        assert_eq!(transport.resource.as_deref(), Some("https://first.example/mcp"));
+        transport.receive("url https://next.example/mcp");
+        assert_eq!(transport.resource.as_deref(), Some("https://next.example/mcp"));
     }
 
     #[test]

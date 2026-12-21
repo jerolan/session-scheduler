@@ -427,7 +427,7 @@ fn route(state: &State, transport: &Transport) -> El {
     lines.push(line(format!("Túnel · {}", transport.tunnel)));
     let phase = match transport.phase.as_str() {
         "publishing" => Some("Comprobando la publicación"),
-        "failed" => Some("La comprobación de la ruta falló"),
+        _ if transport.route_failed => Some("La comprobación de la ruta falló"),
         "revoked" => Some("Acceso de Dot revocado"),
         _ => None,
     };
@@ -443,7 +443,7 @@ fn route(state: &State, transport: &Transport) -> El {
                 server.transport.retry();
             }
         }))
-    } else if published && transport.phase == "failed" {
+    } else if published && transport.route_failed {
         Some(button("dot-retry", "Reintentar ruta", false, |s| {
             if let Some(server) = s.server.as_mut() {
                 server.transport.retry();
@@ -478,6 +478,10 @@ fn mcp_url(transport: &Transport) -> El {
     }
 }
 
+fn needs_authorization_request(transport: &Transport) -> bool {
+    !transport.authorized && transport.consent.is_none()
+}
+
 fn dot(state: &State, transport: &Transport) -> El {
     let mut lines = vec![line(if transport.consent.is_some() {
         "Solicitud pendiente"
@@ -489,7 +493,7 @@ fn dot(state: &State, transport: &Transport) -> El {
     if let Some(message) = state.connections.feedback {
         lines.push(line(message).key("dot-action-feedback"));
     }
-    let action = (!transport.authorized && transport.consent.is_none()).then(|| {
+    let action = needs_authorization_request(transport).then(|| {
         button_face("dot-chatgpt", "Abrir ChatGPT", true).on_press(|_: &mut State, tx: &mut Tx| {
             let _ = tx.open_url("https://chatgpt.com/plugins");
         })
@@ -553,8 +557,7 @@ fn connection_rows(state: &State, transport: &Transport, rows: &mut Vec<El>) {
             line(format!("Alcance · {}", transport.scope)),
         ], None));
         rows.push(mcp_url(transport));
-        if !transport.authorized
-            && transport.consent.is_none()
+        if needs_authorization_request(transport)
             && let Some(destination) = &transport.destination
         {
             rows.push(setting("dot-target", "Destino MCP local", vec![line(destination.clone())],
@@ -654,12 +657,17 @@ mod tests {
     }
 
     #[test]
-    fn retry_only_on_route_failure() {
+    fn retry_survives_authorization_until_route_recovers() {
         let (state, mut transport) = connection();
-        for phase in ["publishing", "authorize", "verify", "manage", "failed"] {
-            transport.phase = phase.into();
+        for (event, retry) in [
+            ("verified", false), ("tls_failed", true), ("authorized", true),
+            ("read_verified", true), ("revoked", true), ("accepted", true),
+            ("verified", false), ("disconnected", true), ("connected", false),
+        ] {
+            transport.receive(event);
             let row = labels(&route(&state, &transport));
-            assert_eq!(row.contains(&"Reintentar ruta".into()), phase == "failed", "{phase}");
+            assert_eq!(row.contains(&"Reintentar ruta".into()), retry, "{event}");
+            assert_eq!(row.contains(&"La comprobación de la ruta falló".into()), retry, "{event}");
             assert!(!row.contains(&"Conectar Dot".into()));
         }
     }
