@@ -146,6 +146,11 @@ for line in sys.stdin:
             texts = []
             while True:
                 control = json.loads(sys.stdin.readline())
+                if control['method'] == 'turn/interrupt':
+                    assert control['params'] == dict(threadId=thread['id'],turnId='native-turn')
+                    send(id=control['id'],result={})
+                    send(method='turn/completed',params=dict(threadId=thread['id'],turn=dict(id='native-turn',status='interrupted')))
+                    sys.exit(0)
                 assert control['method'] == 'turn/steer'
                 text = control['params']['input'][0]['text']
                 assert control['params'] == dict(threadId=thread['id'], expectedTurnId='native-turn', input=[dict(type='text',text=text)])

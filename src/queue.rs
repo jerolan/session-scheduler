@@ -97,10 +97,17 @@ pub fn restart(state: &State, row: &mut Value, args: &Value, grant: &Value) -> V
     }
     let id = row["session_id"].as_str().unwrap();
     let tid = row["turn_id"].as_str().unwrap();
-    let Some(slot) = state.cancel_writers.lock().unwrap().get(id).cloned() else {
+    if row["native_adapter"] == true {
+        let sent = match row["agent"].as_str() {
+            Some("codex") => codex::interrupt(tid),
+            _ => false,
+        };
+        if !sent { return result(json!({"status":"turn_not_ready"}), true); }
+    } else if let Some(slot) = state.cancel_writers.lock().unwrap().get(id).cloned() {
+        schedule_cancel(slot, state.sessions.clone(), id.to_owned(), tid.to_owned());
+    } else {
         return result(json!({"status":"turn_not_ready"}), true);
     };
-    schedule_cancel(slot, state.sessions.clone(), id.to_owned(), tid.to_owned());
     row["status"] = json!("cancelling");
     let next = Uuid::new_v4();
     let receipt = json!({"delivery":"restarted","session_id":row["session_id"],"message_id":next,"turn_id":next});

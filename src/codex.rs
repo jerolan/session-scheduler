@@ -32,6 +32,17 @@ impl Drop for Lease<'_> {
     fn drop(&mut self) { ACTIVE.lock().unwrap().remove(self.0); }
 }
 
+pub(crate) fn interrupt(tid: &str) -> bool {
+    let (writer, request) = {
+        let active = ACTIVE.lock().unwrap();
+        let Some(live) = active.get(tid) else { return false };
+        (live.writer.clone(), json!({"id":5,"method":"turn/interrupt","params":{
+            "threadId":live.thread,"turnId":live.turn}}))
+    };
+    let sent = writeln!(writer.lock().unwrap(), "{request}").is_ok();
+    sent
+}
+
 // Only a matching acknowledgement on the original writer proves delivery.
 pub(crate) fn steer(tid: &str, text: &Value) -> Result<(), &'static str> {
     let id = uuid::Uuid::new_v4().to_string();
