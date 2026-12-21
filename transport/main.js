@@ -4,8 +4,23 @@ import { readFile } from 'node:fs/promises'
 import { join, dirname, basename } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
-import { AsyncEntry } from '@napi-rs/keyring'
-import { start, cleanupRevocation, credentialName, oauth, openIssuer } from './service.js'
+
+async function fail(status) {
+  await new Promise(resolve=>process.stdout.write(status+'\n',resolve))
+  process.exit(1)
+}
+
+function startupFailure(error) {
+  return ['ERR_MODULE_NOT_FOUND','MODULE_NOT_FOUND','ERR_DLOPEN_FAILED'].includes(error?.code)
+    ? 'package_missing' : 'configuration_failed'
+}
+
+async function dependency(module) {
+  try { return await import(module) }
+  catch { return fail('package_missing') }
+}
+const { AsyncEntry } = await dependency('@napi-rs/keyring')
+const { start, cleanupRevocation, credentialName, oauth, openIssuer } = await dependency('./service.js')
 
 const account = (directory, name) => createHash('sha256').update(directory).digest('hex')+'-'+name
 if (process.argv[2] === '--entry') {
@@ -92,15 +107,14 @@ function run() {
         await service.closed
         process.exit(1)
       }
-    } catch {
+    } catch (error) {
       if (cleaning) {
         console.log('cleanup_failed')
         input.close()
         process.stdin.pause()
         process.exitCode = 1
       } else {
-        console.log('configuration_failed')
-        process.exit(1)
+        await fail(startupFailure(error))
       }
     }
   })

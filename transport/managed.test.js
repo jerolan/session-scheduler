@@ -61,7 +61,9 @@ test('revoked Secure cleanup resumes after transport startup and core cleanup fa
   const blocker=createServer((req,res)=>res.writeHead(418).end())
   await new Promise(resolve=>blocker.listen(ingress,'127.0.0.1',resolve))
   t.after(()=>blocker.close())
-  await assert.rejects(start(args,config,vault,()=>{}),{code:'EADDRINUSE'})
+  const failures=[]
+  await assert.rejects(start(args,config,vault,status=>failures.push(status)),{code:'EADDRINUSE'})
+  assert.deepEqual(failures,['port_in_use'])
   await assert.rejects(()=>cleanupRevocation(args,config,vault),/Core did not confirm/)
   assert.equal(revoked,undefined)
   assert.equal(secrets.get('grant-'+generation),grant)
@@ -273,4 +275,22 @@ test('expiry retries publication before reporting revocation', async t => {
   } finally {
     clock.reset()
   }
+})
+
+test('managed startup reports a locked credential store before opening ingress', async()=>{
+  const reports=[]
+  const vault=()=>({getPassword:async()=>{ throw Error('locked') }})
+  const config={generation,platformWorkspace:'Trial',port:49211,readyPort:49212}
+  await assert.rejects(start({mode:'secure'},config,vault,status=>reports.push(status)))
+  assert.deepEqual(reports,['credential_required'])
+})
+
+test('OpenTunnel with a saved profile but no key reports missing credentials',async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'connection-'))
+  t.after(()=>rm(directory,{recursive:true,force:true}))
+  await writeFile(join(directory,'tunnel.enc'),'saved')
+  const reports=[]
+  const vault=()=>({getPassword:async()=>null})
+  await assert.rejects(start({mode:'open',directory},{generation},vault,status=>reports.push(status)))
+  assert.deepEqual(reports,['credential_required'])
 })

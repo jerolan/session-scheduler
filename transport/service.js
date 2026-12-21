@@ -2,7 +2,7 @@ import { createHmac, createHash, randomBytes, timingSafeEqual } from 'node:crypt
 import { readFile, writeFile, rename } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
-import { identityStore } from './profile.js'
+import { CredentialError, identityStore } from './profile.js'
 import { authorized, ingress, grantLifetime } from './ingress.js'
 
 
@@ -138,7 +138,32 @@ export async function cleanupRevocation({directory,port,key}, config, vault) {
   if (id != null) await grantEntry.deletePassword()
 }
 
-export async function start({directory,mode,port,key,guardPort,trialResource}, config, vault, report, create) {
+export async function start(args, config, vault, report, create) {
+  // Distinguish keyring failures from network errors without exposing native errors.
+  const credentials = name => {
+    let entry
+    const call = async (method,...args) => {
+      try {
+        entry ??= vault(name)
+        return await entry[method](...args)
+      }
+      catch { throw new CredentialError() }
+    }
+    return {
+      getPassword:()=>call('getPassword'),
+      setPassword:value=>call('setPassword',value),
+      deletePassword:()=>call('deletePassword'),
+    }
+  }
+  try { return await startService(args,config,credentials,report,create) }
+  catch (error) {
+    if (error instanceof CredentialError) report('credential_required')
+    if (error?.code === 'EADDRINUSE') report('port_in_use')
+    throw error
+  }
+}
+
+async function startService({directory,mode,port,key,guardPort,trialResource}, config, vault, report, create) {
   if (!config || !['open','https','secure'].includes(mode)) throw Error()
   const managed = /^[a-f0-9]{32}$/.test(config.generation ?? '')
   const generation = config.generation
