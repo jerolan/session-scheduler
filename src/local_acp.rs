@@ -257,21 +257,21 @@ impl Client {
         }
     }
 
-    pub fn prompt(&mut self, text: &str, dispatched: &mut bool) -> Result<String> {
+    pub fn prompt(&mut self, text: &str, dispatched: &mut bool, permission: impl FnMut(&Value) -> Option<Value>) -> Result<String> {
         if text.len() > MAX_PROMPT {
             return Err("ACP prompt is too large");
         }
         if !self.alive() {
             return Err(DISCONNECTED);
         }
-        let result = self.run_prompt(text, dispatched);
+        let result = self.run_prompt(text, dispatched, permission);
         if result.is_err() {
             self.wire.close();
         }
         result
     }
 
-    fn run_prompt(&mut self, text: &str, dispatched: &mut bool) -> Result<String> {
+    fn run_prompt(&mut self, text: &str, dispatched: &mut bool, mut permission: impl FnMut(&Value) -> Option<Value>) -> Result<String> {
         let deadline = Instant::now() + PROMPT_TIMEOUT;
         let id = self.wire.request("session/prompt", json!({
             "sessionId":self.session_id, "prompt":[{"type":"text", "text":text}]
@@ -309,7 +309,7 @@ impl Client {
                         _ => self.metadata_update(update)?,
                     }
                 }
-                event if !acknowledged => {
+                event @ Incoming::Response(_) if !acknowledged => {
                     let result = response(event, id)?;
                     acknowledged = true;
                     if self.protocol == Protocol::V1 {
@@ -317,6 +317,16 @@ impl Client {
                         ended = true;
                     } else if result.get("stopReason").is_some() {
                         return Err(AMBIGUOUS);
+                    }
+                }
+                Incoming::Permission(frame) => {
+                    let params = &frame["params"];
+                    let outcome = if params["sessionId"] == self.session_id {
+                        permission(params)
+                    } else { Some(json!({"outcome":"cancelled"})) };
+                    if let Some(outcome) = outcome {
+                        send(self.wire.outgoing.as_ref().ok_or(DISCONNECTED)?,
+                             json!({"jsonrpc":"2.0","id":frame["id"],"result":{"outcome":outcome}}))?;
                     }
                 }
                 Incoming::Question => return Err("ACP user interaction is unsupported"),
@@ -366,7 +376,7 @@ impl Client {
                 Err(TryRecvError::Disconnected) => return Err(DISCONNECTED),
                 Ok(Err(error)) => return Err(error),
                 Ok(Ok(Incoming::Question)) => return Err("ACP user interaction is unsupported"),
-                Ok(Ok(Incoming::Response(_))) => return Err(AMBIGUOUS),
+                Ok(Ok(Incoming::Response(_) | Incoming::Permission(_))) => return Err(AMBIGUOUS),
             }
         }
         Err(AMBIGUOUS)
@@ -539,6 +549,7 @@ impl Drop for Wire {
 }
 
 enum Incoming {
+    Permission(Value),
     Response(Value),
     Update(Value),
     Question,
@@ -573,11 +584,11 @@ fn read_frames(stdout: ChildStdout, incoming: &SyncSender<Result<Incoming>>, out
                 if !(id.is_string() || id.is_i64() || id.is_u64()) {
                     return Err(INVALID);
                 }
-                let reply = if method == "session/request_permission" {
-                    json!({"jsonrpc":"2.0", "id":id, "result":{"outcome":{"outcome":"cancelled"}}})
-                } else {
-                    json!({"jsonrpc":"2.0", "id":id, "error":{"code":-32601, "message":"Method not found"}})
-                };
+                if method == "session/request_permission" {
+                    incoming.send(Ok(Incoming::Permission(frame))).map_err(|_| DISCONNECTED)?;
+                    continue;
+                }
+                let reply = json!({"jsonrpc":"2.0", "id":id, "error":{"code":-32601, "message":"Method not found"}});
                 send(outgoing, reply)?;
                 if matches!(method, "elicitation/create" | "session/elicitation" | "_session/elicitation") {
                     incoming.send(Ok(Incoming::Question)).map_err(|_| DISCONNECTED)?;
@@ -748,7 +759,7 @@ for line in sys.stdin: pass
             assert!(client.set_model("approve-all").is_err());
             client.set_model("family/other").unwrap();
             assert_eq!(client.info()["model"], "family/other");
-            assert_eq!(client.prompt("Hello", &mut false).unwrap(), "Hello back");
+            assert_eq!(client.prompt("Hello", &mut false, |_| None).unwrap(), "Hello back");
             assert!(client.alive());
         }
     }
@@ -777,7 +788,7 @@ for line in sys.stdin: pass
         for (version, ending) in [("2", "foreign"), ("2", "cancelled"), ("1", "duplicate")] {
             let mut client = peer(version, ending);
             client.set_model("family/other").unwrap();
-            assert!(client.prompt("Hello", &mut false).is_err());
+            assert!(client.prompt("Hello", &mut false, |_| None).is_err());
             assert!(!client.alive());
         }
     }

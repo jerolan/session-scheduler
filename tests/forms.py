@@ -21,6 +21,10 @@ class OpenCode(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(json.dumps({"data": value}).encode())
 
+    def do_PATCH(self):
+        self.server.session.update(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+        self.data(self.server.session)
+
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         server = self.server
@@ -30,6 +34,7 @@ class OpenCode(BaseHTTPRequestHandler):
             server.path = "/api/session/" + body["id"]
             self.data(body)
         elif self.path == server.path + "/prompt":
+            server.at_prompt = server.session.get("permissions")
             server.message = body["id"]
             if server.lose_ack:
                 self.close_connection = True
@@ -92,6 +97,37 @@ class Forms(unittest.TestCase):
                 return row
             time.sleep(.05)
         self.fail(row)
+
+    def test_opencode_runtime_modes(self):
+        with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(('127.0.0.1', 0), OpenCode) as server:
+            state = Path(root, 'state')
+            state.mkdir(mode=0o700)
+            server.posts, server.polls = [], 0
+            server.watermark = server.lose_ack = False
+            server.state = dict(status='answered')
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.shutdown)
+            env = dict(SESSION_SCHEDULER_V2_URL=f'http://127.0.0.1:{server.server_port}',
+                       SESSION_SCHEDULER_V2_PASSWORD='test', SESSION_SCHEDULER_RUNTIME_MODE_CEILING='full-access')
+            with self.workspace_mcp(state, root, extra=env) as (_, call):
+                args = dict(agent='opencode', workspace=root, prompt='edit', runtimeMode='auto', request_id='first')
+                error, ids = call('delegate', args)
+                self.assertFalse(error, ids)
+                self.assertEqual(ids['runtimeMode'], 'supervised')
+                for mode, edit in [('auto', 'ask'), ('full-access', 'allow'), ('supervised', 'ask'), ('auto-accept-edits', 'allow')]:
+                    if mode != 'auto':
+                        error, ids = call('follow_up', dict(session_id=ids['session_id'], prompt='again', runtimeMode=mode))
+                        self.assertFalse(error, ids)
+                        self.assertEqual(ids['runtimeMode'], mode)
+                    for _ in range(100):
+                        row = call('inspect_session', ids)[1]
+                        if row['status'] == 'completed': break
+                        time.sleep(.02)
+                    self.assertEqual(row['status'], 'completed', row)
+                    self.assertEqual(row['runtimeMode'], ids['runtimeMode'])
+                    expected = {'*':'allow'} if mode == 'full-access' else {'shell':'ask', 'edit':edit, 'external_directory':'ask'}
+                    self.assertEqual(server.at_prompt, [dict(action=k, resource='*', effect=v) for k,v in expected.items()])
+                self.assertEqual(call('delegate', args)[1]['runtimeMode'], 'supervised')
 
     def test_reply_after_restart(self):
         self.exercise_question(None)
@@ -188,7 +224,7 @@ class Forms(unittest.TestCase):
                 self.assertTrue(call('answer_question', reply)[0])
             with sqlite3.connect(state / "registry" / "sessions.sqlite") as db:
                 saved = json.loads(db.execute("SELECT metadata FROM sessions").fetchone()[0])
-                self.assertEqual(saved["requests"]["start"], dict(turn_id=ids["turn_id"], follow=False, runtimeMode="supervised"))
+                self.assertEqual(saved["requests"]["start"], dict(turn_id=ids["turn_id"], follow=False, runtimeMode="supervised", appliedMode="supervised"))
             if native_status:
                 server.state = dict(status=native_status)
             with self.workspace_mcp(state, "", extra=env) as (_, call):

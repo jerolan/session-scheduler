@@ -1,4 +1,6 @@
 #![cfg(unix)]
+#[path = "../src/mode.rs"]
+mod mode;
 #[path = "../src/codex.rs"]
 mod codex;
 use serde_json::json;
@@ -10,7 +12,7 @@ fn run(
     expected: &serde_json::Value,
     emit: impl FnMut(serde_json::Value) -> bool,
 ) -> Result<String, String> {
-    codex::prepare(workspace, native, expected, |head| head == "finished")?.send(prompt, emit)
+    codex::prepare(workspace, native, expected, None, |head| head == "finished")?.send(prompt, mode::RuntimeMode::Supervised, emit)
 }
 
 fn fixture() -> std::path::PathBuf {

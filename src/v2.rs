@@ -36,6 +36,20 @@ pub(crate) fn configured() -> bool {
     settings().is_some()
 }
 
+use crate::mode::RuntimeMode;
+
+fn rules(mode: RuntimeMode) -> Value {
+    if mode == RuntimeMode::FullAccess {
+        return json!([{"action":"*","resource":"*","effect":"allow"}]);
+    }
+    let edit = if mode == RuntimeMode::AutoAcceptEdits { "allow" } else { "ask" };
+    json!([
+        {"action":"shell","resource":"*","effect":"ask"},
+        {"action":"edit","resource":"*","effect":edit},
+        {"action":"external_directory","resource":"*","effect":"ask"}
+    ])
+}
+
 impl Api {
     pub(crate) fn new() -> Result<Self, String> {
         let (base, password) = settings().ok_or(INVALID)?;
@@ -57,11 +71,13 @@ impl Api {
         path: &str,
         body: Option<Value>,
     ) -> Result<reqwest::blocking::Response, String> {
+        self.request_with_method(path, body, false)
+    }
+
+    fn request_with_method(&self, path: &str, body: Option<Value>, patch: bool) -> Result<reqwest::blocking::Response, String> {
         let url = self.base.join(path).map_err(|_| INVALID)?;
         let request = match body {
-            Some(v) => self
-                .client
-                .post(url)
+            Some(v) => (if patch { self.client.patch(url) } else { self.client.post(url) })
                 .header("Content-Type", "application/json")
                 .body(v.to_string()),
             None => self.client.get(url),
@@ -92,6 +108,7 @@ impl Api {
         workspace: &Path,
         native: Option<&str>,
         turn: &str,
+        mode: RuntimeMode,
     ) -> Result<String, String> {
         let directory = workspace.to_str().ok_or(INVALID)?;
         #[cfg(windows)]
@@ -111,7 +128,7 @@ impl Api {
         } else {
             self.data(
                 "/api/session",
-                Some(json!({"id":id,"location":{"directory":directory}})),
+                Some(json!({"id":id,"location":{"directory":directory},"permissions":rules(mode)})),
             )?
         };
         if info["id"] != id
@@ -129,13 +146,18 @@ pub(crate) fn run(
     native: Option<&str>,
     prompt: &str,
     turn_id: &str,
+    mode: RuntimeMode,
     mut emit: impl FnMut(Value) -> bool,
 ) -> Result<String, String> {
     let api = Api::new()?;
-    let session = api.session(workspace, native, turn_id)?;
+    let session = api.session(workspace, native, turn_id, mode)?;
     let message = format!("msg_{turn_id}");
     if !emit(json!({"native_session_id":session,"native_message_id":message})) {
         return Err(CANCELLED.into());
+    }
+    if native.is_some() {
+        api.request_with_method(&format!("/api/session/{session}"), Some(json!({"permissions":rules(mode)})), true)
+            .map_err(|_| INVALID)?;
     }
     let ack = api.data(
         &format!("/api/session/{session}/prompt"),
@@ -155,7 +177,7 @@ pub(crate) fn resume(
     emit: impl FnMut(Value) -> bool,
 ) -> Result<String, String> {
     let api = Api::new()?;
-    let session = api.session(workspace, Some(native), turn_id)?;
+    let session = api.session(workspace, Some(native), turn_id, RuntimeMode::Supervised)?;
     api.follow(&session, &format!("msg_{turn_id}"), question, emit)
 }
 

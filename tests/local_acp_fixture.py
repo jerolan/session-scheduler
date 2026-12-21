@@ -80,6 +80,18 @@ for line in sys.stdin:
             break
         if prompt == 'hold turn':
             wait_for_release()
+        if prompt.startswith('edit '):
+            send(id=80, method='session/request_permission', params=dict(
+                sessionId=session, toolCall=dict(toolCallId='edit', title='Edit', kind='edit',
+                                                locations=[dict(path=str(workspace / prompt[5:]))]),
+                options=[dict(optionId='persistent', name='Allow always', kind='allow_always')] if prompt == 'edit always' else [
+                         dict(optionId='reject', name='Reject', kind='reject_once'),
+                         dict(optionId='persistent', name='Allow always', kind='allow_always'),
+                         dict(optionId='allow', name='Allow', kind='allow_once')]))
+            if prompt.endswith('wait'):
+                wait_for_release()
+            else:
+                record(json.loads(sys.stdin.readline()))
         if prompt == 'request permission':
             send(id=79, method='session/request_permission', params=dict(
                 sessionId=session, toolCall=dict(toolCallId='fixture-permission', title='Permission'),

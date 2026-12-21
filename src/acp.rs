@@ -341,7 +341,16 @@ impl Connection {
     pub(super) fn response(
         &mut self,
         request_id: &Value,
+        on_update: impl FnMut(&Value),
+    ) -> io::Result<Option<Value>> {
+        self.response_with_permissions(request_id, on_update, |_| Some(json!({"outcome":"cancelled"})))
+    }
+
+    fn response_with_permissions(
+        &mut self,
+        request_id: &Value,
         mut on_update: impl FnMut(&Value),
+        mut permission: impl FnMut(&Value) -> Option<Value>,
     ) -> io::Result<Option<Value>> {
         loop {
             let line = match self.deadline {
@@ -372,7 +381,8 @@ impl Connection {
                     on_update(&message["params"]);
                 } else if let Some(id) = message.get("id") {
                     let reply = if method == "session/request_permission" {
-                        json!({"jsonrpc":"2.0","id":id,"result":{"outcome":{"outcome":"cancelled"}}})
+                        let Some(outcome) = permission(&message["params"]) else { continue; };
+                        json!({"jsonrpc":"2.0","id":id,"result":{"outcome":outcome}})
                     } else {
                         json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not supported"}})
                     };
@@ -758,12 +768,21 @@ impl AcpJob {
             acp_id,
             &connection.input,
         );
-        let response = connection.response(&json!(turn.id), |params| {
+        let mode = self.sessions.lock().unwrap()[&self.id]["runtimeMode"].clone();
+        let response = connection.response_with_permissions(&json!(turn.id), |params| {
             if params["sessionId"] == acp_id {
                 self.record_update(&params["update"]);
             }
-        })?;
-        response
+        }, |params| {
+            if params["sessionId"] != acp_id { return Some(json!({"outcome":"cancelled"})); }
+            let outcome = crate::local::permission(&mode, &self.workspace, params);
+            if outcome.is_none() {
+                update(&self.sessions, &self.id, |row| row["permission_pending"] = json!(true));
+            }
+            outcome
+        });
+        update(&self.sessions, &self.id, |row| row["permission_pending"] = json!(false));
+        response?
             .map(|response| {
                 response["stopReason"]
                     .as_str()

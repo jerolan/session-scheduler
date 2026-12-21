@@ -1,14 +1,7 @@
 use super::*;
 use std::sync::LazyLock;
 
-#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
-#[serde(rename_all = "kebab-case")]
-pub enum RuntimeMode {
-    Supervised,
-    AutoAcceptEdits,
-    Auto,
-    FullAccess,
-}
+use crate::mode::RuntimeMode;
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 pub enum Ceiling {

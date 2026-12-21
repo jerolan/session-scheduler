@@ -192,6 +192,7 @@ pub(crate) fn prepare(
     workspace: &Path,
     native: Option<&str>,
     expected: &Value,
+    previous_mode: Option<crate::mode::RuntimeMode>,
     authorized: impl Fn(&str) -> bool,
 ) -> Result<Ready, String> {
     let mut server = Server::open(workspace)?;
@@ -210,19 +211,46 @@ pub(crate) fn prepare(
         .to_owned();
     let snapshot = settings(&reply)?;
     if native.is_some() && expected != &snapshot {
-        return Err("codex_settings_changed".into());
+        // Some app-server versions restore the last turn's overrides. Others
+        // retain the configured sandbox/profile and restore just the reviewer.
+        let mode = previous_mode.ok_or("codex_settings_changed")?;
+        let policy = turn_policy(mode);
+        let mut restored = expected.clone();
+        restored["approvalPolicy"] = policy["approvalPolicy"].clone();
+        restored["approvalsReviewer"] = policy["approvalsReviewer"].clone();
+        if restored != snapshot {
+            restored["sandbox"] = policy["sandboxPolicy"].clone();
+            restored["activePermissionProfile"] = Value::Null;
+            if restored != snapshot {
+                return Err("codex_settings_changed".into());
+            }
+        }
     }
     Ok(Ready {
         server,
         thread,
-        snapshot,
+        snapshot: if native.is_some() { expected.clone() } else { snapshot },
     })
+}
+
+fn turn_policy(mode: crate::mode::RuntimeMode) -> Value {
+    use crate::mode::RuntimeMode::*;
+    let workspace = json!({"type":"workspaceWrite","writableRoots":[],"networkAccess":false,
+                           "excludeSlashTmp":false,"excludeTmpdirEnvVar":false});
+    let (sandbox, approval, reviewer) = match mode {
+        Supervised => (json!({"type":"readOnly","networkAccess":false}), "untrusted", "user"),
+        AutoAcceptEdits => (workspace, "on-request", "user"),
+        Auto => (workspace, "on-request", "auto_review"),
+        FullAccess => (json!({"type":"dangerFullAccess"}), "never", "user"),
+    };
+    json!({"sandboxPolicy":sandbox,"approvalPolicy":approval,"approvalsReviewer":reviewer})
 }
 
 impl Ready {
     pub(crate) fn send(
         mut self,
         prompt: &str,
+        mode: crate::mode::RuntimeMode,
         mut emit: impl FnMut(Value) -> bool,
     ) -> Result<String, String> {
         let thread = &self.thread;
@@ -230,11 +258,10 @@ impl Ready {
         if !emit(json!({"native_session_id":thread,"native_settings":snapshot})) {
             return Err("codex_cancelled".into());
         }
-        let started = self.server.call(
-            4,
-            "turn/start",
-            json!({"threadId":thread,"input":[{"type":"text","text":prompt}]}),
-        )?;
+        let mut params = turn_policy(mode);
+        params["threadId"] = json!(thread);
+        params["input"] = json!([{"type":"text","text":prompt}]);
+        let started = self.server.call(4, "turn/start", params)?;
         let turn = started["turn"]["id"].as_str().ok_or(RECOVER)?;
         if !emit(json!({"native_run_id":turn})) {
             return Err(RECOVER.into());

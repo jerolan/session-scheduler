@@ -151,7 +151,7 @@ pub(crate) fn answer(row: &Value, args: &Value) -> Result<Value, String> {
         return Err("invalid_answer".into());
     }
     let api = Api::new()?;
-    api.session(workspace, Some(session), "")?;
+    api.session(workspace, Some(session), "", crate::mode::RuntimeMode::Supervised)?;
     let form = detail(&api, session, id)?;
     if form["state"]["status"] != "pending" || question(&form).as_ref() != Some(&q) {
         return Err(RECOVER.into());

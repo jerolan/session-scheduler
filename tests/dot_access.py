@@ -3,6 +3,23 @@ from pathlib import Path
 import http_events
 
 class DotAccess(unittest.TestCase):
+    def test_legacy_acp_applies_mode_per_turn(self):
+        self.policy.write_text('{"runtimeModeCeiling":"full-access"}')
+        self.registry.write_text(json.dumps(self.projects))
+        with self.workspace_mcp(self.state, '', extra=self.extra) as (_,call):
+            error,ids = call('delegate',dict(workspace=self.projects[0]['path'],prompt='permit',runtimeMode='full-access'))
+            self.assertFalse(error, ids)
+            self.assertEqual(ids['runtimeMode'], 'full-access')
+            row = http_events.HttpEvents.workspace_session(self,call,ids,'completed')
+            self.assertEqual(row['runtimeMode'], 'full-access')
+            error,ids = call('follow_up',dict(ids,prompt='permission',runtimeMode='auto'))
+            self.assertFalse(error, ids)
+            self.assertEqual(ids['runtimeMode'], 'supervised')
+            self.assertEqual(http_events.HttpEvents.workspace_session(self,call,ids,'completed')['runtimeMode'],'supervised')
+
+        with self.workspace_mcp(self.state, '', extra=self.extra) as (_,call):
+            self.assertEqual(call('inspect_session',ids)[1]['runtimeMode'], 'supervised')
+
     def test_expired_grant_blocks_core_even_before_transport_cleanup(self):
         with self.workspace_mcp(self.state, '', extra=self.extra) as (rpc,_):
             for mode in ['open','https','secure']:

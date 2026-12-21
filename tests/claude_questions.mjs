@@ -18,7 +18,7 @@ const cli=resolve(process.argv[fixture?4:3])
 const env={PATH:process.env.PATH,SystemRoot:process.env.SystemRoot,COMSPEC:process.env.COMSPEC,
   HOME:root,USERPROFILE:root,APPDATA:root,LOCALAPPDATA:root,TEMP:root,TMP:root,TMPDIR:root,
   CLAUDE_CONFIG_DIR:root,CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1',
-  SESSION_SCHEDULER_CLAUDE_COMMAND:cli,SESSION_SCHEDULER_RUNTIME_MODE_CEILING:'supervised',SESSION_SCHEDULER_STATE_DIR:root}
+  SESSION_SCHEDULER_CLAUDE_COMMAND:cli,SESSION_SCHEDULER_RUNTIME_MODE_CEILING:fixture?'full-access':'supervised',SESSION_SCHEDULER_STATE_DIR:root}
 if(fixture)env.FIXTURE_NODE=process.execPath
 if(login){
   assert.ok(!fixture)
@@ -93,6 +93,11 @@ try{
     const final=await wait(next,r=>r.status==='completed')
     assert.equal(final.native_session_id,row.native_session_id)
     assert.equal(final.messages.length,8)
+    for(const [runtimeMode,permission] of [['auto-accept-edits','acceptEdits'],['auto','auto'],['full-access','bypassPermissions']]){
+      const turn=await call('follow_up',{runtimeMode,session_id:ids.session_id,prompt:permission})
+      assert.equal(turn.runtimeMode,runtimeMode)
+      assert.equal((await wait(turn,r=>r.status==='completed')).result,permission)
+    }
     console.log({root,...ids,native:done.native_session_id,request:done.question.id,status:done.status,continued:next.turn_id})
   }
 }finally{child.stdin.end()}

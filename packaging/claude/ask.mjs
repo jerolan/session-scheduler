@@ -16,11 +16,13 @@ function cancel(){
   resolve(deny)
   send({type:'cancelled',id})
 }
-async function run({session, resume, executable, prompt}){
+async function run({session, resume, executable, prompt, permissionMode}){
   const options={
     ...(resume?{resume:session}:{sessionId:session}),
     pathToClaudeCodeExecutable:executable, cwd:process.cwd(),
-    abortController:controller, tools:['AskUserQuestion'],
+    abortController:controller, permissionMode,
+    allowDangerouslySkipPermissions:permissionMode==='bypassPermissions',
+    tools:['AskUserQuestion','Read','Glob','Grep','Edit','Write','Bash'],
     strictMcpConfig:true, disallowedTools:['mcp__*'],
     extraArgs:{'disable-slash-commands':null},
     canUseTool(name,{questions},ctx){

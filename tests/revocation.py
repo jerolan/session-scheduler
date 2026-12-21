@@ -30,7 +30,7 @@ class Revocation(unittest.TestCase):
                 (workspace / 'release-turn').touch()
                 code, _, recipient, event, signed = receiver.attempts.get(timeout=5)
                 self.assertEqual((code, recipient, signed), (200, sub['id'], True))
-                self.assertEqual(event['data'], dict(ids, reason='end_turn'))
+                self.assertEqual(event['data'], dict(http_events.turn_ref(ids), reason='end_turn'))
                 self.assertFalse(call('archive_session',ids)[0])
                 self.assertTrue(call('inspect_session',ids)[1]['archived'])
 
@@ -44,7 +44,7 @@ class Revocation(unittest.TestCase):
                 _, ids = call('delegate', {'workspace': str(workspace), 'prompt': 'hello'})
                 code, event_id, recipient, event, signed = receiver.attempts.get(timeout=5)
                 self.assertEqual((code, recipient, signed), (200, first['id'], True))
-                self.assertEqual(event['data'], dict(ids, reason='end_turn'))
+                self.assertEqual(event['data'], dict(http_events.turn_ref(ids), reason='end_turn'))
                 self.assertNotIn('receipt', request('/sessions', reader=True)[1])
                 _, unrelated = call('delegate', {'workspace': str(workspace), 'prompt': 'hold_turn'})
                 error, newer = call('follow_up', {'session_id': ids['session_id'], 'prompt': 'hold_turn'})
@@ -67,11 +67,11 @@ class Revocation(unittest.TestCase):
                 self.assertEqual(current['turn_id'], newer['turn_id'])
                 self.assertTrue(confirm(session_id, event_id, grant))
                 self.assertFalse(confirm(session_id, event_id, grant))
-                self.assertEqual(request('/sessions', reader=True)[1]['receipt'], dict(ids, event_id=event_id))
+                self.assertEqual(request('/sessions', reader=True)[1]['receipt'], dict(http_events.turn_ref(ids), event_id=event_id))
 
             with start():
                 snapshot = request('/sessions', reader=True)[1]
-                self.assertEqual(snapshot['receipt'], dict(ids, event_id=event_id))
+                self.assertEqual(snapshot['receipt'], dict(http_events.turn_ref(ids), event_id=event_id))
                 self.assertEqual(snapshot['confirmed_event'], event_id)
 
     def test_core_only_revocation_discards_just_one_grant_and_survives_restart(self):
@@ -109,12 +109,12 @@ class Revocation(unittest.TestCase):
             receiver.recovered.set()
             with start() as (rpc, call):
                 status, _, recipient, event, _ = receiver.attempts.get(timeout=5)
-                self.assertEqual((status, recipient, event['data']), (200, retained['id'], dict(ids, reason='end_turn')))
+                self.assertEqual((status, recipient, event['data']), (200, retained['id'], dict(http_events.turn_ref(ids), reason='end_turn')))
                 with self.assertRaisesRegex(KeyError, 'result'):
                     rpc('events/subscribe', dict(subscription, _schedulerGrant=grant))
                 _, fresh = call('delegate', {'workspace': str(workspace), 'prompt': 'fresh'})
                 _, _, recipient, event, _ = receiver.attempts.get(timeout=5)
-                self.assertEqual((recipient, event['data']), (retained['id'], dict(fresh, reason='end_turn')))
+                self.assertEqual((recipient, event['data']), (retained['id'], dict(http_events.turn_ref(fresh), reason='end_turn')))
                 self.assertEqual(self.workspace_session(call, fresh, 'completed')['turn_id'], fresh['turn_id'])
                 with self.assertRaises(queue.Empty):
                     receiver.attempts.get(timeout=1.2)
@@ -253,7 +253,7 @@ class Revocation(unittest.TestCase):
             self.assertTrue(signed)
             self.assertEqual((actual, recipient), (status, sub['id']))
             self.assertEqual(event['eventId'], event_id)
-            self.assertEqual(event['data'], dict(ids, reason='end_turn'))
+            self.assertEqual(event['data'], dict(http_events.turn_ref(ids), reason='end_turn'))
 
         with self.workspace_mcp(state, '', extra=extra) as (rpc, call):
             def delegate(workspace, prompt):

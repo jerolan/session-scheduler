@@ -1,3 +1,5 @@
+#[path = "../src/mode.rs"]
+mod mode;
 #[allow(dead_code)] // Reply handling is exercised through MCP in forms.py.
 #[path = "../src/forms.rs"]
 mod forms;
@@ -80,7 +82,7 @@ fn follows_only_the_submitted_message_and_replays_without_resending() {
     let mut patches = vec![];
     assert!(v2::configured());
     assert_eq!(
-        v2::run(&workspace, None, "hello", turn, |patch| {
+        v2::run(&workspace, None, "hello", turn, mode::RuntimeMode::Supervised, |patch| {
             patches.push(patch);
             true
         })
@@ -95,7 +97,7 @@ fn follows_only_the_submitted_message_and_replays_without_resending() {
         "world"
     );
     assert_eq!(
-        v2::run(&workspace, Some(native), "must not send", turn, |_| false).unwrap_err(),
+        v2::run(&workspace, Some(native), "must not send", turn, mode::RuntimeMode::Supervised, |_| false).unwrap_err(),
         "opencode_cancelled"
     );
     assert!(v2::run(
@@ -103,6 +105,7 @@ fn follows_only_the_submitted_message_and_replays_without_resending() {
         Some(native),
         "must not send",
         turn,
+        mode::RuntimeMode::Supervised,
         |_| panic!("unexpected dispatch")
     )
     .is_err());

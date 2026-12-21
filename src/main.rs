@@ -5,6 +5,7 @@ mod codex;
 mod events;
 mod forms;
 mod http;
+mod mode;
 mod native;
 mod local;
 mod local_acp;
@@ -818,7 +819,7 @@ impl State {
             return (result(json!({"status":"workspace_not_registered","workspace":workspace}), true), None);
         }
 
-        self.start_delegate(workspace, kind, executable, prompt.to_owned())
+        self.start_delegate(workspace, kind, executable, prompt.to_owned(), local::applied_mode(&args["runtimeMode"]))
     }
     fn start_delegate(
         &self,
@@ -826,11 +827,12 @@ impl State {
         kind: AgentKind,
         executable: PathBuf,
         prompt: String,
+        mode: Value,
     ) -> (Value, Option<Launch>) {
         let sid = Uuid::new_v4().to_string();
         let tid = Uuid::new_v4().to_string();
         let record = json!({
-            "session_id":sid, "turn_id":tid, "workspace":workspace, "agent":kind.name(),
+            "session_id":sid, "turn_id":tid, "workspace":workspace, "agent":kind.name(),"runtimeMode":mode,
             "status":"running", "result":"", "history":[{"role":"user","text":prompt}],
             "acp_session_id":null, "stop_reason":null, "archived":false
         });
@@ -861,7 +863,7 @@ impl State {
             cancel_writers: self.cancel_writers.clone(),
         };
         (
-            result(json!({"session_id":sid,"turn_id":tid}), false),
+            result(json!({"session_id":sid,"turn_id":tid,"runtimeMode":mode}), false),
             Some(job),
         )
     }
@@ -960,6 +962,7 @@ impl State {
         id: &str,
         prompt: &str,
         original: Value,
+        mode: Value,
         workspace: PathBuf,
     ) -> (Value, Option<Launch>) {
         let unavailable = || (result(json!("Session is not available"), true), None);
@@ -1034,6 +1037,7 @@ impl State {
         if workers.contains_key(id) || !connection.alive() {
             return unavailable();
         }
+        record["runtimeMode"] = mode.clone();
         let tid = reserve_follow_up(record, prompt);
         connection.bind(id);
         let (sender, receiver) = mpsc::channel();
@@ -1066,7 +1070,7 @@ impl State {
             cancel_writers: self.cancel_writers.clone(),
         };
         (
-            result(json!({"session_id":id,"turn_id":tid}), false),
+            result(json!({"session_id":id,"turn_id":tid,"runtimeMode":mode}), false),
             Some(job),
         )
     }
@@ -1097,12 +1101,13 @@ impl State {
         {
             return (result(json!("Session is not available"), true), None);
         }
+        let mode = local::applied_mode(&args["runtimeMode"]);
         let sender = self.workers.lock().unwrap().get(id).cloned();
         let Some(sender) = sender else {
             let original = record.clone();
             drop(sessions);
             drop(_admission);
-            return self.resume_reconciled(id, prompt, original, workspace);
+            return self.resume_reconciled(id, prompt, original, mode, workspace);
         };
         let usable = self
             .children
@@ -1117,6 +1122,7 @@ impl State {
             return (result(json!("Session is not available"), true), None);
         }
         let previous = record.clone();
+        record["runtimeMode"] = mode.clone();
         let tid = reserve_follow_up(record, prompt);
         let job = Launch {
             action: Some(Action::Send(
@@ -1134,7 +1140,7 @@ impl State {
             cancel_writers: self.cancel_writers.clone(),
         };
         (
-            result(json!({"session_id":id,"turn_id":tid}), false),
+            result(json!({"session_id":id,"turn_id":tid,"runtimeMode":mode}), false),
             Some(job),
         )
     }

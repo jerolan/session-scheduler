@@ -108,6 +108,56 @@ class Providers(unittest.TestCase):
                 self.assertEqual(self.success(call, 'list_sessions', {}), [])
                 self.assertEqual(self.wire(log), [])
 
+    def test_claude_runtime_modes(self):
+        with self.harness() as (state, workspace, log, env, _):
+            cli = workspace / 'claude'
+            cli.write_text("""#!/usr/bin/python3
+import json, sys
+from pathlib import Path
+args = sys.argv[1:]
+Path('args.json').write_text(json.dumps(args))
+flag = '--resume' if '--resume' in args else '--session-id'
+print(json.dumps(dict(type='result', subtype='success', session_id=args[args.index(flag)+1], result='ok', is_error=False)))
+""")
+            cli.chmod(0o700)
+            env.update(SESSION_SCHEDULER_CLAUDE_COMMAND=str(cli), SESSION_SCHEDULER_RUNTIME_MODE_CEILING='full-access')
+            with self.workspace_mcp(state, workspace, extra=env) as (_, call):
+                ids = None
+                for mode, permission in [('supervised','default'), ('auto-accept-edits','acceptEdits'),
+                                         ('auto','auto'), ('full-access','bypassPermissions')]:
+                    args = self.session_ref(ids) if ids else dict(agent='claude', workspace=str(workspace))
+                    ids = self.success(call, 'follow_up' if ids else 'delegate', dict(args, prompt='edit', runtimeMode=mode))
+                    self.assertEqual(ids['runtimeMode'], mode)
+                    self.assertEqual(self.completed(call, ids)['runtimeMode'], mode)
+                    argv = json.loads((workspace / 'args.json').read_text())
+                    self.assertEqual(argv[argv.index('--permission-mode')+1], permission)
+                    self.assertIn('Edit', argv[argv.index('--tools')+1].split(','))
+
+    def test_acp_runtime_modes(self):
+        with self.harness() as (state, workspace, log, env, _):
+            env['SESSION_SCHEDULER_RUNTIME_MODE_CEILING'] = 'full-access'
+            with self.workspace_mcp(state, workspace, extra=env) as (_, call):
+                ids = None
+                for requested, applied, path in [
+                    ('full-access','full-access','always'), ('full-access','full-access','../file'), ('supervised','supervised','wait'),
+                    ('auto-accept-edits','auto-accept-edits','file'),
+                    ('auto-accept-edits','auto-accept-edits','../wait'), ('auto','supervised','wait')]:
+                    args = self.session_ref(ids) if ids else dict(agent='acp', workspace=str(workspace))
+                    before = len(self.wire(log))
+                    ids = self.success(call, 'follow_up' if ids else 'delegate', dict(args, prompt='edit '+path, runtimeMode=requested))
+                    self.assertEqual(ids['runtimeMode'], applied)
+                    if path.endswith('wait'):
+                        self.await_value(lambda: self.success(call,'inspect_session',ids), lambda row: row.get('permission_pending'))
+                        (workspace / 'release').touch()
+                    row = self.completed(call, ids)
+                    (workspace / 'release').unlink(missing_ok=True)
+                    self.assertEqual(row['runtimeMode'], applied)
+                    self.assertFalse(row.get('permission_pending'))
+                    answers = [m['result']['outcome'] for m in self.wire(log)[before:] if m.get('id') == 80]
+                    self.assertEqual(answers, [] if path.endswith('wait') else [dict(outcome='selected',optionId='persistent' if path == 'always' else 'allow')])
+                self.assertFalse(self.wire(log, 'session/set_mode'))
+                self.assertFalse(self.wire(log, 'session/set_config_option'))
+
     def test_relative_acp_executable_does_not_register(self):
         with self.harness() as (state, workspace, log, env, _):
             config = json.loads(env['SESSION_SCHEDULER_LOCAL_ACP'])

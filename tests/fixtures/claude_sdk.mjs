@@ -28,8 +28,21 @@ send({ type: "control_response", response: {
 const user=await receive();
 assert.equal(user.type, "user");
 const resumed = args.some(arg=>arg.startsWith("--resume="));
-assert.equal(resumed,user.message.content[0].text === "continue");
-assert.ok(args.includes("--tools=AskUserQuestion") || args[args.indexOf("--tools")+1]==="AskUserQuestion");
+function flag(name) {
+  return args.find(a=>a.startsWith(name+'='))?.slice(name.length+1) ?? args[args.indexOf(name)+1];
+}
+const tools = flag('--tools').split(',');
+assert.ok(tools.includes('AskUserQuestion') && tools.includes('Edit'));
+const expected = user.message.content[0].text;
+const mode = flag('--permission-mode');
+if (['acceptEdits','auto','bypassPermissions'].includes(expected)) {
+  assert.ok(resumed);
+  event({ type: 'result', subtype: 'success', is_error: false, result: mode });
+  await lines.return();
+  process.exit(0);
+}
+assert.equal(resumed,expected === 'continue');
+assert.equal(mode,'default');
 assert.ok(!args.some(arg=>arg.includes("bypassPermissions")||arg.includes("dangerously-skip")));
 
 async function permission(name, input, id) {

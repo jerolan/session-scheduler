@@ -12,7 +12,7 @@ Elige el máximo al aprobar OAuth o antes de publicar Secure MCP Tunnel. Read-on
 
 El acceso de Dot **No caduca** de forma predeterminada. Si eliges **30 días sin uso**, cada llamada MCP autenticada vuelve a iniciar el plazo. Renovar el token OAuth no cuenta como uso. **Conexión** muestra la fecha de vencimiento en UTC. Cuando vence, los turnos en curso terminan, la cola se pausa y se cancelan los avisos pendientes. Para volver a conectar, autoriza a Dot de nuevo. Con Secure, retira la conexión y genera otro bearer. El acceso local por stdio no caduca.
 
-En `delegate` y `follow_up` incluye `runtimeMode`: `supervised`, `auto-accept-edits`, `auto` o `full-access`. Si falta, el core responde `runtime_mode_required`; si supera el máximo, `runtime_mode_exceeds_ceiling`. El control limita la solicitud. Cada agente mantiene sus propios controles de ejecución.
+En `delegate` y `follow_up` incluye `runtimeMode`: `supervised`, `auto-accept-edits`, `auto` o `full-access`. Si falta, el core responde `runtime_mode_required`; si supera el máximo, `runtime_mode_exceeds_ceiling`. La respuesta y `inspect_session` indican el `runtimeMode` aplicado. Si el proveedor no admite el modo solicitado, se aplica `supervised`. Por ejemplo, al pedir `auto` en OpenCode, Dot recibe `"runtimeMode":"supervised"`. Consulta la [tabla de modos](docs/proveedores.md#modos-de-ejecución).
 
 ```json
 {"workspace":"/home/dev/Orchard","prompt":"Revisa los cambios","runtimeMode":"supervised"}
@@ -34,10 +34,10 @@ ha abierto.
 
 Configura `SESSION_SCHEDULER_OPENCODE_COMMAND` en el proceso del scheduler
 con la ruta al ejecutable de OpenCode. El scheduler le pasa el argumento
-`acp` y abre la sesión en el workspace registrado. OpenCode usa la política de permisos
-del entorno que lo ejecuta. El scheduler cancela las solicitudes ACP de
-permiso interactivo de ambos agentes. Codex sigue usando
-`SESSION_SCHEDULER_ACP_COMMAND`.
+`acp` y abre la sesión en el workspace registrado. Para Codex por ACP usa `SESSION_SCHEDULER_ACP_COMMAND`.
+En ACP, **Supervised depende de que el agente solicite permiso** mediante
+`session/request_permission`. Usa solo ejecutables de confianza: el scheduler
+no aísla el proceso ni intercepta ediciones que el agente haga por su cuenta.
 
 ## Importar una sesión nativa por MCP
 

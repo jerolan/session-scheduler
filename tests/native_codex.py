@@ -5,6 +5,45 @@ import http_events
 class NativeCodex(unittest.TestCase):
     workspace_mcp = http_events.HttpEvents.workspace_mcp
 
+    def test_codex_runtime_modes(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root, 'state')
+            state.mkdir(mode=0o700)
+            Path(root, 'codex-scenario').write_text('own-thread')
+            env = dict(SESSION_SCHEDULER_RUNTIME_MODE_CEILING='full-access',
+                       SESSION_SCHEDULER_CODEX_COMMAND=str(Path(__file__).with_name('codex_fixture.py').resolve()))
+            with self.workspace_mcp(state, root, extra=env) as (_, call):
+                ids = None
+                for mode, sandbox, policy, reviewer in [
+                    ('full-access', 'dangerFullAccess', 'never', 'user'),
+                    ('supervised', 'readOnly', 'untrusted', 'user'),
+                    ('auto-accept-edits', 'workspaceWrite', 'on-request', 'user'),
+                    ('auto', 'workspaceWrite', 'on-request', 'auto_review'),
+                ]:
+                    args = dict(session_id=ids['session_id']) if ids else dict(agent='codex', workspace=root)
+                    error, ids = call('follow_up' if ids else 'delegate', dict(args, prompt='hello', runtimeMode=mode))
+                    self.assertFalse(error, ids)
+                    self.assertEqual(ids['runtimeMode'], mode)
+                    for _ in range(100):
+                        row = call('inspect_session', ids)[1]
+                        if row['status'] == 'completed': break
+                        time.sleep(.02)
+                    self.assertEqual(row['status'], 'completed', row)
+                    self.assertEqual(row['runtimeMode'], mode)
+                    params = json.loads(Path(root, 'turn.json').read_text())
+                    expected = dict(type=sandbox)
+                    if sandbox != 'dangerFullAccess': expected.update(networkAccess=False)
+                    if sandbox == 'workspaceWrite': expected.update(writableRoots=[], excludeSlashTmp=False, excludeTmpdirEnvVar=False)
+                    self.assertEqual(params['sandboxPolicy'], expected)
+                    self.assertEqual(params['approvalPolicy'], policy)
+                    self.assertEqual(params['approvalsReviewer'], reviewer)
+                # A restored policy must match exactly, including the network restriction.
+                params['sandboxPolicy']['networkAccess'] = True
+                Path(root, 'turn.json').write_text(json.dumps(params))
+                self.assertEqual(call('follow_up', dict(session_id=ids['session_id'], prompt='hello', runtimeMode='supervised')),
+                                 (True, {'status':'codex_settings_changed'}))
+                self.assertEqual(call('inspect_session', ids)[1]['turn_id'], ids['turn_id'])
+
     def test_archived_thread_is_readable_but_must_not_be_resumed(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root)

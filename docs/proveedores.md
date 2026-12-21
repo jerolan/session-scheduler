@@ -19,6 +19,19 @@ El proceso se ejecuta con los permisos del usuario local y el workspace como dir
 
 Para iniciar un turno, envía `delegate` con `agent: "acp"`, `workspace`, `runtimeMode`, `prompt` y un `request_id` único. `agent: "opencode"` sigue seleccionando la integración nativa si está configurada. Los comandos ACP heredados de Codex y OpenCode no registran el proveedor genérico. Un fallo de la configuración nativa no autoriza repetir el turno por otro transporte.
 
+## Modos de ejecución
+
+Dot elige `runtimeMode` en cada `delegate` y `follow_up`. Primero se comprueba el máximo autorizado. La respuesta indica el modo aplicado al turno y `inspect_session` muestra el del turno más reciente. Repetir un `request_id` con los mismos argumentos devuelve el modo del turno original. `read-only` solo sirve como máximo de acceso.
+
+| Proveedor | Supervised | Auto-accept edits | Auto | Full access |
+| --- | --- | --- | --- | --- |
+| Codex app-server | `readOnly`, `untrusted`, usuario | `workspaceWrite`, `on-request`, usuario | `workspaceWrite`, `on-request`, `auto_review` | `dangerFullAccess`, `never` |
+| OpenCode API V2 | Consulta para editar, ejecutar comandos o salir del directorio | Permite editar y consulta para comandos y directorios externos | Supervised | Permite todas las acciones |
+| Claude SDK y CLI | `default` | `acceptEdits` | `auto` | `bypassPermissions` |
+| ACP genérico y comandos ACP heredados | Consulta para cambios | Acepta ediciones con rutas verificables dentro del workspace | Supervised | Selecciona la opción de permitir |
+
+En ACP, **Supervised depende de que el agente solicite permiso** mediante `session/request_permission`. Una solicitud de edición pendiente aparece como `permission_pending: true`. El agente puede actuar sin consultar al cliente. Scheduler no interpreta los nombres de los modos propios de un ejecutable. En Full access prefiere `allow_once`; si solo se ofrece `allow_always`, el agente puede conservar ese permiso. Usa una sesión nueva si necesitas descartar permisos que el agente haya guardado y revisa sus reglas persistentes.
+
 ## Qué se puede leer y cambiar
 
 `version: null` significa que el adaptador no conoce la versión del binario. La versión del protocolo no identifica el binario. `evidence` distingue lo observado, lo derivado del contrato, lo negociado, lo no verificado y lo no soportado. El catálogo no certifica cada instalación local.
@@ -30,7 +43,7 @@ Para iniciar un turno, envía `delegate` con `agent: "acp"`, `workspace`, `runti
 | Claude Agent SDK, versión desconocida | Configuración nativa | Misma sesión. Preguntas solo en modo interactivo desde Supervised | Sin lectura fiable ni escritura. Contrato implementado, no verificado con cuenta real. El modo `print` no ofrece preguntas. |
 | ACP local, OpenCode 2.6.4 con ACP v1 observado. ACP v2 probado con un doble | Hereda del agente o acepta `options.model` si lo ofrece | Conserva el modelo o acepta un cambio antes del siguiente prompt | Modelo actual y lista `models` si los informa. Cambio observado entre turnos. No se presupone para otro ejecutable. |
 
-En `effective_options`, `null` indica un valor desconocido. Omitir `options` conserva la configuración, no la restablece. Ningún adaptador permite cambiar opciones durante un turno, escribir esfuerzo, perfil o modo, añadir contexto como opción ni ampliar sandbox, herramientas o aprobaciones. Una respuesta a una pregunta nativa no concede permisos de ejecución.
+En `effective_options`, `null` indica un valor desconocido. Omitir `options` conserva la configuración, no la restablece. El campo `options` no permite modificar el esfuerzo, el perfil, el sandbox, las herramientas ni las aprobaciones. Usa `runtimeMode` fuera de `options` al iniciar cada turno. Una respuesta a una pregunta nativa no concede permisos de ejecución.
 
 Para cambiar el modelo en `follow_up`, exige `capabilities.change_model: true` y elige un ID de `models`. Envía `options: {"model":"ID"}` junto con el prompt. Scheduler exige que el agente confirme el modelo antes de enviar el prompt. Al reintentar usa el mismo `request_id` y los mismos argumentos. Un cambio de modelo es otra petición.
 

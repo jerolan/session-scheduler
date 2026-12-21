@@ -1,30 +1,32 @@
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     assert_eq!(
-        &args[..9],
+        &args[..11],
         [
             "-p",
             "--output-format",
             "json",
             "--tools",
-            "",
+            "Read,Glob,Grep,Edit,Write,Bash",
+            "--permission-mode",
+            "default",
             "--strict-mcp-config",
             "--disallowedTools",
             "mcp__*",
             "--disable-slash-commands"
         ]
     );
-    assert_eq!(args.len(), 11);
+    assert_eq!(args.len(), 13);
     let prompt = std::io::read_to_string(std::io::stdin()).unwrap();
-    let id = &args[10];
+    let id = &args[12];
     let result = match prompt.as_str() {
         "--help\n¿Hola?" => {
-            assert_eq!(args[9], "--session-id");
+            assert_eq!(args[11], "--session-id");
             std::fs::write("session", id).unwrap();
             "hello"
         }
         "again" => {
-            assert_eq!(args[9], "--resume");
+            assert_eq!(args[11], "--resume");
             assert_eq!(std::fs::read_to_string("session").unwrap(), *id);
             "continued"
         }

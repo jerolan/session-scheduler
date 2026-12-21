@@ -36,6 +36,7 @@ pub(crate) fn run(
     native: Option<&str>,
     prompt: &str,
     turn_id: &str,
+    mode: crate::mode::RuntimeMode,
     mut emit: impl FnMut(Value) -> bool,
 ) -> Result<String, String> {
     let exe = executable().ok_or(UNAVAILABLE)?;
@@ -43,6 +44,13 @@ pub(crate) fn run(
     if Uuid::parse_str(id).map(|u| u.to_string()).as_deref() != Ok(id) {
         return Err(UNAVAILABLE.into());
     }
+    use crate::mode::RuntimeMode::*;
+    let permission = match mode {
+        Supervised => "default",
+        AutoAcceptEdits => "acceptEdits",
+        Auto => "auto",
+        FullAccess => "bypassPermissions",
+    };
     let sdk = sdk_paths();
     let mut cmd = Command::new(sdk.as_ref().map(|(node, _)| node).unwrap_or(&exe));
     #[cfg(windows)]
@@ -69,7 +77,7 @@ pub(crate) fn run(
             .arg(script);
         return sdk_turn(
             cmd,
-            json!({"session":id,"executable":exe,"resume":native.is_some(),"prompt":prompt}),
+            json!({"session":id,"permissionMode":permission,"executable":exe,"resume":native.is_some(),"prompt":prompt}),
             turn_id,
             emit,
         );
@@ -79,7 +87,9 @@ pub(crate) fn run(
         "--output-format",
         "json",
         "--tools",
-        "",
+        "Read,Glob,Grep,Edit,Write,Bash",
+        "--permission-mode",
+        permission,
         "--strict-mcp-config",
         "--disallowedTools",
         "mcp__*",

@@ -115,6 +115,10 @@ for line in sys.stdin:
             thread["turns"][-1].update(status="interrupted",completedAt=None)
         elif case == "revoke-resume":
             Path("grant.json").write_text('{"revoked":true}')
+        if case == "own-thread" and Path("turn.json").exists():
+            previous = json.loads(Path("turn.json").read_text())
+            settings.update(sandbox=previous["sandboxPolicy"], approvalPolicy=previous["approvalPolicy"],
+                            approvalsReviewer=previous["approvalsReviewer"], activePermissionProfile=None)
         if case == "model-change": settings["model"] = "other"
         if case == "provider-change": settings["modelProvider"] = "other"
         if case == "effort-change": settings["reasoningEffort"] = "high"
@@ -123,7 +127,11 @@ for line in sys.stdin:
         result = settings
     elif method == "turn/start":
         prompt = params["input"][0]["text"]
-        assert params == dict(threadId=thread["id"],input=[dict(type="text",text=prompt)])
+        if case == "own-thread":
+            Path("turn.json").write_text(json.dumps(params))
+        else:
+            assert params == dict(threadId=thread["id"],input=[dict(type="text",text=prompt)],
+                                  sandboxPolicy=dict(type="readOnly",networkAccess=False), approvalPolicy="untrusted", approvalsReviewer="user")
         result = dict(turn=dict(id="native-turn",status="inProgress"))
     else:
         raise AssertionError(method)

@@ -66,6 +66,10 @@ pub fn refresh(pool: &Pool, row: &mut Value) {
     row["options_source"] = json!("last_observed");
 }
 
+pub fn applied_mode(requested: &Value) -> Value {
+    if requested == "auto" { json!("supervised") } else { requested.clone() }
+}
+
 pub struct Pending {
     client: Lease,
     pool: Pool,
@@ -137,7 +141,14 @@ impl Pending {
                 update(&job.sessions,id,|row| describe(row,&client.info(),true));
             }
             if !allowed() { return Err("access_denied"); }
-            client.prompt(&self.prompt, &mut sent)
+            let applied = applied_mode(&self.mode);
+            client.prompt(&self.prompt, &mut sent, |params| {
+                let outcome = permission(&applied, &self.workspace, params);
+                if outcome.is_none() {
+                    update(&job.sessions, id, |row| row["permission_pending"] = json!(true));
+                }
+                outcome
+            })
         })();
         let live = outcome.is_ok() && client.alive();
         let info = client.info();
@@ -147,6 +158,7 @@ impl Pending {
         }
         update(&job.sessions, id, |row| {
             describe(row, &info, live);
+            row["permission_pending"] = json!(false);
             match &outcome {
                 Ok(text) => {
                     row["result"] = json!(text);
@@ -166,4 +178,53 @@ impl Pending {
             finish_turn(&job.sessions, job.events.as_deref(), id, tid, status, Some(reason), reason);
         }
     }
+}
+
+// Prefer a single-use grant. Only Full access may select a persistent grant
+// if the agent offers no single-use alternative.
+pub fn permission(mode: &Value, workspace: &Path, params: &Value) -> Option<Value> {
+    let tool = &params["toolCall"];
+    let kind = tool["kind"].as_str();
+    let allow = mode == "full-access" || matches!(kind, Some("read" | "search" | "think"))
+        || (mode == "auto-accept-edits" && kind == Some("edit") && workspace_edit(workspace, tool));
+    if allow {
+        for kind in ["allow_once", "allow_always"] {
+            if kind == "allow_always" && mode != "full-access" { break; }
+            if let Some(option) = params["options"].as_array().and_then(|options| options.iter().find(|o|
+                o["kind"] == kind && o["optionId"].as_str().is_some_and(|id| !id.is_empty()))) {
+                return Some(json!({"outcome":"selected","optionId":option["optionId"]}));
+            }
+        }
+    } else if kind.is_some() {
+        return None;
+    }
+    Some(json!({"outcome":"cancelled"}))
+}
+
+fn workspace_edit(workspace: &Path, tool: &Value) -> bool {
+    let mut paths = Vec::new();
+    for field in ["locations", "content"] {
+        if tool[field].is_null() { continue; }
+        let Some(entries) = tool[field].as_array() else { return false; };
+        for entry in entries {
+            if field == "content" && (entry["type"] != "diff" || !entry["changes"].is_null()) { return false; }
+            paths.push(&entry["path"]);
+        }
+    }
+    for key in ["path", "filePath", "file_path"] {
+        if let Some(value) = tool["rawInput"].get(key) { paths.push(value); }
+    }
+    !paths.is_empty() && paths.iter().all(|value| {
+        let Some(name) = value.as_str().filter(|s| !s.is_empty()) else { return false; };
+        let path = workspace.join(name);
+        let resolved = match path.symlink_metadata() {
+            Ok(_) => path.canonicalize(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && path.file_name().is_some() => {
+                let Some(parent) = path.parent() else { return false; };
+                parent.canonicalize()
+            }
+            Err(_) => return false,
+        };
+        resolved.is_ok_and(|p| p.starts_with(workspace))
+    })
 }

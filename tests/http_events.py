@@ -45,6 +45,10 @@ def register(state, *paths):
     Path(state, 'workspaces.json').write_text(json.dumps([
         dict(name=Path(path).name, path=str(Path(path).resolve())) for path in paths]))
 
+def turn_ref(reply):
+    return {key: reply[key] for key in ('session_id', 'turn_id')}
+
+
 class HttpEvents(unittest.TestCase):
     def test_import_native_session_is_scoped_durable_and_nonexecuting(self):
         with tempfile.TemporaryDirectory() as root:
@@ -612,7 +616,7 @@ for line in sys.stdin:
                                 self.fail('fixture prompt was not submitted')
                             time.sleep(.02)
                         self.assertEqual(call('cancel_turn', ids),
-                                         (False, dict(ids, status='cancelling')))
+                                         (False, dict(turn_ref(ids), status='cancelling')))
                         (Path(state) / 'release-cancel').write_text('go')
                     kind = 'completion of' if event_name == 'turn.completed' else 'recovery notice for'
                     diagnostic = f'could not persist {kind} turn {ids["turn_id"]}:'
@@ -799,7 +803,7 @@ for line in sys.stdin:
                 self.assertEqual(signature, expected)
                 self.assertEqual(subscription, subscriptions[name])
                 self.assertEqual(event['name'], name)
-                self.assertEqual(event['data'], dict(ids, reason=reason))
+                self.assertEqual(event['data'], dict(turn_ref(ids), reason=reason))
                 self.assertTrue(event['eventId'])
                 return event['eventId']
 
@@ -874,7 +878,7 @@ for line in sys.stdin:
             self.assertEqual((unresolved['status'], unresolved['stop_reason']), ('unknown', None))
             self.assertEqual(json.loads(Path(state, 'interrupted.json').read_text())['loads'], 3)
             self.assertEqual(call('reconnect_session', original),
-                             (False, dict(original, status='recovering')))
+                             (False, dict(turn_ref(original), status='recovering')))
             for _ in range(100):
                 _, current = call('inspect_session', original)
                 if current['status'] == 'unknown':
@@ -886,7 +890,7 @@ for line in sys.stdin:
 
             Path(state, 'outcome-ready').touch()
             self.assertEqual(call('reconnect_session', original),
-                             (False, dict(original, status='recovering')))
+                             (False, dict(turn_ref(original), status='recovering')))
             completed = expect_event('turn.completed', original, 'end_turn')
             self.assertNotEqual(completed, notice)
             _, resolved = call('inspect_session', original)
@@ -945,7 +949,7 @@ for line in sys.stdin:
             self.assertEqual(json.loads(Path(state, 'interrupted.json').read_text())['loads'], 3)
             Path(state, 'outcome-ready').touch()
             self.assertEqual(call('reconnect_session', original),
-                             (False, dict(original, status='recovering')))
+                             (False, dict(turn_ref(original), status='recovering')))
             expect_event('turn.completed', original, 'end_turn')
             _, after = call('inspect_session', original)
             self.assertEqual(after, dict(before, status='completed', stop_reason='end_turn'))
@@ -1125,7 +1129,7 @@ for line in sys.stdin:
                 if mismatch:
                     ready.write_text(mismatch)
                 self.assertEqual(call('reconnect_session', original),
-                                 (False, dict(original, status='recovering')))
+                                 (False, dict(turn_ref(original), status='recovering')))
                 for _ in range(100):
                     current = call('inspect_session', newer)[1]
                     if current == latest:
@@ -1141,7 +1145,7 @@ for line in sys.stdin:
             pending.mkdir()
             ready.write_text('')
             self.assertEqual(call('reconnect_session', original),
-                             (False, dict(original, status='recovering')))
+                             (False, dict(turn_ref(original), status='recovering')))
             tid = original['turn_id']
             for _ in range(100):
                 current = call('inspect_session', newer)[1]

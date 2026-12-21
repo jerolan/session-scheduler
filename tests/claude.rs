@@ -1,3 +1,5 @@
+#[path = "../src/mode.rs"]
+mod mode;
 #[path = "../src/claude.rs"]
 mod claude;
 
@@ -20,7 +22,7 @@ fn starts_and_resumes_only_the_named_native_session() {
     assert!(!claude::interactive());
     let id = Uuid::new_v4().to_string();
     let mut native = String::new();
-    let reply = claude::run(&dir, None, "--help\n¿Hola?", &id, |v| {
+    let reply = claude::run(&dir, None, "--help\n¿Hola?", &id, mode::RuntimeMode::Supervised, |v| {
         native = v["native_session_id"].as_str().unwrap().to_owned();
         true
     })
@@ -32,7 +34,7 @@ fn starts_and_resumes_only_the_named_native_session() {
             &dir,
             Some(&native),
             "again",
-            &Uuid::new_v4().to_string(),
+            &Uuid::new_v4().to_string(), mode::RuntimeMode::Supervised,
             |_| true
         )
         .unwrap(),
@@ -43,7 +45,7 @@ fn starts_and_resumes_only_the_named_native_session() {
             &dir,
             Some(&native),
             "ask",
-            &Uuid::new_v4().to_string(),
+            &Uuid::new_v4().to_string(), mode::RuntimeMode::Supervised,
             |_| true
         )
         .unwrap_err(),
@@ -54,7 +56,7 @@ fn starts_and_resumes_only_the_named_native_session() {
             &dir,
             Some(&native),
             "signed out",
-            &Uuid::new_v4().to_string(),
+            &Uuid::new_v4().to_string(), mode::RuntimeMode::Supervised,
             |_| true
         )
         .unwrap_err(),
@@ -66,7 +68,7 @@ fn starts_and_resumes_only_the_named_native_session() {
                 &dir,
                 Some(&native),
                 prompt,
-                &Uuid::new_v4().to_string(),
+                &Uuid::new_v4().to_string(), mode::RuntimeMode::Supervised,
                 |_| true
             )
             .unwrap_err(),
@@ -78,7 +80,7 @@ fn starts_and_resumes_only_the_named_native_session() {
             &dir,
             Some(&native),
             "again",
-            &Uuid::new_v4().to_string(),
+            &Uuid::new_v4().to_string(), mode::RuntimeMode::Supervised,
             |_| false
         )
         .unwrap_err(),

@@ -65,7 +65,7 @@ impl State {
                     }
                     return (
                         result(
-                            json!({"session_id":record["session_id"],"turn_id":entry["turn_id"]}),
+                            json!({"session_id":record["session_id"],"turn_id":entry["turn_id"],"runtimeMode":entry["appliedMode"]}),
                             false,
                         ),
                         None,
@@ -90,7 +90,11 @@ impl State {
         } else {
             json!({"session_id":Uuid::new_v4(),"agent":agent,"workspace":workspace,"messages":[],"requests":{},"native_adapter":true,"archived":false,"capabilities":provider.capabilities()})
         };
-        row["runtimeMode"] = args["runtimeMode"].clone();
+        let applied = match provider {
+            Provider::Opencode | Provider::Acp => local::applied_mode(&args["runtimeMode"]),
+            _ => args["runtimeMode"].clone(),
+        };
+        row["runtimeMode"] = applied.clone();
         let local = if provider == Provider::Acp {
             drop(sessions);
             let ready = match local::Pending::prepare(&self.local_clients, &mut row, args, &workspace, follow) {
@@ -125,6 +129,7 @@ impl State {
                 &workspace,
                 row["native_session_id"].as_str(),
                 &row["native_settings"],
+                previous.as_ref().and_then(|old| serde_json::from_value(old["runtimeMode"].clone()).ok()),
                 |observed| observed == head && can_continue_codex(&row),
             );
             let ready = match ready {
@@ -141,7 +146,7 @@ impl State {
         };
         let tid = Uuid::new_v4().to_string();
         if let Some(key) = request {
-            row["requests"][key] = json!({"turn_id":tid,"follow":follow,"runtimeMode":args["runtimeMode"]});
+            row["requests"][key] = json!({"turn_id":tid,"follow":follow,"runtimeMode":args["runtimeMode"],"appliedMode":applied});
             if let Some(model) = args["options"].get("model") {
                 row["requests"][key]["model"] = model.clone();
             }
@@ -177,7 +182,7 @@ impl State {
             cancel_writers: self.cancel_writers.clone(),
         };
         (
-            result(json!({"session_id":id,"turn_id":tid}), false),
+            result(json!({"session_id":id,"turn_id":tid,"runtimeMode":applied}), false),
             Some(job),
         )
     }
@@ -229,6 +234,7 @@ pub(super) fn execute(
             || patch.get("native_settings").is_none()
             || can_continue_codex(&row)
     };
+    let mode = serde_json::from_value(row["runtimeMode"].clone()).unwrap_or(mode::RuntimeMode::Supervised);
     let mut outcome = match row["agent"].as_str() {
         Some("opencode") if recover => native
             .ok_or_else(|| "opencode_recovery_required".to_owned())
@@ -236,14 +242,14 @@ pub(super) fn execute(
         Some("codex") if recover => Err("codex_recovery_required".into()),
         Some("codex") if !recover => {
             let ready = match (native, prepared) {
-                (None, None) => codex::prepare(workspace, None, &Value::Null, |_| false),
+                (None, None) => codex::prepare(workspace, None, &Value::Null, None, |_| false),
                 (Some(_), Some(ready)) if can_continue_codex(&row) => Ok(*ready),
                 _ => Err("codex_unavailable".into()),
             };
-            ready.and_then(|ready| ready.send(prompt, emit))
+            ready.and_then(|ready| ready.send(prompt, mode, emit))
         }
-        Some("claude") if !recover => claude::run(workspace, native, prompt, &tid, emit),
-        Some("opencode") => v2::run(workspace, native, prompt, &tid, emit),
+        Some("claude") if !recover => claude::run(workspace, native, prompt, &tid, mode, emit),
+        Some("opencode") => v2::run(workspace, native, prompt, &tid, mode, emit),
         _ => Err("adapter_unavailable".into()),
     };
     // A lost acknowledgement can follow an accepted prompt. Only observe the

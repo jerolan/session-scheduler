@@ -171,7 +171,8 @@ test('OpenTunnel route discovers, subscribes and receives a signed completion fr
   assert.equal(receipt.signed,true)
   assert.equal(receipt.id,id)
   assert.equal(receipt.event.name,'turn.completed')
-  assert.deepEqual(receipt.event.data,{...ids,reason:'end_turn'})
+  assert.equal(ids.runtimeMode,'supervised')
+  assert.deepEqual(receipt.event.data,{session_id:ids.session_id,turn_id:ids.turn_id,reason:'end_turn'})
   const read = ()=>post('tools/call',{name:'list_sessions',arguments:{}})
   await t.test('restart restores the same tunnel identity and advertised MCP URL',async()=>{
     await service.close()
@@ -212,7 +213,7 @@ test('OpenTunnel route discovers, subscribes and receives a signed completion fr
     const notice = await completion.promise
     assert.equal(notice.id,id)
     assert.equal(notice.signed,true)
-    assert.deepEqual(notice.event.data,{...next,reason:'end_turn'})
+    assert.deepEqual(notice.event.data,{session_id:next.session_id,turn_id:next.turn_id,reason:'end_turn'})
   })
 
   await rpc('events/unsubscribe',params)
