@@ -70,7 +70,7 @@ class Providers(unittest.TestCase):
                 catalog = self.catalog(call)
                 for agent in sorted(PROVIDERS):
                     with self.subTest(agent=agent):
-                        self.assertIs(catalog[agent]['capabilities']['steer'], agent == 'codex')
+                        self.assertIs(catalog[agent]['capabilities']['steer'], agent in ('codex','opencode'))
 
     def assert_capabilities(self, capabilities):
         self.assertTrue(CAPABILITIES <= capabilities.keys(), capabilities)

@@ -111,7 +111,7 @@ impl State {
                 if args["mode"] == "restart" {
                     return (queue::restart(self, record, args, grant), None);
                 }
-                if args["mode"] == "steer" || (provider == Provider::Codex && record["status"] == "running"
+                if args["mode"] == "steer" || (provider.capabilities().steer && record["status"] == "running"
                     && args["mode"] != "queue" && record["runtimeMode"] == args["runtimeMode"]) {
                     return (queue::steer(self, sessions, args, grant, None), None);
                 }
@@ -249,6 +249,10 @@ pub(super) fn execute(
     let native = row["native_session_id"].as_str();
     let prompt = prompt_for(&row, &row["turn_id"]).unwrap_or_default();
     let emit = |patch: Value| {
+        if let Some(inbox) = patch.get("check_steer") {
+            return sessions.lock().unwrap().get(&id).is_some_and(|r| r["messages"].as_array().is_some_and(|messages|
+                messages.iter().any(|m| m["turn_id"] == tid && m["kind"] == "steer" && m["inbox_id"] == *inbox)));
+        }
         if let Some(request) = patch["approval"].as_str() {
             approvals::bind(request, &id, &tid);
             return events.as_ref().is_none_or(|e| e.queue_approval(&id, &tid, request).is_ok());
