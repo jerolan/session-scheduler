@@ -93,7 +93,7 @@ Para gestionar los mensajes pendientes, llama a `queue` con `session_id` y `acti
 - `cancel`: retira `message_id` de la cola. El contador de la sesión solo incluye los mensajes pendientes.
 - `reorder`: mueve `message_id` delante de `before_message_id`. Omite el destino o usa `null` para moverlo al final.
 - `promote_to_steer`: entrega el `message_id` pendiente al turno en curso. Si no hay turno o el adaptador no admite `steer`, el mensaje sigue en la cola.
-- `resume`: reanuda la cola pausada. Si la sesión está libre, el core intenta iniciar el primer mensaje. Sin pausa devuelve `resumed: false`.
+- `resume`: reanuda la cola pausada. Si la sesión está libre, el core intenta iniciar el primer mensaje. Sin pausa devuelve `resumed: false`. Si se perdió la sesión ACP local, devuelve `session_unavailable` y mantiene la pausa.
 
 Consulta `queue_pause` en `inspect_session`. La pausa impide iniciar turnos desde la cola y usar `restart`. Una intervención autorizada sobre un turno en curso no reanuda la cola.
 

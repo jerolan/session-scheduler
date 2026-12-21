@@ -328,6 +328,12 @@ pub fn manage(state: &State, args: &Value, grant: &Value) -> Value {
     }
     if args["action"] == "resume" {
         if !matches!(row["queue_pause"].as_str(), Some("provider_failed" | "recovery_required")) { return result(json!({"resumed":false}), false); }
+        if row["native_adapter"] == true && (row["status"] == "pending_confirmation"
+            || !row["native_session_id"].is_string() || (row["agent"] == "acp"
+                && (row["restart_blocked"] == true || row["capabilities"]["continue"] == false)))
+        {
+            return result(json!({"status":"session_unavailable"}), true);
+        }
         if let Some(head) = items.first() {
             if let Err(status) = access::authorize("follow_up", &head["args"], Some(grant)) {
                 return result(json!({"status":status}), true);

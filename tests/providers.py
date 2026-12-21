@@ -398,6 +398,8 @@ class Providers(unittest.TestCase):
                 self.assertEqual(receipt['delivery'], 'queued')
                 queued = self.success(call, 'queue', dict(ref, action='list'))
                 self.assertEqual([m['message_id'] for m in queued['messages']], [receipt['message_id']])
+                self.assertEqual(call("queue", dict(ref, action="resume")), (True, dict(status="session_unavailable")))
+                self.assertEqual(self.success(call, "inspect_session", ref)["queue_pause"], "recovery_required")
                 self.denied(call, 'reconnect_session', ref)
                 retry_error, retry = call('delegate', args)
                 if not retry_error:
