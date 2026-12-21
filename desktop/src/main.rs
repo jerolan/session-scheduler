@@ -95,9 +95,9 @@ impl State {
     }
 }
 
-fn transport_status(transport: &Transport) -> ([&'static str; 5], [Option<String>; 2], bool, bool) {
+fn transport_status(transport: &Transport) -> ([&'static str; 4], [Option<String>; 2], bool, bool) {
     (
-        [transport.tunnel, transport.access, transport.subscription, transport.registration,
+        [transport.tunnel, transport.access, transport.subscription,
             transport.notice.unwrap_or_default()],
         [Some(transport.phase.clone()), transport.resource.clone()],
         transport.authorized,

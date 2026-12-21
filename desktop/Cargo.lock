@@ -955,6 +955,7 @@ version = "0.1.0"
 dependencies = [
  "getrandom",
  "rune",
+ "rune-el",
  "rune-theme-opencode",
  "serde",
  "serde_json",

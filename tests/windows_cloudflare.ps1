@@ -99,7 +99,7 @@ try {
         foreach ($el in $root.FindAll([TreeScope]::Descendants,[Condition]::TrueCondition)) {
             if ($el.GetSupportedPatterns().ProgrammaticName -contains 'ScrollPatternIdentifiers.Pattern') {$el.GetCurrentPattern([ScrollPattern]::Pattern).SetScrollPercent(-1,100)}
         }
-        Button dot-retry
+        $retried=$false
         $until=[datetime]::UtcNow.AddSeconds(20)
         do {
             foreach ($el in $root.FindAll([TreeScope]::Descendants,[Condition]::TrueCondition)) {
@@ -107,6 +107,10 @@ try {
             }
             $labels=$root.FindAll([TreeScope]::Descendants,[Condition]::TrueCondition).Current.Name
             if ($labels -match 'HTTPS verificado') {break}
+            if (!$retried -and (Element 'dot-retry')) {
+                Button dot-retry
+                $retried=$true
+            }
             Start-Sleep -Milliseconds 350
         } while ([datetime]::UtcNow -lt $until)
         if (!($labels -match 'HTTPS verificado')) {throw 'Application probe failed'}

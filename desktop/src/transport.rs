@@ -14,7 +14,6 @@ pub struct Transport {
     pub tunnel: &'static str,
     pub access: &'static str,
     pub subscription: &'static str,
-    pub registration: &'static str,
     pub resource: Option<String>,
     pub workspace:String,
     pub scope:String,
@@ -50,7 +49,6 @@ impl Transport {
             tunnel: "Pendiente de configuración",
             access: "Pendiente",
             subscription: "Pendiente",
-            registration: "",
             resource: None,
             process: None,
             events: None,
@@ -292,7 +290,6 @@ impl Transport {
         self.mode = mode;
         self.access = "Pendiente";
         self.subscription = "Pendiente";
-        self.registration = "";
         self.resource = None;
         if self.launch().is_err() {
             self.stop();
@@ -342,6 +339,14 @@ impl Transport {
         Ok(())
     }
 
+    fn ready_phase(&self) -> String {
+        match (self.authorized, self.verified) {
+            (false, _) => "authorize",
+            (true, false) => "verify",
+            (true, true) => "manage",
+        }.into()
+    }
+
     pub fn refresh(&mut self) {
         if self.phase == "cleanup_pending" { self.refresh_cleanup(); return; }
         if let Some(events) = &self.events {
@@ -349,7 +354,7 @@ impl Transport {
                 match event.as_str() {
                     "authorized" => {self.authorized=true; self.phase="verify".into(); self.consent=None; self.access="Autorizado · falta comprobar lectura";}
                     "read_verified" => {self.authorized=true;self.verified=true;self.phase="manage".into();self.access="Lectura MCP comprobada";}
-                    "verified" => {self.tunnel="HTTPS verificado";self.notice=None;if !self.authorized {self.phase="authorize".into();}}
+                    "verified" => {self.tunnel="HTTPS verificado";self.notice=None;self.phase = self.ready_phase();}
                     "tls_failed"|"auth_failed"|"wrong_ingress"|"unreachable"|"identity_missing" => {
                         self.phase="failed".into();
                         self.notice=Some(match event.as_str(){
@@ -380,17 +385,10 @@ impl Transport {
                             }
                         });
                     }
-                    "callback_specific" => {
-                        self.registration =
-                            "OAuth · Registra en el emisor la URI de retorno específica de ChatGPT."
-                    }
-                    "callback_stable" => {
-                        self.registration = "OAuth · Registra la URI estable de ChatGPT y comprueba que el emisor devuelve iss."
-                    }
                     "oauth_challenge" => {
                         self.access = "OAuth solicitado · pendiente de autorización"
                     }
-                    "connected" => {self.tunnel = "Enlazado";if !self.authorized {self.phase="authorize".into();}},
+                    "connected" => {self.tunnel = "Enlazado";self.phase = self.ready_phase();},
                     "unsubscribed" => self.subscription = "Suscripción retirada",
                     "disconnected" | "reconnecting" => { self.phase="failed".into(); self.tunnel = "Revisa la conexión del túnel"; },
                     "denied" if self.mode == "secure" => {
@@ -518,21 +516,29 @@ mod tests {
     }
 
     #[test]
+    fn authorized_route_recovers_after_failure() {
+        for event in ["connected", "verified"] {
+            let mut transport = test_transport();
+            let (tx, rx) = mpsc::channel();
+            transport.events = Some(rx);
+            for status in ["authorized", "disconnected", event] {
+                tx.send(status.into()).unwrap();
+                transport.refresh();
+            }
+            assert_ne!(transport.phase, "failed", "{event}");
+            assert!(transport.authorized);
+        }
+    }
+
+    #[test]
     fn doctor_distinguishes_oauth_discovery_from_a_rejected_grant() {
         let mut transport = test_transport();
         transport.mode = "open";
         let (tx, rx) = mpsc::channel();
         transport.events = Some(rx);
-        for (event, expected) in [
-            ("callback_specific", "específica"),
-            ("callback_stable", "iss"),
-        ] {
-            tx.send(event.into()).unwrap();
-            tx.send("oauth_challenge".into()).unwrap();
-            transport.refresh();
-            assert!(transport.registration.contains(expected));
-            assert!(transport.access.contains("OAuth"));
-        }
+        tx.send("oauth_challenge".into()).unwrap();
+        transport.refresh();
+        assert!(transport.access.contains("OAuth"));
         tx.send("denied".into()).unwrap();
         transport.refresh();
         assert!(transport.access.contains("rechazado"));

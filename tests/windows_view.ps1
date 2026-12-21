@@ -66,7 +66,7 @@ try {
         Start-Sleep -Milliseconds 350
     } elseif ($Scene -eq 'connections') {
         Invoke-RuneButton 'connections'
-        $null = Wait-RuneElement -Title 'Conexión'
+        $null = Wait-RuneElement -Title 'Servicio local'
     }
     foreach ($key in $steps) {
         # Give the asynchronous transport its diagnostic interval before refreshing the view.
@@ -89,6 +89,26 @@ try {
         $current = $element.Current
         if ($current.Name -and $current.ControlType -in [ControlType]::Text,[ControlType]::Button,[ControlType]::CheckBox) {
             $current.Name
+        }
+    }
+    if ($Scene -eq 'connections') {
+        if ($labels -contains 'Operativo' -and $labels -notcontains 'Acceso remoto') {
+            throw 'Missing remote access row'
+        }
+        if ($labels -contains 'Reintentar ruta' -and $labels -notcontains 'La comprobación de la ruta falló') {
+            throw 'Unexpected route retry'
+        }
+        if ($labels -contains 'URL MCP' -or $labels -contains 'Bearer MCP') {
+            $states = @($labels | Where-Object { $_ -in 'Autorizado','No autorizado','Solicitud pendiente' })
+            if ($labels -notcontains 'Dot' -or $states.Count -ne 1) { throw 'Expected one Dot status' }
+            if (($labels -contains 'Abrir ChatGPT') -ne ($states[0] -eq 'No autorizado')) {
+                throw 'Unexpected ChatGPT action'
+            }
+            if ($labels -notcontains 'Esperando la URL MCP…') {
+                $copyId = if ($labels -contains 'Bearer MCP') { 'dot-copy-bearer' } else { 'dot-copy-url' }
+                $copy = Wait-RuneElement -Id $copyId
+                if (!$copy.Current.IsEnabled -or $copy.Current.Name -ne 'Copiar') { throw 'Missing MCP copy action' }
+            }
         }
     }
     ConvertTo-Json -InputObject @($labels) | Set-Content -LiteralPath $Tree -Encoding utf8
