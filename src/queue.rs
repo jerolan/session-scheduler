@@ -89,6 +89,7 @@ pub fn steer(state: &State, mut sessions: session_registry::SessionGuard<'_>, ar
 }
 
 pub fn enqueue(row: &mut Value, args: &Value, grant: &Value) -> Option<Value> {
+    if args["mode"] == "steer" { return Some(result(json!({"status":"steer_unsupported"}), true)); }
     if row["status"] != "running" && row["status"] != "cancelling" && waiting(row).is_empty() && row["queue_pause"].is_null() {
         return None;
     }

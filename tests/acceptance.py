@@ -132,13 +132,16 @@ class Acceptance(unittest.TestCase):
 
     def test_follow_up_reports_unsupported_modes(self):
         first = self.finish('hello')
-        for mode in ('steer', 'restart', 'invalid'):
+        for mode in ('restart', 'invalid'):
             reply = self.call('follow_up', dict(session_id=first['session_id'], prompt='B', mode=mode))
             self.assertTrue(reply['isError'])
             self.assertEqual(json.loads(reply['content'][0]['text'])['status'], 'unsupported_follow_up_mode')
 
     def test_follow_up_queues_without_interrupting_sessions(self):
         created = json.loads(self.call('delegate', {'workspace':self.tmp.name, 'prompt':'hello'})['content'][0]['text'])
+        denied = self.call('follow_up', dict(session_id=created['session_id'], prompt='change', mode='steer'))
+        self.assertTrue(denied['isError'])
+        self.assertEqual(json.loads(denied['content'][0]['text'])['status'], 'steer_unsupported')
         response = self.call('follow_up', {'session_id':created['session_id'], 'prompt':'recall'})
         self.assertFalse(response['isError'], response)
         receipt = json.loads(response['content'][0]['text'])
