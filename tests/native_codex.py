@@ -33,6 +33,7 @@ class NativeCodex(unittest.TestCase):
                     time.sleep(.02)
                 request, = pending['approvals']
                 self.assertEqual(request['action']['command'], 'echo test')
+                self.assertEqual(request["decisions"], ["reject"])
                 self.assertTrue(call("inspect_session", ids)[1]["permission_pending"])
                 status, _, _, event, signed = receiver.attempts.get(timeout=5)
                 self.assertEqual((status, signed, event['name']), (200, True, 'approval.requested'))

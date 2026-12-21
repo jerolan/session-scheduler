@@ -149,7 +149,7 @@ for line in sys.stdin:
                 assert reply["id"] == key and reply["result"] == {"decision":choice}
         elif prompt in ("question","approval"):
             name = "item/tool/requestUserInput" if prompt == "question" else "item/commandExecution/requestApproval"
-            send(id=99,method=name,params=dict(threadId=thread["id"],turnId="native-turn",command="echo test"))
+            send(id=99,method=name,params=dict(threadId=thread["id"],turnId="native-turn",command="echo test",availableDecisions=["decline","cancel"]))
             if prompt == "question": continue
             reply = json.loads(sys.stdin.readline())
             assert reply["id"] == 99 and reply["result"] == {"decision":"decline"}

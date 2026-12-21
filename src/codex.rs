@@ -148,7 +148,13 @@ impl Server {
                 match event["method"].as_str() {
                     Some("item/tool/requestUserInput") => return Err("codex_question_unavailable".into()),
                     Some("item/commandExecution/requestApproval") => {
-                        if p["availableDecisions"].as_array().is_none_or(|a| a.iter().any(|v| v == "acceptForSession")) {
+                        if let Some(offered) = p["availableDecisions"].as_array() {
+                            decisions = [("accept","once"), ("decline","reject"), ("acceptForSession","always")]
+                                .into_iter()
+                                .filter_map(|(native, choice)| offered.iter().any(|v| v == native).then_some(choice))
+                                .collect();
+                            if decisions.is_empty() { return Err(RECOVER.into()); }
+                        } else {
                             decisions.push("always");
                         }
                     }
