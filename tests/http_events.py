@@ -872,6 +872,15 @@ for line in sys.stdin:
             ids.append(reply['message_id'])
         return first['session_id'], ids
 
+    def test_pause_empty_accepts_follow_up(self):
+        with tempfile.TemporaryDirectory() as root, self.workspace_mcp(root, root) as (_, call):
+            _, first = call('delegate', dict(workspace=root, prompt='error'))
+            self.workspace_session(call, first, 'failed')
+            error, second = call('follow_up', dict(first, prompt='B'))
+            self.assertFalse(error, second)
+            self.assertEqual(second['delivery'], 'queued')
+            self.assertEqual(call('inspect_session', first)[1]['turn_id'], first['turn_id'])
+
     def test_pause_provider_failure(self):
         with tempfile.TemporaryDirectory() as root, self.workspace_mcp(root, root) as (_, call):
             sid, [mid] = self.queued(call, root, 'B')

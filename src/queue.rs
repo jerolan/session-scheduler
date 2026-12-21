@@ -34,7 +34,7 @@ pub fn retry(row: &Value, args: &Value) -> Option<Value> {
 }
 
 pub fn enqueue(row: &mut Value, args: &Value, grant: &Value) -> Option<Value> {
-    if row["status"] != "running" && row["status"] != "cancelling" && waiting(row).is_empty() {
+    if row["status"] != "running" && row["status"] != "cancelling" && waiting(row).is_empty() && row["queue_pause"].is_null() {
         return None;
     }
     let receipt = json!({"delivery":"queued", "session_id":row["session_id"], "message_id":Uuid::new_v4()});
