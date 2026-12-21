@@ -172,6 +172,35 @@ class NativeCodex(unittest.TestCase):
                                  [first['turn_id'], *receipts])
                 self.assertEqual(Path(root, 'prompts').read_text().splitlines(), ['approval', 'B', 'C', 'D'])
 
+    def test_restart_revoked_then_reauthorized(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root, 'state')
+            state.mkdir(mode=0o700)
+            Path(root, 'codex-scenario').write_text('own-thread')
+            env = dict(SESSION_SCHEDULER_CODEX_COMMAND=str(Path(__file__).with_name('codex_fixture.py').resolve()))
+            policy = Path(root, 'policy.json')
+            policy.write_text(json.dumps(dict(runtimeModeCeiling='supervised')))
+            env['SESSION_SCHEDULER_ENVIRONMENT_FILE'] = str(policy)
+            with self.workspace_mcp(state, root, extra=env) as (_, call):
+                error, first = call('delegate', dict(agent='codex', workspace=root, prompt='hold'))
+                self.assertFalse(error, first)
+                deadline = time.monotonic() + 5
+                while not call('inspect_session', first)[1].get('native_run_id'):
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(.02)
+                args = dict(session_id=first['session_id'], prompt='B', mode='queue', clientRequestId='restart')
+                error, second = call('follow_up', args)
+                self.assertFalse(error, second)
+                self.assertEqual(second['delivery'], 'queued')
+            policy.write_text(json.dumps(dict(revoked=True)))
+            with self.workspace_mcp(state, root, extra=env) as (_, call):
+                self.assertTrue(call('inspect_session', first)[0])
+                self.assertEqual(Path(root, 'prompts').read_text().splitlines(), ['hold'])
+                policy.write_text(json.dumps(dict(runtimeModeCeiling='supervised')))
+                http_events.HttpEvents.wait_queue_end(self, call, second)
+                self.assertEqual(call('follow_up', args), (False, second))
+                self.assertEqual(Path(root, 'prompts').read_text().splitlines(), ['hold', 'B'])
+
     def test_queue_resumes_after_native_turn_is_confirmed_on_restart(self):
         with tempfile.TemporaryDirectory() as root:
             state = Path(root, 'state')

@@ -232,6 +232,7 @@ pub fn reserve(row: &mut Value, queued: bool) -> String {
 }
 
 pub fn start(state: &Arc<State>) {
+    refresh_access(state);
     let weak = Arc::downgrade(state);
     let sessions = state.sessions.clone();
     thread::spawn(move || {
@@ -261,7 +262,7 @@ fn drain(weak: std::sync::Weak<State>) {
                 if !row["queue_pause"].is_null() && !(row["queue_pause"] == "recovery_required" && row["status"] == "pending_confirmation") { return None; }
                 match row["status"].as_str()? {
                     "completed" | "failed" | "cancelled" | "idle" | "unknown" => Some((false, row["native_adapter"] == true, head.clone())),
-                    "pending_confirmation" if row["native_adapter"] != true => Some((true, false, head.clone())),
+                    "pending_confirmation" => Some((true, row["native_adapter"] == true, head.clone())),
                     _ => None,
                 }
             })
@@ -286,7 +287,8 @@ fn drain(weak: std::sync::Weak<State>) {
                 continue;
             }
             if reconcile {
-                let outcome = state.reconcile_session(&json!({"session_id":args["session_id"]}));
+                let session = json!({"session_id":args["session_id"]});
+                let outcome = if native { state.observe_native(&session) } else { state.reconcile_session(&session) };
                 retry |= outcome["isError"] == true;
                 continue;
             }
