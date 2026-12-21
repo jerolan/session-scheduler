@@ -18,6 +18,7 @@ const RECENT: usize = 20;
 enum Pane {
     Sessions,
     Connection,
+    Diagnostics,
 }
 
 struct State {
@@ -51,7 +52,7 @@ impl State {
                 Err(message) => {
                     self.rows = Err(message);
                     self.connections.sync_consent(None);
-                    self.pane = Pane::Connection;
+                    if self.pane != Pane::Diagnostics { self.pane = Pane::Connection; }
                     return;
                 }
             }
@@ -60,7 +61,7 @@ impl State {
         self.rows = server.list();
         self.connections.sync_consent(server.transport.consent.as_deref());
         if self.rows.is_err() {
-            self.pane = Pane::Connection;
+            if self.pane != Pane::Diagnostics { self.pane = Pane::Connection; }
         }
     }
 
@@ -208,10 +209,12 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
             if consent.is_some() { "Conexión · Solicitud" } else { "Conexión" },
             state.pane == Pane::Connection,
             Pane::Connection,
-        ));
+        ))
+        .child(nav_item("diagnostics", "Diagnóstico", state.pane == Pane::Diagnostics, Pane::Diagnostics));
     let title = match state.pane {
         Pane::Sessions => "Sesiones",
         Pane::Connection => "Conexión",
+        Pane::Diagnostics => "Diagnóstico",
     };
     let mut heading = row().w_full().center_y().gap(8.0).child(
         text(title)
@@ -237,6 +240,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         .child(heading);
     let body = match state.pane {
         Pane::Sessions => sessions(state),
+        Pane::Diagnostics => connections::diagnostics(state, state.server.as_ref().map(|server| &server.transport)),
         Pane::Connection => match consent {
             Some(handle) => col().w_full().gap(12.0)
                 .child(connections::pending_consent(state, handle)).child(connections::view(state)),
@@ -336,6 +340,7 @@ fn main() {
         poll: Some(State::poll),
         scenes: &[
             ("connections", |s| s.show(Pane::Connection)),
+            ("diagnostics", |s| s.show(Pane::Diagnostics)),
             ("archived", |s| {
                 s.show_archived = true;
                 s.show(Pane::Sessions);

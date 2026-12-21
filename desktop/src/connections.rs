@@ -1,3 +1,5 @@
+mod diagnostics;
+pub use diagnostics::diagnostics;
 use crate::{State, button, button_face, label, list, muted, transport::Transport};
 use rune::{El, TextEdit, Tx, col, row, text, text_input};
 use serde_json::{Value, json};
@@ -527,36 +529,6 @@ fn dot(state: &State, transport: &Transport) -> El {
     setting("dot-authorization", "Dot", lines, action)
 }
 
-fn delivery(state: &State, transport: &Transport) -> Vec<El> {
-    let snapshot = state.rows.as_ref().ok();
-    let mut rows = vec![
-        setting("dot-reading", "Lectura MCP", {
-            let mut lines = vec![line(transport.access)];
-            if !transport.verified {
-                lines.push(line("Pide a Dot que liste las sesiones para comprobar la lectura."));
-            }
-            lines
-        }, Some(badge(if transport.verified { "Comprobada" } else { "Pendiente" }, transport.verified))),
-        setting("dot-subscription", "Suscripción", vec![line(transport.subscription)], None),
-    ];
-    let mut lines = Vec::new();
-    if let Some(snapshot) = snapshot {
-        lines.push(line(snapshot.delivery()));
-        lines.push(line(format!("Último aviso confirmado en Dot · {}", snapshot.confirmed_event())));
-        match &snapshot.receipt {
-            Some(receipt) => {
-                lines.push(line("Último acuse en este equipo · puede pertenecer a otra autorización. Compara con el aviso recibido en Dot."));
-                lines.push(line(format!("Sesión · {}", receipt.session_id)));
-                lines.push(line(format!("Turno · {}", receipt.turn_id)));
-                lines.push(line(format!("Evento · {}", receipt.event_id)));
-            }
-            None => lines.push(line("Pide a Dot que se suscriba a turn.completed y confirme el aviso tras un turno de prueba.")),
-        }
-    }
-    rows.push(setting("dot-delivery", "Entrega de eventos", lines, None));
-    rows
-}
-
 fn manage(state: &State, transport: &Transport) -> El {
     if state.connections.confirm_revoke {
         return setting("dot-management", "Revocar acceso", vec![
@@ -592,9 +564,6 @@ fn connection_rows(state: &State, transport: &Transport, rows: &mut Vec<El>) {
                 Some(copy("dot-copy-target", destination.clone()))));
         }
         rows.push(dot(state, transport));
-        if transport.authorized {
-            rows.extend(delivery(state, transport));
-        }
         rows.push(manage(state, transport));
     }
 }
@@ -754,6 +723,9 @@ mod tests {
         let labels: Vec<_> = rows.iter().flat_map(labels).collect();
         assert!(labels.windows(2).any(|pair| pair == ["Dot", "Solicitud pendiente"]));
         assert!(labels.contains(&"Revocar acceso".into()));
+        for moved in ["Lectura MCP", "Suscripción", "Suscripción de finalización", "Entrega de eventos"] {
+            assert!(!labels.iter().any(|label| label == moved), "{moved}");
+        }
         for hidden in ["Autorizado", "No autorizado", "Abrir ChatGPT", "Cancelar conexión"] {
             assert!(!labels.iter().any(|label| label == hidden), "{hidden}");
         }
@@ -813,5 +785,59 @@ mod tests {
                 assert_eq!(rows.iter().any(|row| labels(row)[0] == "Destino MCP local"), !authorized);
             }
         }
+    }
+
+    #[test]
+    fn diagnostics_marks_only_the_first_failed_stage() {
+        let (state, mut transport) = connection();
+        transport.mode = "https";
+        transport.receive("unreachable");
+        transport.receive("denied");
+        let text = labels(&diagnostics(&state, Some(&transport)));
+        assert!(text.windows(8).any(|rows| rows == ["Servicio local", "Pendiente", "Túnel", "Sin comprobar",
+            "Ruta (HTTPS)", "Primer fallo", "Dot", "Falló"]), "{text:?}");
+        assert!(labels(&diagnostics(&state, None)).windows(2).any(|pair| pair == ["Servicio local", "Primer fallo"]));
+    }
+
+    #[test]
+    fn diagnostics_reopens_without_activity_even_with_a_receipt() {
+        let (mut state, mut transport) = connection();
+        transport.receive("authorized");
+        state.rows = Ok(serde_json::from_value(json!({"sessions":[],"delivery":"callback_accepted",
+            "confirmed_event":"previous", "receipt":{"session_id":"s1","turn_id":"t2","event_id":"new"}})).unwrap());
+        let text = labels(&diagnostics(&state, Some(&transport)));
+        let idle = "Sin actividad desde que abriste la app";
+        assert!(text.windows(4).any(|rows| rows == ["Lectura MCP", idle, "Suscripción de finalización", idle]));
+        assert!(!text.iter().any(|label| label.contains("fallo") || label.contains("Falló")));
+        for expected in ["Último callback aceptado", "Último aviso confirmado en Dot · previous",
+            "Sesión · s1", "Turno · t2", "Evento · new"] {
+            assert!(text.iter().any(|line| line == expected), "{expected}");
+        }
+    }
+
+    #[test]
+    fn diagnostics_shows_live_open_tunnel_and_dot_activity() {
+        let (state, mut transport) = connection();
+        for event in ["connected", "read_verified", "subscribed"] { transport.receive(event); }
+        let text = labels(&diagnostics(&state, Some(&transport)));
+        for expected in [["Túnel", "Operativo"], ["Dot", "Operativo"], ["Lectura MCP", "Comprobada"],
+            ["Suscripción de finalización", "Activa"], ["Comprobar ahora", "OpenTunnel informa de su estado automáticamente."]] {
+            assert!(text.windows(2).any(|pair| pair == expected), "{expected:?}");
+        }
+        let view = diagnostics(&state, Some(&transport));
+        assert!(view.children[0].children[1].cold.a11y.disabled);
+        transport.receive("reconnecting");
+        assert!(labels(&diagnostics(&state, Some(&transport))).windows(2).any(|pair| pair == ["Túnel", "Primer fallo"]));
+    }
+
+    #[test]
+    fn diagnostics_distinguishes_authorization_from_reading() {
+        let (state, mut transport) = connection();
+        transport.receive("authorized");
+        assert!(labels(&diagnostics(&state, Some(&transport))).windows(2)
+            .any(|pair| pair == ["Dot", "Autorizado · lectura pendiente"]));
+        transport.receive("core_rejected");
+        let text = labels(&diagnostics(&state, Some(&transport)));
+        assert!(text.windows(2).any(|pair| pair == ["Lectura MCP", "Solicitud rechazada por el Scheduler"]));
     }
 }

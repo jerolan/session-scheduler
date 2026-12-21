@@ -179,6 +179,14 @@ impl Transport {
         self.retry();
     }
 
+    pub fn can_check(&self) -> bool {
+        matches!(self.mode, "https" | "secure") && self.phase != "cleanup_pending" && self.process.is_some()
+    }
+
+    pub fn check_route(&mut self) {
+        if self.can_check() { self.control("check", ""); }
+    }
+
     pub fn retry(&mut self) {
         if self.phase == "cleanup_pending" {
             if self.process.is_none() { self.start_cleanup(); }
@@ -684,6 +692,32 @@ mod tests {
             transport.subscription,
             "Última suscripción aceptada · challenge confirmado"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn check_route_requests_a_fresh_transport_result() {
+        use crate::health::{Stage, Status};
+        for (mode, failure, result, stage, index) in [
+            ("https", "unreachable", "verified", Stage::Route, 2),
+            ("secure", "disconnected", "connected", Stage::Tunnel, 1),
+        ] {
+            let mut transport = test_transport();
+            transport.mode = mode;
+            transport.receive(failure);
+            assert_eq!(transport.health.first_failure(), Some(stage));
+            let child = Command::new("bash").args(["-c", r#"read -rt 3 request && echo "$request""#])
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            transport.process = Some(child);
+            assert!(transport.can_check());
+            transport.check_route();
+            let output = transport.process.take().unwrap().wait_with_output().unwrap();
+            let command: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(command["action"], "check");
+            transport.receive(result);
+            assert_eq!(transport.health.stages()[index], Status::Healthy);
+            assert_eq!(transport.health.first_failure(), None);
+        }
     }
 }
 
