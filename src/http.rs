@@ -55,6 +55,7 @@ fn start_local_reader(
             } else if request.method() != &Method::Get {
                 response(405, String::new())
             } else {
+                let revoked = crate::access::policy()["revoked"] == true;
                 let rows: Vec<_> = sessions
                     .lock()
                     .unwrap()
@@ -67,6 +68,13 @@ fn start_local_reader(
                             "archived": s["archived"] == true,
                             "created_at": s["created_at"],
                         });
+                        let count = crate::queue::waiting(s).len();
+                        if revoked {
+                            row["queue_pause"] = json!("access_revoked");
+                        } else if s["queue_pause"].is_string() {
+                            row["queue_pause"] = s["queue_pause"].clone();
+                        }
+                        if count > 0 { row["queued_count"] = json!(count); }
                         if crate::access::managed(){
                             row["messages"]=s["messages"].as_array().cloned().map(Value::Array).unwrap_or_else(||Value::Array(s["history"].as_array().into_iter().flatten().map(|m|json!({"author":if m["role"]=="agent" {"Agent"}else{"User"},"text":m["text"]})).collect()));
                             row["permission_pending"]=json!(crate::approvals::waiting(s));
@@ -123,6 +131,7 @@ pub fn serve() -> io::Result<()> {
     let server = Server::http(("127.0.0.1", port)).map_err(io::Error::other)?;
     start_local_reader(state.local_clients.clone(), state.sessions.clone(), events.clone(), &token)?;
     crate::native::restore(&state);
+    crate::queue::start(&state);
     let server = Arc::new(server);
     if env::var("SESSION_SCHEDULER_PARENT_PIPE").as_deref() == Ok("1") {
         let listener = server.clone();

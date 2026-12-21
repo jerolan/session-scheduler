@@ -5,6 +5,224 @@ import http_events
 class NativeCodex(unittest.TestCase):
     workspace_mcp = http_events.HttpEvents.workspace_mcp
 
+    def test_auto_queues_during_slow_start(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root, 'state')
+            state.mkdir(mode=0o700)
+            Path(root, 'codex-scenario').write_text('own-thread')
+            env = dict(SESSION_SCHEDULER_CODEX_COMMAND=str(Path(__file__).with_name('codex_fixture.py').resolve()))
+            with self.workspace_mcp(state, root, extra=env) as (_, call):
+                _, first = call('delegate', dict(agent='codex', workspace=root, prompt='slow start'))
+                args = dict(first, prompt='B', mode='auto', clientRequestId='slow')
+                error, receipt = call('follow_up', args)
+                self.assertFalse(error, receipt)
+                self.assertEqual(receipt['delivery'], 'queued')
+                http_events.HttpEvents.wait_queue_end(self, call, receipt)
+                self.assertEqual(call('follow_up', args), (False, receipt))
+                self.assertEqual(Path(root, 'prompts').read_text().splitlines(), ['slow start', 'B'])
+
+    def test_steer_active_turn(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root, 'state')
+            state.mkdir(mode=0o700)
+            Path(root, 'codex-scenario').write_text('own-thread')
+            env = dict(SESSION_SCHEDULER_CODEX_COMMAND=str(Path(__file__).with_name('codex_fixture.py').resolve()))
+            with self.workspace_mcp(state, root, extra=env) as (_, call):
+                _, first = call('delegate', dict(agent='codex', workspace=root, prompt='active'))
+                for mode in ['steer', 'auto']:
+                    args = dict(session_id=first['session_id'], mode=mode, prompt=mode, clientRequestId=mode)
+                    error, receipt = call('follow_up', args)
+                    self.assertFalse(error, receipt)
+                    self.assertEqual((receipt['delivery'],receipt['turn_id']), ('steered',first['turn_id']))
+                    self.assertEqual(call('follow_up', args), (False, receipt))
+                row = http_events.HttpEvents.workspace_session(self, call, first, 'completed')
+                self.assertTrue(row['capabilities']['steer'])
+                self.assertEqual(row['result'], 'steer auto')
+                self.assertEqual(Path(root,'prompts').read_text().splitlines(), ['active'])
+
+    def test_uncertain_promotion(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root, 'state')
+            state.mkdir(mode=0o700)
+            Path(root, 'codex-scenario').write_text('own-thread')
+            env = dict(SESSION_SCHEDULER_CODEX_COMMAND=str(Path(__file__).with_name('codex_fixture.py').resolve()))
+            with self.workspace_mcp(state, root, extra=env) as (_, call):
+                _, first = call('delegate', dict(agent='codex', workspace=root, prompt='active'))
+                args = dict(first, mode='queue', prompt='lost ack', clientRequestId='q')
+                _, receipt = call('follow_up', args)
+                ref = dict(session_id=first['session_id'], message_id=receipt['message_id'])
+                error, outcome = call('queue', dict(ref, action='promote_to_steer'))
+                self.assertTrue(error)
+                self.assertEqual(outcome['status'], 'steer_unconfirmed')
+            with self.workspace_mcp(state, root, extra=env) as (_, call):
+                self.assertEqual(call('follow_up', args), (False, receipt))
+                self.assertEqual(call('queue', dict(ref, action='read')), (False, dict(ref, text='lost ack', promotion=outcome)))
+                self.assertEqual(call('queue', dict(ref, action='list'))[1]['messages'], [])
+
+    def test_promote_to_steer(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root, 'state')
+            state.mkdir(mode=0o700)
+            Path(root, 'codex-scenario').write_text('own-thread')
+            env = dict(SESSION_SCHEDULER_CODEX_COMMAND=str(Path(__file__).with_name('codex_fixture.py').resolve()))
+            with self.workspace_mcp(state, root, extra=env) as (_, call):
+                _, first = call('delegate', dict(agent='codex', workspace=root, prompt='active'))
+                for _ in range(100):
+                    row = call('inspect_session', first)[1]
+                    if row.get('native_run_id'): break
+                    time.sleep(.02)
+                self.assertTrue(row['capabilities']['steer'])
+                args = dict(session_id=first['session_id'], mode='queue', prompt='promoted', request_id='q')
+                _, receipt = call('follow_up', args)
+                ref = dict(session_id=first['session_id'], message_id=receipt['message_id'])
+                error, promoted = call('queue', dict(ref, action='promote_to_steer'))
+                self.assertFalse(error, promoted)
+                self.assertEqual(promoted, dict(ref, delivery='steered', turn_id=first['turn_id']))
+                self.assertEqual(call('follow_up', args), (False, receipt))
+                self.assertEqual(call('queue', dict(first, action='list'))[1]['messages'], [])
+                row = http_events.HttpEvents.workspace_session(self, call, first, 'completed')
+                self.assertEqual(row['result'], 'promoted')
+                self.assertEqual(Path(root,'prompts').read_text().splitlines(), ['active'])
+
+    def test_restart_codex(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root, 'state')
+            state.mkdir(mode=0o700)
+            Path(root, 'codex-scenario').write_text('own-thread')
+            env = dict(SESSION_SCHEDULER_CODEX_COMMAND=str(Path(__file__).with_name('codex_fixture.py').resolve()))
+            with self.workspace_mcp(state, root, extra=env) as (_, call):
+                _, first = call('delegate', dict(agent='codex', workspace=root, prompt='active'))
+                for _ in range(100):
+                    row = call('inspect_session', first)[1]
+                    if row.get('native_run_id'): break
+                    time.sleep(.02)
+                self.assertTrue(row['capabilities']['steer'])
+                args = dict(session_id=first['session_id'], mode='restart', prompt='B', clientRequestId='restart')
+                error, receipt = call('follow_up',args)
+                self.assertFalse(error, receipt)
+                self.assertEqual(receipt['delivery'],'restarted')
+                http_events.HttpEvents.wait_queue_end(self, call, receipt)
+                self.assertEqual(Path(root,'prompts').read_text().splitlines(), ['active','B'])
+
+    def test_pause_native_recovery_resume_checks_thread(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root, 'state')
+            state.mkdir(mode=0o700)
+            scenario = Path(root, 'codex-scenario')
+            scenario.write_text('other-head')
+            env = dict(SESSION_SCHEDULER_CODEX_COMMAND=str(Path(__file__).with_name('codex_fixture.py').resolve()))
+            with self.workspace_mcp(state, root, extra=env) as (_, call):
+                _, first = call('delegate', dict(agent='codex', workspace=root, prompt='disconnect'))
+                row = http_events.HttpEvents.workspace_session(self, call, first, 'unknown')
+                self.assertEqual(row['queue_pause'], 'recovery_required')
+                _, second = call('follow_up', dict(first, prompt='B'))
+                self.assertEqual(second['delivery'], 'queued')
+                promote = dict(session_id=first['session_id'], action='promote_to_steer', message_id=second['message_id'])
+                self.assertEqual(call('queue', promote), (True, dict(status='no_running_turn')))
+                scenario.write_text('own-thread')
+                self.assertEqual(call('queue', dict(first, action='resume')), (False, dict(resumed=True)))
+                row = http_events.HttpEvents.wait_queue_end(self, call, second)
+                self.assertEqual(row.get("unresolved_turn_ids"), [first["turn_id"]])
+                self.assertEqual(row["previous_turns"][first["turn_id"]]["status"], "unknown")
+                self.assertEqual(Path(root, 'prompts').read_text().splitlines(), ['B'])
+
+    def test_pause_native_failure(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root, 'state')
+            state.mkdir(mode=0o700)
+            Path(root, 'codex-scenario').write_text('own-thread')
+            env = dict(SESSION_SCHEDULER_CODEX_COMMAND=str(Path(__file__).with_name('codex_fixture.py').resolve()))
+            with self.workspace_mcp(state, root, extra=env) as (_, call):
+                _, first = call('delegate', dict(agent='codex', workspace=root, prompt='fail'))
+                row = http_events.HttpEvents.workspace_session(self, call, first, 'failed')
+                self.assertEqual(row['queue_pause'], 'provider_failed')
+                _, second = call('follow_up', dict(first, prompt='B'))
+                self.assertEqual(second['delivery'], 'queued')
+                self.assertEqual(call('queue', dict(first, action='resume')), (False, dict(resumed=True)))
+                row = http_events.HttpEvents.wait_queue_end(self, call, second)
+                self.assertIsNone(row.get('unavailable_reason'))
+                self.assertEqual(Path(root, 'prompts').read_text().splitlines(), ['fail', 'B'])
+
+    def test_queue_fifo_while_waiting_for_approval(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root, 'state')
+            state.mkdir(mode=0o700)
+            Path(root, 'codex-scenario').write_text('own-thread')
+            env = dict(SESSION_SCHEDULER_CODEX_COMMAND=str(Path(__file__).with_name('codex_fixture.py').resolve()))
+            with self.workspace_mcp(state, root, extra=env) as (_, call):
+                error, first = call('delegate', dict(agent='codex', workspace=root, prompt='approval'))
+                self.assertFalse(error, first)
+                ref = dict(session_id=first['session_id'])
+                for _ in range(100):
+                    approvals = call('list_approvals', ref)[1]['approvals']
+                    if approvals: break
+                    time.sleep(.02)
+                receipts = []
+                for prompt in ['B', 'C', 'D']:
+                    args = dict(ref, prompt=prompt, mode="queue", request_id=prompt)
+                    error, receipt = call('follow_up', args)
+                    self.assertFalse(error, receipt)
+                    self.assertEqual(receipt['delivery'], 'queued')
+                    self.assertEqual(call('follow_up', args), (False, receipt))
+                    receipts.append(receipt['message_id'])
+                reply = dict(first, request_id=approvals[0]['request_id'], decision='reject')
+                self.assertFalse(call('respond_approval', reply)[0])
+                row = http_events.HttpEvents.wait_queue_end(self, call, receipt)
+                self.assertEqual([m['turn_id'] for m in row['messages'] if m['author'] == 'Dot'],
+                                 [first['turn_id'], *receipts])
+                self.assertEqual(Path(root, 'prompts').read_text().splitlines(), ['approval', 'B', 'C', 'D'])
+
+    def test_restart_revoked_then_reauthorized(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root, 'state')
+            state.mkdir(mode=0o700)
+            Path(root, 'codex-scenario').write_text('own-thread')
+            env = dict(SESSION_SCHEDULER_CODEX_COMMAND=str(Path(__file__).with_name('codex_fixture.py').resolve()))
+            policy = Path(root, 'policy.json')
+            policy.write_text(json.dumps(dict(runtimeModeCeiling='supervised')))
+            env['SESSION_SCHEDULER_ENVIRONMENT_FILE'] = str(policy)
+            with self.workspace_mcp(state, root, extra=env) as (_, call):
+                error, first = call('delegate', dict(agent='codex', workspace=root, prompt='hold'))
+                self.assertFalse(error, first)
+                deadline = time.monotonic() + 5
+                while not call('inspect_session', first)[1].get('native_run_id'):
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(.02)
+                args = dict(session_id=first['session_id'], prompt='B', mode='queue', clientRequestId='restart')
+                error, second = call('follow_up', args)
+                self.assertFalse(error, second)
+                self.assertEqual(second['delivery'], 'queued')
+            policy.write_text(json.dumps(dict(revoked=True)))
+            with self.workspace_mcp(state, root, extra=env) as (_, call):
+                self.assertTrue(call('inspect_session', first)[0])
+                self.assertEqual(Path(root, 'prompts').read_text().splitlines(), ['hold'])
+                policy.write_text(json.dumps(dict(runtimeModeCeiling='supervised')))
+                http_events.HttpEvents.wait_queue_end(self, call, second)
+                self.assertEqual(call('follow_up', args), (False, second))
+                self.assertEqual(Path(root, 'prompts').read_text().splitlines(), ['hold', 'B'])
+
+    def test_queue_resumes_after_native_turn_is_confirmed_on_restart(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root, 'state')
+            state.mkdir(mode=0o700)
+            Path(root, 'codex-scenario').write_text('own-thread')
+            env = dict(SESSION_SCHEDULER_CODEX_COMMAND=str(Path(__file__).with_name('codex_fixture.py').resolve()))
+            with self.workspace_mcp(state, root, extra=env) as (_, call):
+                error, first = call('delegate', dict(agent='codex', workspace=root, prompt='hold'))
+                self.assertFalse(error, first)
+                deadline = time.monotonic() + 5
+                while not call('inspect_session', first)[1].get('native_run_id'):
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(.02)
+                args = dict(session_id=first['session_id'], prompt='B', mode='queue', clientRequestId='restart')
+                error, second = call('follow_up', args)
+                self.assertFalse(error, second)
+                self.assertEqual(second['delivery'], 'queued')
+            with self.workspace_mcp(state, root, extra=env) as (_, call):
+                http_events.HttpEvents.wait_queue_end(self, call, second)
+                self.assertEqual(call('follow_up', args), (False, second))
+                self.assertEqual(Path(root, 'prompts').read_text().splitlines(), ['hold', 'B'])
+
     def test_command_approval_is_single_use(self):
         with tempfile.TemporaryDirectory() as root:
             state = Path(root, 'state')

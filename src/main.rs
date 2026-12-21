@@ -11,6 +11,8 @@ mod native;
 mod local;
 mod local_acp;
 mod providers;
+mod queue;
+use queue::Source;
 use providers::Provider;
 mod opencode_owner;
 mod session_registry;
@@ -179,17 +181,13 @@ fn session_has_status(record: &Value, statuses: &[&str]) -> bool {
         })
 }
 
-fn reserve_follow_up(record: &mut Value, prompt: &str) -> String {
-    let tid = Uuid::new_v4().to_string();
+fn archive_unknown(record: &mut Value) {
     if record["status"] == "unknown" {
         let unresolved = record["turn_id"].as_str().unwrap().to_owned();
         let history_turn_index = record["history"]
-            .as_array()
-            .unwrap()
-            .iter()
+            .as_array().map(|history| history.iter()
             .filter(|entry| entry["role"] == "user")
-            .count()
-            - 1;
+            .count().saturating_sub(1));
         record["previous_turns"][&unresolved] = json!({
             "status": "unknown", "stop_reason": null, "result": record["result"],
             "history_turn_index": history_turn_index,
@@ -202,6 +200,11 @@ fn reserve_follow_up(record: &mut Value, prompt: &str) -> String {
             .unwrap()
             .push(json!(unresolved));
     }
+}
+
+fn reserve_follow_up(record: &mut Value, prompt: &str, queued: bool) -> String {
+    let tid = queue::reserve(record, queued);
+    archive_unknown(record);
     record["turn_id"] = json!(tid);
     record["status"] = json!("running");
     record["result"] = json!("");
@@ -222,8 +225,10 @@ fn finish_turn(
     stop_reason: Option<&str>,
     event_reason: &str,
 ) {
+    let mut pause = None;
     if events.is_some() {
         update(sessions, id, |record| {
+            if status == "failed" && record["turn_id"] == turn_id { pause = Some("provider_failed"); }
             if let Some(turn) = turn_state_mut(record, turn_id) {
                 turn["status"] = json!("completion_pending");
             }
@@ -239,6 +244,10 @@ fn finish_turn(
                 if let Some(turn) = turn_state_mut(record, &turn_id) {
                     turn["status"] = json!(status);
                     turn["stop_reason"] = stop_reason;
+                    if record["turn_id"] == turn_id {
+                        queue::confirmed(record, status);
+                    }
+                    if !queue::waiting(record).is_empty() { sessions.wake_queue(); }
                     if let Some(ids) = record
                         .get_mut("unresolved_turn_ids")
                         .and_then(Value::as_array_mut)
@@ -251,7 +260,7 @@ fn finish_turn(
     };
     if let Some(events) = events {
         if let Err(error) =
-            events.queue_turn_event(TurnEvent::Completed, id, turn_id, event_reason, publish)
+            events.queue_turn_event(TurnEvent::Completed, id, turn_id, event_reason, pause, publish)
         {
             eprintln!("could not persist completion of turn {turn_id}: {error}");
         }
@@ -267,6 +276,7 @@ fn require_recovery(sessions: &Sessions, events: Option<&events::Events>, id: &s
             update(&sessions, &id, |record| {
                 if record["turn_id"] == turn_id && record["status"] == "recovering" {
                     record["status"] = json!("unknown");
+                    record["queue_pause"] = json!("recovery_required");
                 }
             })
         }
@@ -277,6 +287,7 @@ fn require_recovery(sessions: &Sessions, events: Option<&events::Events>, id: &s
             id,
             turn_id,
             "outcome_unknown",
+            Some("recovery_required"),
             publish,
         ) {
             eprintln!("could not persist recovery notice for turn {turn_id}: {error}");
@@ -400,6 +411,7 @@ fn launch(mut job: Launch) {
 struct State {
     local_clients: local::Pool,
     admission: Mutex<()>,
+    gates: Mutex<BTreeMap<String, std::sync::Weak<Mutex<()>>>>,
     codex_command: Option<PathBuf>,
     opencode_command: Option<PathBuf>,
     sessions: Sessions,
@@ -432,11 +444,13 @@ impl State {
                         ids.retain(|id| id != &turn_id);
                     }
                     if record["turn_id"] == turn_id && record["status"] == "pending_confirmation" {
-                        record["status"] = json!(match reason.as_str() {
+                        let status = match reason.as_str() {
                             "end_turn" => "completed",
                             "cancelled" => "cancelled",
                             _ => "failed",
-                        });
+                        };
+                        record["status"] = json!(status);
+                        queue::confirmed(record, status);
                         record["stop_reason"] = if reason == "failed" {
                             Value::Null
                         } else {
@@ -455,6 +469,7 @@ impl State {
         Ok(Self {
             local_clients: Default::default(),
             admission: Mutex::new(()),
+            gates: Mutex::default(),
             codex_command: executable("SESSION_SCHEDULER_ACP_COMMAND"),
             opencode_command: executable("SESSION_SCHEDULER_OPENCODE_COMMAND"),
             sessions,
@@ -772,6 +787,7 @@ impl State {
         if target == original["turn_id"] {
             record["status"] = json!(status);
             record["stop_reason"] = json!(reason);
+            queue::confirmed(record, status);
         }
         record["restart_blocked"] = json!(
             record["status"] == "pending_confirmation"
@@ -779,6 +795,7 @@ impl State {
                     .as_array()
                     .is_some_and(|ids| !ids.is_empty())
         );
+        self.sessions.wake_queue();
         record["reconciliation"] = json!({
             "source":if matches!(adapter.kind, AgentKind::OpenCode) { "opencode_owner" } else { "acp_session_load" },
             "turn_id":target, "latest_turn_id":original["turn_id"],
@@ -800,7 +817,7 @@ impl State {
             return (result(json!({"status":"unknown_provider"}), true), None);
         };
         if provider == Provider::Claude || provider.configured() {
-            return self.native_turn(args, false);
+            return self.native_turn(args, Source::Delegate);
         }
         let Some(kind) = provider.legacy() else {
             return (result(json!({"status":"adapter_unavailable"}), true), None);
@@ -811,7 +828,7 @@ impl State {
         };
         let (Some(executable), Some(prompt)) = (
             executable.clone(),
-            args["prompt"].as_str().filter(|p| !p.is_empty()),
+            args["prompt"].as_str().filter(|p| !p.trim().is_empty()),
         ) else {
             return (result(json!("Adapter or prompt unavailable"), true), None);
         };
@@ -963,6 +980,8 @@ impl State {
         id: &str,
         prompt: &str,
         original: Value,
+        args: &Value,
+        source: Source<'_>,
         mode: mode::RuntimeMode,
         workspace: PathBuf,
     ) -> (Value, Option<Launch>) {
@@ -1034,12 +1053,13 @@ impl State {
         let Some(record) = sessions.get_mut(id).filter(|record| **record == original) else {
             return unavailable();
         };
+        if !source.allowed(record) { return unavailable(); }
         let mut workers = self.workers.lock().unwrap();
         if workers.contains_key(id) || !connection.alive() {
             return unavailable();
         }
         record["runtimeMode"] = json!(mode);
-        let tid = reserve_follow_up(record, prompt);
+        let tid = reserve_follow_up(record, prompt, source.queued());
         connection.bind(id);
         let (sender, receiver) = mpsc::channel();
         workers.insert(id.to_owned(), sender);
@@ -1071,18 +1091,30 @@ impl State {
             cancel_writers: self.cancel_writers.clone(),
         };
         (
-            result(json!({"session_id":id,"turn_id":tid,"runtimeMode":mode}), false),
+            queue::started(record, args, source.queued()),
             Some(job),
         )
     }
 
-    fn follow_up(&self, args: &Value) -> (Value, Option<Launch>) {
+    // Never wait for a gate while holding the registry or the gate map.
+    fn gate(&self, key: String) -> Arc<Mutex<()>> {
+        let mut gates = self.gates.lock().unwrap();
+        gates.retain(|_, gate| gate.strong_count() != 0);
+        if let Some(gate) = gates.get(&key).and_then(|g| g.upgrade()) { return gate; }
+        let gate = Arc::new(Mutex::new(()));
+        gates.insert(key, Arc::downgrade(&gate));
+        gate
+    }
+
+    fn follow_up(&self, args: &Value, source: Source<'_>) -> (Value, Option<Launch>) {
         let (Some(id), Some(prompt)) = (
             args["session_id"].as_str(),
-            args["prompt"].as_str().filter(|p| !p.is_empty()),
+            args["prompt"].as_str().filter(|p| !p.trim().is_empty()),
         ) else {
             return (result(json!("Session and prompt required"), true), None);
         };
+        let gate = self.gate(format!("session:{id}"));
+        let _session = gate.lock().unwrap();
         let _admission = self.admission.lock().unwrap();
         let mut sessions = self.sessions.lock().unwrap();
         let Some(record) = sessions.get_mut(id) else {
@@ -1092,15 +1124,25 @@ impl State {
             Ok(workspace) => workspace,
             Err(error) => return (error, None),
         };
+        if let Source::FollowUp(_) = source {
+            if let Some(reply) = queue::retry(record, args) { return (reply, None); }
+        }
         if record["archiving"] == true
-            || record["restart_blocked"] == true
-            || session_has_status(
-                record,
-                &["running", "cancelling", "completion_pending", "recovering"],
-            )
+            || (record["queue_pause"].is_null() && (record["restart_blocked"] == true
+                || session_has_status(record, &["completion_pending", "recovering"])))
             || record["archived"] == true
         {
             return (result(json!("Session is not available"), true), None);
+        }
+        if !source.allowed(record) {
+            return (result(json!({"status":"access_denied"}), true), None);
+        }
+        if let Source::FollowUp(grant) = source {
+            if args["mode"] == "restart" {
+                drop(_admission);
+                return (queue::restart(self, sessions, args, grant), None);
+            }
+            if let Some(reply) = queue::enqueue(record, args, grant) { return (reply, None); }
         }
         let mode = local::applied_mode(args);
         let sender = self.workers.lock().unwrap().get(id).cloned();
@@ -1108,7 +1150,7 @@ impl State {
             let original = record.clone();
             drop(sessions);
             drop(_admission);
-            return self.resume_reconciled(id, prompt, original, mode, workspace);
+            return self.resume_reconciled(id, prompt, original, args, source, mode, workspace);
         };
         let usable = self
             .children
@@ -1124,7 +1166,7 @@ impl State {
         }
         let previous = record.clone();
         record["runtimeMode"] = json!(mode);
-        let tid = reserve_follow_up(record, prompt);
+        let tid = reserve_follow_up(record, prompt, source.queued());
         let job = Launch {
             action: Some(Action::Send(
                 sender,
@@ -1141,7 +1183,7 @@ impl State {
             cancel_writers: self.cancel_writers.clone(),
         };
         (
-            result(json!({"session_id":id,"turn_id":tid,"runtimeMode":mode}), false),
+            queue::started(record, args, source.queued()),
             Some(job),
         )
     }
@@ -1186,7 +1228,8 @@ impl State {
         if !matches!(
             record["status"].as_str(),
             Some("completed" | "failed" | "cancelled")
-        ) || record["archived"] == true
+        ) || !queue::waiting(record).is_empty()
+            || record["archived"] == true
             || record["archiving"] == true
             || record["unresolved_turn_ids"]
                 .as_array()
@@ -1336,11 +1379,17 @@ impl State {
                     "name":"list_providers", "description":"List adapters and supported operations, not access grants. Inspect a session for negotiated options.",
                     "inputSchema":{"type":"object","properties":{},"additionalProperties":false}
                 }));
+                catalog["tools"].as_array_mut().unwrap().push(queue::tool());
                 let local = Provider::Acp.configured();
                 if local {
                     catalog["tools"][0]["inputSchema"]["properties"]["agent"]["enum"].as_array_mut().unwrap().push(json!("acp"));
                 }
                 for tool in catalog["tools"].as_array_mut().unwrap() {
+                    if tool["name"] == "follow_up" {
+                        tool["description"] = json!("Auto steers a compatible running turn in the same mode, otherwise starts or queues. Use queue to wait, steer to intervene, or restart to cancel and reserve the next turn. Returns delivery and message_id. Reuse clientRequestId for retries within this session.");
+                        tool["inputSchema"]["properties"]["mode"] = json!({"type":"string","enum":["auto","queue","steer","restart"],"default":"auto"});
+                        tool["inputSchema"]["properties"]["clientRequestId"] = json!({"type":"string","minLength":1,"maxLength":128});
+                    }
                     if matches!(tool["name"].as_str(), Some("delegate" | "follow_up")) {
                         if local {
                             tool["inputSchema"]["properties"]["options"] = json!({"type":"object","properties":{"model":{"type":"string","description":"ACP only: exact model ID advertised by the agent. Omit to inherit."}},"additionalProperties":false});
@@ -1380,9 +1429,14 @@ impl State {
                 }
                 let local = if name == "delegate" { args["agent"] == "acp" } else { local_session };
                 match name {
+                    "queue" => queue::manage(self, args, &request["params"]["_schedulerGrant"]),
                     "list_workspaces" => result(json!(access::registry()), false),
                     "register_workspace" | "remove_workspace" => access::change_workspace(name, args),
                     "list_providers" => result(json!(Provider::catalog(&self.local_clients)), false),
+                    "follow_up" if args.get("mode").is_some_and(|m| m != "auto" && m != "queue" && m != "steer" && m != "restart") =>
+                        result(json!({"status":"unsupported_follow_up_mode","supported":["auto","queue","steer","restart"]}),true),
+                    "follow_up" if args.get("clientRequestId").is_some_and(|v| !v.as_str().is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= 128)) =>
+                        result(json!({"status":"invalid_client_request_id"}),true),
                     _ if !providers::validate(name,args,local) => result(json!({"status":"unsupported_option"}),true),
                     _ if unsupported =>
                         result(json!({"status":"operation_unavailable"}),true),
@@ -1405,7 +1459,7 @@ impl State {
                         }
                     }
                     "answer_question"=>self.answer_question(args),
-                    "follow_up" if native_session=>{let (response,job)=self.native_turn(args,true);launch=job;response}
+                    "follow_up" if native_session=>{let (response,job)=self.native_turn(args, Source::FollowUp(&request["params"]["_schedulerGrant"]));launch=job;response}
                     "reconnect_session" if native_session=>self.observe_native(args),
                     "cancel_turn"|"reconcile_session"|"archive_session" if native_session=>result(json!({"status":"operation_unavailable"}),true),
                     "list_sessions" => result(
@@ -1443,7 +1497,7 @@ impl State {
                         response
                     }
                     "follow_up" => {
-                        let (response, job) = self.follow_up(args);
+                        let (response, job) = self.follow_up(args, Source::FollowUp(&request["params"]["_schedulerGrant"]));
                         launch = job;
                         response
                     }
@@ -1491,7 +1545,8 @@ fn main() {
     }
     // Stdio reads its own process ceiling even when started from a desktop shell.
     env::remove_var("SESSION_SCHEDULER_ENVIRONMENT_FILE");
-    let state = State::new(None).expect("in-memory scheduler state");
+    let state = Arc::new(State::new(None).expect("in-memory scheduler state"));
+    queue::start(&state);
     for line in io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         let Ok(request) = serde_json::from_str::<Value>(&line) else {

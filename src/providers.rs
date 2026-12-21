@@ -15,6 +15,7 @@ pub(crate) struct Capabilities {
     pub attach: bool,
     pub reconnect: bool,
     pub cancel: bool,
+    pub steer: bool,
     pub archive: bool,
     pub change_model: bool,
 }
@@ -45,8 +46,8 @@ impl Provider {
     pub fn capabilities(self) -> Capabilities {
         let mut caps = Capabilities { start: true, follow: true, ..Default::default() };
         match self {
-            Self::Codex => { caps.attach = true; caps.reconnect = true; }
-            Self::Opencode => { caps.answer = access::managed(); caps.reconnect = true; }
+            Self::Codex => { caps.steer = true; caps.attach = true; caps.reconnect = true; }
+            Self::Opencode => { caps.steer = true; caps.answer = access::managed(); caps.reconnect = true; }
             Self::Claude => caps.answer = claude::configured(),
             Self::Acp => caps.follow = false, // granted only to a negotiated, live session
         }
@@ -93,13 +94,14 @@ impl Provider {
 // Project just the identifiers whose semantics the adapter has verified. In
 // particular, do not publish the resume baseline or provider environment.
 pub fn public_session(row: &mut Value) {
+    row["capabilities"]["steer"] = json!(row["native_adapter"] == true && Provider::parse(&row["agent"]).is_some_and(|p| p.capabilities().steer));
     if row["native_adapter"] == true && row["agent"] != "acp" {
         let settings = &row["native_settings"];
         row["effective_options"] = json!({"model":local_acp::safe_id(&settings["model"]),
             "effort":local_acp::safe_id(&settings["reasoningEffort"]),"mode":null});
     }
     if let Some(fields) = row.as_object_mut() {
-        for private in ["requests", "question_event_pending", "native_settings", "codex_created"] {
+        for private in ["receipts", "queue", "requests", "question_event_pending", "native_settings", "codex_created"] {
             fields.remove(private);
         }
     }
@@ -127,7 +129,7 @@ pub fn supports(row: &Value, name: &str) -> bool {
 pub fn validate(name: &str, args: &Value, local: bool) -> bool {
     let allowed: &[&str] = match name {
         "delegate" => &["agent","workspace","prompt","runtimeMode","request_id","options"],
-        "follow_up" => &["session_id","turn_id","prompt","runtimeMode","request_id","options"],
+        "follow_up" => &["mode","clientRequestId","session_id","turn_id","prompt","runtimeMode","request_id","options"],
         "import_session" => &["agent","workspace","native_session_id"],
         _ => return true,
     };

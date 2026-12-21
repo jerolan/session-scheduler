@@ -335,6 +335,9 @@ fn session_row(session: &Session) -> El {
     let outcome = session.stop_reason.as_ref().map(|s| format!(" · {s}")).unwrap_or_default();
     let mut status = col().gap(3.0)
         .child(label(format!("{}{outcome}", session.status)));
+    if let Some(count) = session.queue_label() {
+        status = status.child(muted(count));
+    }
     if session.archived {
         status = status.child(text("Archivada").font(k.ty.text_xsmall).color(k.c.text_muted));
     }

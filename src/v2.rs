@@ -144,6 +144,22 @@ impl Api {
     }
 }
 
+pub(crate) fn interrupt(session: &str) -> bool {
+    let Ok(api) = Api::new() else { return false };
+    let Ok(response) = api.request(&format!("/api/session/{session}/interrupt"), Some(json!({}))) else { return false };
+    serde_json::from_reader::<_, Value>(response.take(4096)).is_ok_and(|v| v["interrupted"] == true)
+}
+
+pub(crate) fn steer(session: &str, inbox: &str, text: &Value) -> Result<(), &'static str> {
+    let api = Api::new().map_err(|_| "steer_unsupported")?;
+    let ack = api.data(&format!("/api/session/{session}/prompt"), Some(json!({
+        "id":inbox, "text":text, "delivery":"steer", "resume":false
+    }))).map_err(|e| if e == INVALID { "steer_rejected" } else { "steer_unconfirmed" })?;
+    if ack["sessionID"] == session && ack["id"] == inbox && ack["type"] == "user" && ack["delivery"] == "steer" {
+        Ok(())
+    } else { Err("steer_unconfirmed") }
+}
+
 pub(crate) fn run(
     workspace: &Path,
     native: Option<&str>,
@@ -281,7 +297,9 @@ impl Api {
                         return Err(CANCELLED.into())
                     }
                     "session.inbox.delivered" if d["inboxID"] == message => delivered = true,
-                    "session.inbox.delivered" if delivered => return Err(RECOVER.into()),
+                    "session.inbox.delivered" if delivered => {
+                        if !emit(json!({"check_steer":d["inboxID"]})) { return Err(RECOVER.into()); }
+                    }
                     "session.text.ended" if delivered => {
                         if assistant != d["assistantMessageID"] {
                             assistant = d["assistantMessageID"].clone();
@@ -318,7 +336,7 @@ impl Api {
             }
             if let Some(seq) = watermark.filter(|seq| cursor.is_none_or(|c| c < *seq) || !delivered)
             {
-                if let Some((idle, text)) = self.snapshot(session, message)? {
+                if let Some((idle, text)) = self.snapshot(session, message, &mut emit)? {
                     reconcile(&mut pending, &mut emit)?;
                     if !emit(json!({"native_cursor":seq,"native_run_id":idle["id"]})) {
                         return Err(CANCELLED.into());
@@ -345,7 +363,7 @@ impl Api {
     // The desktop server can advance log.synced without storing bus payloads.
     // Read newest first, then walk forward from our exact user message to the
     // first idle marker. A later user in the same turn makes attribution unsafe.
-    fn snapshot(&self, session: &str, message: &str) -> Result<Option<(Value, String)>, String> {
+    fn snapshot(&self, session: &str, message: &str, emit: &mut impl FnMut(Value) -> bool) -> Result<Option<(Value, String)>, String> {
         let mut path = format!("/api/session/{session}/message?order=desc&limit=200");
         let mut newer = Vec::new();
         for _ in 0..16 {
@@ -358,6 +376,7 @@ impl Api {
                     for msg in newer.iter().rev() {
                         let msg: &Value = msg;
                         match msg["type"].as_str() {
+                            Some("user") if emit(json!({"check_steer":msg["id"]})) => (),
                             Some("user" | "location-switched") => return Err(RECOVER.into()),
                             Some("assistant") => {
                                 text = msg["content"]

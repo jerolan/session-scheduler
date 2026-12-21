@@ -128,7 +128,11 @@ for line in sys.stdin:
         result = settings
     elif method == "turn/start":
         prompt = params["input"][0]["text"]
+        if prompt == 'slow start':
+            import time
+            time.sleep(2.4)
         if case == "own-thread":
+            with Path("prompts").open("a") as log: print(prompt, file=log)
             Path("turn.json").write_text(json.dumps(params))
         else:
             assert params == dict(threadId=thread["id"],input=[dict(type="text",text=prompt)],
@@ -138,6 +142,31 @@ for line in sys.stdin:
         raise AssertionError(method)
     send(id=req["id"],result=result)
     if method == "turn/start":
+        if prompt == "fail":
+            send(method="turn/completed",params=dict(threadId=thread["id"],turn=dict(id="native-turn",status="failed")))
+            continue
+        if prompt == "active":
+            texts = []
+            while True:
+                control = json.loads(sys.stdin.readline())
+                if control['method'] == 'turn/interrupt':
+                    assert control['params'] == dict(threadId=thread['id'],turnId='native-turn')
+                    send(id=control['id'],result={})
+                    send(method='turn/completed',params=dict(threadId=thread['id'],turn=dict(id='native-turn',status='interrupted')))
+                    sys.exit(0)
+                assert control['method'] == 'turn/steer'
+                text = control['params']['input'][0]['text']
+                assert control['params'] == dict(threadId=thread['id'], expectedTurnId='native-turn', input=[dict(type='text',text=text)])
+                texts.append(text)
+                if text == "lost ack": sys.exit(0)
+                send(id=control['id'],result=dict(turnId='native-turn'))
+                if text in ('auto','promoted'): break
+            send(method='item/completed', params=dict(threadId=thread['id'],turnId='native-turn',item=dict(type='agentMessage',text=' '.join(texts))))
+            send(method='turn/completed',params=dict(threadId=thread['id'],turn=dict(id='native-turn',status='completed')))
+            continue
+        if prompt == "hold":
+            sys.stdin.read()
+            break
         if prompt == "disconnect":
             break
         if prompt == "batch":
@@ -154,7 +183,7 @@ for line in sys.stdin:
             if prompt == "question": continue
             reply = json.loads(sys.stdin.readline())
             assert reply["id"] == 99 and reply["result"] == {"decision":"decline"}
-        else: assert prompt == "hello"
+        else: assert prompt == "hello" or (case == "own-thread" and prompt in ("B", "C", "D"))
         for tid, text in [("other","wrong"),("native-turn","world")]:
             send(method="item/completed",params=dict(threadId=thread["id"],turnId=tid,item=dict(type="agentMessage",text=text)))
             send(method="turn/completed",params=dict(threadId=thread["id"],turn=dict(id=tid,status="completed")))

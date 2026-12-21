@@ -64,6 +64,14 @@ class Providers(unittest.TestCase):
             self.assert_capabilities(row['capabilities'])
         return {row['agent']: row for row in rows}
 
+    def test_steer_support(self):
+        with self.harness() as (state, workspace, _, env, _):
+            with self.workspace_mcp(state, workspace, extra=env) as (_, call):
+                catalog = self.catalog(call)
+                for agent in sorted(PROVIDERS):
+                    with self.subTest(agent=agent):
+                        self.assertIs(catalog[agent]['capabilities']['steer'], agent in ('codex','opencode'))
+
     def assert_capabilities(self, capabilities):
         self.assertTrue(CAPABILITIES <= capabilities.keys(), capabilities)
         for key in CAPABILITIES:
@@ -107,6 +115,17 @@ class Providers(unittest.TestCase):
                 self.denied(call, 'delegate', self.delegate_args(workspace))
                 self.assertEqual(self.success(call, 'list_sessions', {}), [])
                 self.assertEqual(self.wire(log), [])
+
+    def test_restart_local_acp(self):
+        for version in [1,2]:
+            with self.subTest(version=version), self.harness(version) as (state, workspace, log, env, _):
+                with self.workspace_mcp(state, workspace, extra=env) as (_, call):
+                    first = self.success(call,'delegate',self.delegate_args(workspace, 'wait cancel'))
+                    self.await_value(lambda: self.wire(log, 'session/prompt'), bool)
+                    second = self.success(call,'follow_up',dict(self.session_ref(first),mode='restart',prompt='B'))
+                    self.assertEqual(second['delivery'], 'restarted')
+                    self.completed(call, second)
+                    self.assertEqual(len(self.wire(log, 'session/cancel')), 1)
 
     def test_claude_requires_packaged_sdk(self):
         with self.harness() as (state, workspace, log, env, _):
@@ -339,17 +358,36 @@ class Providers(unittest.TestCase):
                 self.assertEqual(self.success(call, 'inspect_session', ref), initial)
                 self.assertEqual(self.wire(log), [])
 
-    def test_busy_acp_session_refuses_second_turn_without_resending_first(self):
+    def test_restart_pauses_live_only_acp_queue(self):
+        with self.harness() as (state, workspace, log, env, _):
+            with self.workspace_mcp(state, workspace, extra=env) as (_, call):
+                ids = self.success(call, 'delegate', self.delegate_args(workspace, 'hold turn'))
+                self.await_value(lambda: self.wire(log, 'session/prompt'), bool)
+                ref = self.session_ref(ids)
+                receipt = self.success(call, 'follow_up', dict(ref, prompt='second'))
+            with self.workspace_mcp(state, workspace, extra=env) as (_, call):
+                row = self.success(call, 'inspect_session', ref)
+                self.assertEqual(row.get('queue_pause'), 'recovery_required')
+                self.assertEqual(self.denied(call, 'queue', dict(ref, action='resume'))['status'], 'session_unavailable')
+                self.assertEqual(self.success(call, 'inspect_session', ref)['queue_pause'], 'recovery_required')
+                self.assertEqual(self.success(call, 'queue', dict(ref, action='list'))['messages'][0]['message_id'], receipt['message_id'])
+                self.assertEqual(len(self.wire(log, 'session/prompt')), 1)
+
+    def test_busy_acp_session_queues_second_turn_without_resending_first(self):
         with self.harness() as (state, workspace, log, env, _):
             with self.workspace_mcp(state, workspace, extra=env) as (_, call):
                 ids = self.success(call, 'delegate', self.delegate_args(workspace, 'hold turn'))
                 self.await_value(lambda: self.wire(log, 'session/prompt'), bool)
                 try:
-                    self.denied(call, 'follow_up', dict(self.session_ref(ids), prompt='must not run'))
+                    next_turn = self.success(call, 'follow_up', dict(self.session_ref(ids), prompt='second'))
+                    self.assertEqual(next_turn['delivery'], 'queued')
+                    self.assertEqual(len(self.wire(log, 'session/prompt')), 1)
                 finally:
                     (workspace / 'release').touch()
-                self.completed(call, ids)
-                self.assertEqual(len(self.wire(log, 'session/prompt')), 1)
+                row = self.await_value(lambda: self.success(call, 'inspect_session', self.session_ref(ids)),
+                                       lambda r: r['turn_id'] == next_turn['message_id'] and r['status'] == 'completed')
+                self.assertEqual([m['text'] for m in row['messages'] if m['author'] == 'Dot'], ['hold turn', 'second'])
+                self.assertEqual(len(self.wire(log, 'session/prompt')), 2)
 
     def test_duplicate_native_identity_does_not_dispatch_a_second_prompt(self):
         with self.harness() as (state, workspace, log, env, _):
@@ -368,10 +406,15 @@ class Providers(unittest.TestCase):
                 ids = self.success(call, 'delegate', args)
                 ref = self.session_ref(ids)
                 row = self.await_value(lambda: self.success(call, 'inspect_session', ref),
-                                       lambda row: row['status'] not in ('running', 'starting', 'queued'))
-                self.assertNotEqual(row['status'], 'completed')
+                                       lambda row: row['status'] == 'unknown')
+                self.assertEqual(row['queue_pause'], 'recovery_required')
                 self.assertFalse(row['capabilities']['continue'])
-                self.denied(call, 'follow_up', dict(ref, prompt='must not run'))
+                receipt = self.success(call, 'follow_up', dict(ref, prompt='must not run'))
+                self.assertEqual(receipt['delivery'], 'queued')
+                queued = self.success(call, 'queue', dict(ref, action='list'))
+                self.assertEqual([m['message_id'] for m in queued['messages']], [receipt['message_id']])
+                self.assertEqual(call("queue", dict(ref, action="resume")), (True, dict(status="session_unavailable")))
+                self.assertEqual(self.success(call, "inspect_session", ref)["queue_pause"], "recovery_required")
                 self.denied(call, 'reconnect_session', ref)
                 retry_error, retry = call('delegate', args)
                 if not retry_error:

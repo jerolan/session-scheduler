@@ -7,6 +7,7 @@ const controller=new AbortController()
 const deny={behavior:'deny',message:'This operation is not available through Scheduler.'}
 const send=frame=>process.stdout.write(JSON.stringify(frame)+'\n')
 const approvals=new Map()
+let interrupted=false
 let pending
 input.once('close',()=>controller.abort())
 function cancel(){
@@ -58,6 +59,7 @@ async function run({session, resume, executable, prompt, permissionMode}){
     }
   }
   for await(const msg of query({prompt,options})){
+    if(interrupted)break
     if(msg.session_id && msg.session_id!==session)throw Error()
     if(msg.type==='user' && pending?.answered && Array.isArray(msg.message?.content)){
       const receipt=msg.message.content.find(c=>c.type==='tool_result' && c.tool_use_id===pending.id)
@@ -67,7 +69,8 @@ async function run({session, resume, executable, prompt, permissionMode}){
       }
     }
     if(msg.type==='result'){
-      if(msg.session_id!==session || pending)throw Error()
+      if(interrupted)break
+    if(msg.session_id!==session || pending)throw Error()
       send({type:'result',session,ok:msg.subtype==='success'&&msg.is_error===false,text:msg.result})
       return
     }
@@ -77,6 +80,11 @@ async function run({session, resume, executable, prompt, permissionMode}){
 input.once('line',line=>{
   input.on('line',raw=>{
     const reply=JSON.parse(raw)
+    if(reply.type==='interrupt'){
+      interrupted=true
+      controller.abort()
+      return
+    }
     if(reply.type==='approval'){
       const slot=approvals.get(reply.id)
       if(!slot)return
@@ -90,7 +98,7 @@ input.once('line',line=>{
     pending.answered=true
     pending.resolve({behavior:'allow',updatedInput:{questions:pending.questions,answers:reply.answer}})
   })
-  run(JSON.parse(line)).catch(()=>{process.exitCode=1}).finally(()=>{
+  run(JSON.parse(line)).catch(()=>{if(interrupted)send({type:'interrupted'});else process.exitCode=1}).finally(()=>{
     input.close()
     process.stdin.unref()
   })

@@ -78,6 +78,13 @@ for line in sys.stdin:
             update(sessionUpdate='state_update', state='running')
         if prompt == 'disconnect after dispatch':
             break
+        if prompt == 'wait cancel':
+            cancel = json.loads(sys.stdin.readline())
+            record(cancel)
+            assert cancel == dict(jsonrpc='2.0', method='session/cancel', params=dict(sessionId=session))
+            if version == 2: update(sessionUpdate='state_update', state='idle',stopReason='cancelled')
+            else: send(id=id,result=dict(stopReason='cancelled'))
+            continue
         if prompt == 'hold turn':
             wait_for_release()
         if prompt.startswith('edit '):

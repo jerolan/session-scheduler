@@ -69,12 +69,46 @@ La importación no abre otra sesión ni envía un mensaje.
 
 ## Encargo de seguimiento por MCP
 
-Para un encargo adicional explícito del usuario, llama a `follow_up` con el
-`session_id`, `runtimeMode` y el nuevo `prompt`. La sesión debe estar libre y el workspace
-debe seguir registrado. Si el proceso se reinició, el Scheduler
-vuelve a comprobar que la sesión nativa está libre antes de enviar el
-encargo en esa misma sesión. `follow_up` devuelve el mismo `session_id` y
-un nuevo `turn_id`.
+Para un encargo adicional, llama a `follow_up` con `session_id`, `runtimeMode`
+y `prompt`. Usa un `clientRequestId` único por mensaje en la sesión. Si repites
+el ID, recibes la respuesta original incluso si el turno ya terminó.
+
+Consulta `capabilities.steer` en `inspect_session`. Cada envío aceptado devuelve
+`session_id`, `message_id` y `delivery`. Elige `mode` según lo que quieras hacer:
+
+- `auto` (predeterminado): si hay un turno en curso y admite la intervención con el mismo modo de ejecución, entrega el mensaje a ese turno (`steered`). En los demás casos aplica `queue`.
+- `queue`: inicia un turno si la sesión está libre y la cola activa y vacía (`started`). En otro caso espera en orden de llegada (`queued`). El `message_id` será el `turn_id` del nuevo turno.
+- `steer`: interviene en el turno actual (`steered`) sin cambiar su `turn_id` ni sus permisos. Requiere un turno en curso y el mismo modo efectivo. Si el adaptador no lo admite, devuelve `steer_unsupported`. Ante `steer_unconfirmed`, consulta el historial antes de decidir cómo seguir. No reenvíes el mensaje con otro ID.
+- `restart`: solicita la cancelación y reserva el siguiente turno por delante de la cola (`restarted`). La respuesta incluye el `turn_id` reservado. El nuevo turno espera a que se confirme el desenlace anterior y se compruebe el acceso. Cada turno emite su propio aviso. No se puede editar ni reordenar la reserva.
+
+En HTTP, el core conserva la cola al reiniciar. Antes de enviar el siguiente
+mensaje comprueba el acceso de Dot y el registro del workspace. Si se perdió
+la conexión, debe confirmar el desenlace del turno anterior sin reenviarlo.
+Si no puede observar ese turno, la cola queda en `recovery_required`. En Claude, `resume` permite continuar la sesión sin repetir el turno interrumpido. ACP local pierde su conexión al reiniciar.
+
+Para gestionar los mensajes pendientes, llama a `queue` con `session_id` y `action`:
+
+- `list`: devuelve `messages` en orden de salida con `message_id` y `preview` (hasta 120 caracteres). Usa `limit` (1–100, por defecto 20) y pasa `next_offset` como `offset` hasta recibir `null`. Si cambia el orden, vuelve a empezar desde 0.
+- `read`: devuelve el `text` completo del `message_id` indicado. Tras `promote_to_steer`, incluye `promotion` con la entrega o `steer_unconfirmed`. El recibo original sigue siendo `queued`; consulta `read` antes de decidir cómo seguir.
+- `edit`: sustituye el texto de `message_id` por `text` sin cambiar el ID ni el modo de ejecución.
+- `cancel`: retira `message_id` de la cola. El contador de la sesión solo incluye los mensajes pendientes.
+- `reorder`: mueve `message_id` delante de `before_message_id`. Omite el destino o usa `null` para moverlo al final.
+- `promote_to_steer`: entrega el `message_id` pendiente al turno en curso. Si no hay turno o el adaptador no admite `steer`, el mensaje sigue en la cola.
+- `resume`: reanuda la cola pausada. Si la sesión está libre, el core intenta iniciar el primer mensaje. Sin pausa devuelve `resumed: false`. Si se perdió la sesión ACP local, devuelve `session_unavailable` y mantiene la pausa.
+
+Consulta `queue_pause` en `inspect_session`. La pausa impide iniciar turnos desde la cola y usar `restart`. Una intervención autorizada sobre un turno en curso no reanuda la cola.
+
+- `provider_failed`: llama a `queue` con `action: "resume"` para continuar.
+- `recovery_required`: la cola continúa cuando se confirma el desenlace o al usar `resume`. El proveedor debe permitir continuar la sesión. Si la recuperación confirma un fallo, la pausa cambia a `provider_failed`.
+- `access_revoked`: Rune muestra la pausa en todas las sesiones al revocar o vencer el acceso. Vuelve a autorizar a Dot. El core comprueba el modo de cada mensaje y conserva cualquier pausa del turno anterior. `resume` no concede acceso.
+
+En HTTP, suscribe a Dot a `queue.paused` mediante `events/subscribe` con
+`arguments: {}` o con `arguments.session_id` para una sesión. El webhook
+incluye `session_id`, `turn_id` y `reason` (`provider_failed` o
+`recovery_required`). Admite nuevos motivos. La suscripción es independiente
+de `turn.completed` y `turn.recovery_required`. Sin acceso no se envían avisos.
+
+Con `read-only` solo puedes usar `list` y `read`. Para modificar un mensaje se exige el acceso de su `follow_up`. Si el mensaje o el destino ya salió de la cola, recibes `message_not_queued` con el ID correspondiente.
 
 `inspect_session` conserva el ID de sesión ACP y el historial de la
 conversación. El estado y el resultado corresponden al turno más reciente.
@@ -119,7 +153,7 @@ recuperados compatibles. Si la carga no permite identificar el turno,
 conserva el historial observado.
 
 Si queda disponible la conexión y la sesión está sin un turno activo, una
-llamada explícita a `follow_up` puede iniciar un turno con otro ID, aunque
+llamada a `queue` con `action: "resume"` permite iniciar el siguiente turno con otro ID, aunque
 el desenlace original siga indeterminado. En ese caso,
 `inspect_session` conserva su ID en `unresolved_turn_ids` y muestra el
 estado y resultado del nuevo turno en los campos habituales.

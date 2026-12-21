@@ -62,6 +62,7 @@ pub fn authorize(name: &str, args: &Value, caller: Option<&Value>) -> Result<(),
     }
     let ceiling: Ceiling = serde_json::from_value(policy["runtimeModeCeiling"].clone())
         .map_err(|_| "access_denied")?;
+    if name == "queue" && matches!(args["action"].as_str(), Some("list" | "read")) { return Ok(()); }
     if matches!(name, "list_approvals" | "list_workspaces" | "list_sessions" | "inspect_session" | "list_providers" | "confirm_event") {
         return Ok(());
     }

@@ -14,7 +14,7 @@ fn run(
     expected: &serde_json::Value,
     emit: impl FnMut(serde_json::Value) -> bool,
 ) -> Result<String, String> {
-    codex::prepare(workspace, native, expected, None, |head| head == "finished")?.send(prompt, mode::RuntimeMode::Supervised, emit)
+    codex::prepare(workspace, native, expected, None, |head| head == "finished")?.send(&uuid::Uuid::new_v4().to_string(), prompt, mode::RuntimeMode::Supervised, emit)
 }
 
 fn fixture() -> std::path::PathBuf {

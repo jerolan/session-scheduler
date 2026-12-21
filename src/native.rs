@@ -18,11 +18,21 @@ fn can_dispatch(row: &Value) -> bool {
 }
 
 impl State {
-    pub(super) fn native_turn(&self, args: &Value, follow: bool) -> (Value, Option<Launch>) {
+    pub(super) fn native_turn(&self, args: &Value, source: Source<'_>) -> (Value, Option<Launch>) {
+        let gate = args["session_id"].as_str().map(|id| self.gate(format!("session:{id}")));
+        let _session = gate.as_ref().map(|g| g.lock().unwrap());
+        // Native request IDs are unique across sessions, including during preparation.
+        let request = args["request_id"].as_str().map(|key| self.gate(format!("request:{key}")));
+        let _request = request.as_ref().map(|g| g.lock().unwrap());
+        self.admit_native(args, source, false)
+    }
+
+    fn admit_native(&self, args: &Value, source: Source<'_>, fallback: bool) -> (Value, Option<Launch>) {
+        let follow = !matches!(source, Source::Delegate);
+        let queued = source.queued();
         let Some(prompt) = args["prompt"].as_str().filter(|s| !s.trim().is_empty()) else {
             return denied("invalid_prompt");
         };
-        let _admission = self.admission.lock().unwrap();
         let mut sessions = self.sessions.lock().unwrap();
         let previous = if follow {
             let Some(record) = args["session_id"].as_str().and_then(|id| sessions.get(id)) else {
@@ -54,18 +64,38 @@ impl State {
         if args.get("request_id").is_some() && request.is_none() {
             return denied("invalid_request");
         }
+        if follow && !queued {
+            let row = previous.as_ref().unwrap();
+            if let Some(reply) = queue::retry(row, args) { return (reply, None); }
+        }
         if let Some(key) = request {
             for record in sessions.values() {
+                // Native request keys are global, including reservations still in the FIFO.
+                if let Some(item) = queue::waiting(record).iter().find(|item| item["args"]["request_id"] == key) {
+                    if item["args"] != *args { return denied("request_conflict"); }
+                    if !queued { return (result(item["receipt"].clone(), false), None); }
+                }
                 if let Some(entry) = record["requests"].get(key) {
+                    let original = if let Some(message) = entry.get("steer_message") {
+                        record["messages"].as_array().and_then(|messages| messages.iter().find(|m| m["message_id"] == *message))
+                            .and_then(|m| m["text"].as_str())
+                    } else { prompt_for(record, &entry["turn_id"]) };
                     if record["workspace"] != json!(workspace)
                         || record["agent"] != agent
-                        || prompt_for(record, &entry["turn_id"]) != Some(prompt)
+                        || original != Some(prompt)
                         || entry["follow"] != follow
                         || entry["model"] != args["options"]["model"]
                         || entry["runtimeMode"] != args["runtimeMode"]
                         || (follow && record["session_id"] != args["session_id"])
                     {
                         return denied("request_conflict");
+                    }
+                    if follow {
+                        let reply = entry.get("receipt").cloned().unwrap_or_else(|| json!({
+                            "delivery":"started", "message_id":entry["turn_id"], "turn_id":entry["turn_id"],
+                            "session_id":record["session_id"], "runtimeMode":entry["appliedMode"]
+                        }));
+                        return (result(reply.clone(), reply["status"] == "steer_unconfirmed"), None);
                     }
                     return (
                         result(
@@ -80,12 +110,30 @@ impl State {
         let mut row = if let Some(old) = &previous {
             if old["native_adapter"] != true
                 || old["archived"] == true
-                || old["restart_blocked"] == true
-                || old["unresolved_turn_ids"]
-                    .as_array()
-                    .is_some_and(|ids| !ids.is_empty())
+                || (old["restart_blocked"] == true && old["queue_pause"].is_null())
                 || old["workspace"] != json!(workspace)
-                || !matches!(old["status"].as_str(), Some("completed" | "idle"))
+            {
+                return denied("session_unavailable");
+            }
+            if let Source::FollowUp(grant) = source {
+                let record = sessions.get_mut(args["session_id"].as_str().unwrap()).unwrap();
+                if args["mode"] == "restart" {
+                    return (queue::restart(self, sessions, args, grant), None);
+                }
+                if args["mode"] == "steer" || (!fallback && provider.capabilities().steer && record["status"] == "running"
+                    && args["mode"] != "queue" && queue::same_mode(record, args)) {
+                    match queue::steer(self, sessions, args, grant, None) {
+                        Ok(reply) => return (reply, None),
+                        Err("no_running_turn" | "turn_not_ready" | "steer_rejected") if args["mode"] != "steer" => {
+                            // Re-read the turn after readiness or a definitive rejection.
+                            return self.admit_native(args, source, true);
+                        }
+                        Err(status) => return (queue::steer_error(status), None),
+                    }
+                }
+                if let Some(reply) = queue::enqueue(record, args, grant) { return (reply, None); }
+            }
+            if !queue::dispatchable(old)
                 || !old["native_session_id"].is_string()
             {
                 return denied("session_unavailable");
@@ -122,7 +170,7 @@ impl State {
         }
         let id = row["session_id"].as_str().unwrap().to_owned();
         // Reject a busy or unowned thread before reserving a turn or recording
-        // a prompt. Keep the admission lock, but never block registry readers on IO.
+        // a prompt. Keep the session gate, but never block registry readers on IO.
         let prepared = if follow && agent == "codex" {
             let Some(head) = row["native_run_id"].as_str()
             else {
@@ -148,9 +196,13 @@ impl State {
         } else {
             None
         };
-        let tid = Uuid::new_v4().to_string();
+        if !source.allowed(&row) { return denied("access_denied"); }
+        let receipt = queue::waiting(&row).first().map(|item| item["receipt"].clone());
+        archive_unknown(&mut row);
+        let tid = queue::reserve(&mut row, queued);
         if let Some(key) = request {
             row["requests"][key] = json!({"turn_id":tid,"follow":follow,"runtimeMode":args["runtimeMode"],"appliedMode":applied});
+            if let Some(receipt) = receipt { row["requests"][key]["receipt"] = receipt; }
             if let Some(model) = args["options"].get("model") {
                 row["requests"][key]["model"] = model.clone();
             }
@@ -165,7 +217,12 @@ impl State {
             row[key] = Value::Null;
         }
         if row["agent"] == "claude" {
+            row["capabilities"]["continue"] = json!(true);
             row["capabilities"]["answer"] = json!(true);
+        }
+        if row["status"] == "failed" {
+            row["unavailable_reason"] = Value::Null;
+            row["capabilities"]["continue"] = json!(true);
         }
         row["turn_id"] = json!(tid);
         row["status"] = json!("running");
@@ -175,6 +232,9 @@ impl State {
             .as_array_mut()
             .unwrap()
             .push(json!({"author":"Dot","text":prompt,"turn_id":tid}));
+        let reply = if follow { queue::started(&mut row, args, queued) } else {
+            result(json!({"session_id":id,"turn_id":tid,"runtimeMode":applied}), false)
+        };
         sessions.insert(id.clone(), row);
         let job = Launch {
             action: Some(local.map(Action::Local).unwrap_or(Action::Native(prepared))),
@@ -186,7 +246,7 @@ impl State {
             cancel_writers: self.cancel_writers.clone(),
         };
         (
-            result(json!({"session_id":id,"turn_id":tid,"runtimeMode":applied}), false),
+            reply,
             Some(job),
         )
     }
@@ -207,6 +267,10 @@ pub(super) fn execute(
     let native = row["native_session_id"].as_str();
     let prompt = prompt_for(&row, &row["turn_id"]).unwrap_or_default();
     let emit = |patch: Value| {
+        if let Some(inbox) = patch.get("check_steer") {
+            return sessions.lock().unwrap().get(&id).is_some_and(|r| r["messages"].as_array().is_some_and(|messages|
+                messages.iter().any(|m| m["turn_id"] == tid && m["kind"] == "steer" && m["inbox_id"] == *inbox)));
+        }
         if let Some(request) = patch["approval"].as_str() {
             approvals::bind(request, &id, &tid);
             return events.as_ref().is_none_or(|e| e.queue_approval(&id, &tid, request).is_ok());
@@ -250,7 +314,7 @@ pub(super) fn execute(
                 (Some(_), Some(ready)) if can_dispatch(&row) => Ok(*ready),
                 _ => Err("codex_unavailable".into()),
             };
-            ready.and_then(|ready| ready.send(prompt, mode, emit))
+            ready.and_then(|ready| ready.send(&tid, prompt, mode, emit))
         }
         Some("claude") if !recover => claude::run(workspace, native, prompt, &tid, mode, emit),
         Some("opencode") => v2::run(workspace, native, prompt, &tid, mode, || can_dispatch(&row), emit),
@@ -291,6 +355,7 @@ pub(super) fn execute(
         match outcome {
             Ok(text) => {
                 update(&sessions, &id, |r| {
+                    r["restart_blocked"] = json!(false);
                     r["result"] = json!(text);
                     if r["messages"].as_array().unwrap().iter().any(|m| {
                         m["turn_id"] == tid && m["author"] == "Agent" && m["kind"].is_null()
@@ -301,7 +366,6 @@ pub(super) fn execute(
                         .as_array_mut()
                         .unwrap()
                         .push(json!({"author":"Agent","text":text,"turn_id":tid}));
-                    r["restart_blocked"] = json!(false);
                 });
                 ("completed", "end_turn")
             }
@@ -318,6 +382,7 @@ pub(super) fn execute(
             Err(e) if e.ends_with("cancelled") => ("cancelled", "cancelled"),
             Err(error) => {
                 update(&sessions, &id, |r| {
+                    r["restart_blocked"] = json!(false);
                     r["unavailable_reason"] = json!(error);
                     r["capabilities"]["continue"] = json!(false)
                 });
@@ -476,7 +541,7 @@ pub(super) fn restore(state: &State) {
         .values()
         .filter(|r| {
             r["native_adapter"] == true
-                && matches!(r["agent"].as_str(), Some("opencode" | "codex"))
+                && (matches!(r["agent"].as_str(), Some("opencode" | "codex")) || !queue::waiting(r).is_empty())
                 && (r["question_event_pending"] == true
                     || matches!(
                         r["status"].as_str(),
@@ -489,6 +554,13 @@ pub(super) fn restore(state: &State) {
         let (Some(id), Some(tid)) = (row["session_id"].as_str(), row["turn_id"].as_str()) else {
             continue;
         };
+        if row["status"] == "pending_confirmation" && !queue::waiting(&row).is_empty()
+            && (!recoverable(&row, tid) || !row["native_session_id"].is_string())
+        {
+            update(&state.sessions, id, |r| r["status"] = json!("recovering"));
+            require_recovery(&state.sessions, state.events.as_deref(), id, tid);
+            continue;
+        }
         if !access::active() {
             continue;
         }

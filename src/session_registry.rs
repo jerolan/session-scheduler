@@ -14,6 +14,7 @@ pub(crate) struct SessionRegistry {
     records: Mutex<SessionRecords>,
     database: Option<Mutex<Connection>>,
     _state: Option<StateFiles>,
+    queue_worker: std::sync::OnceLock<std::thread::Thread>,
 }
 pub(crate) struct SessionGuard<'a> {
     records: MutexGuard<'a, SessionRecords>,
@@ -72,6 +73,12 @@ impl Drop for SessionGuard<'_> {
     }
 }
 impl SessionRegistry {
+    pub(crate) fn wake_queue(&self) {
+        if let Some(worker) = self.queue_worker.get() { worker.unpark(); }
+    }
+    pub(crate) fn watch_queue(&self) {
+        self.queue_worker.set(std::thread::current()).unwrap();
+    }
     pub(crate) fn lock(&self) -> Result<SessionGuard<'_>, ()> {
         self.records
             .lock()
@@ -87,6 +94,7 @@ impl SessionRegistry {
             return Ok(Self {
                 records: Mutex::new(BTreeMap::new()),
                 database: None,
+                queue_worker: Default::default(),
                 _state: None,
             });
         }
@@ -108,6 +116,7 @@ impl SessionRegistry {
         Ok(Self {
             records: Mutex::new(records),
             database: Some(Mutex::new(database)),
+            queue_worker: Default::default(),
             _state: Some(state),
         })
     }
@@ -137,10 +146,13 @@ fn load_records(
                 crate::claude::expire(&mut record);
             }
         }
-        record["restart_blocked"] = json!(active || unresolved);
+        record["restart_blocked"] = json!(active || (unresolved && record["native_adapter"] != true));
         if record["native_adapter"] == true {
             if record["agent"] == "acp" {
                 record["restart_blocked"] = json!(true);
+                if !active && !crate::queue::waiting(&record).is_empty() && record["queue_pause"].is_null() {
+                    record["queue_pause"] = json!("recovery_required");
+                }
                 record["capabilities"]["continue"] = json!(false);
                 record["capabilities"]["change_model"] = json!(false);
             }
@@ -179,7 +191,12 @@ fn registry_metadata(record: &Value) -> Value {
             "native_message_id",
             "native_run_id",
             "messages",
+            "previous_turns",
+            "unresolved_turn_ids",
             "requests",
+            "queue",
+            "queue_pause",
+            "receipts",
             "status",
             "stop_reason",
             "result",
@@ -205,6 +222,9 @@ fn registry_metadata(record: &Value) -> Value {
         "opencode_managed": record["opencode_managed"],
         "archived": record["archived"], "unresolved_turn_ids": record["unresolved_turn_ids"],
         "reconciliation": record["reconciliation"],
+        "receipts": record["receipts"],
+        "queue": record["queue"],
+        "queue_pause": record["queue_pause"],
         "created_at": record["created_at"]
     })
 }

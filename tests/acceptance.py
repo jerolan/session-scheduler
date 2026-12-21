@@ -130,10 +130,26 @@ class Acceptance(unittest.TestCase):
         current = json.loads(self.call('inspect_session', args)['content'][0]['text'])
         self.assertEqual(current, completed)
 
-    def test_follow_up_rejects_running_and_unusable_sessions(self):
+    def test_follow_up_reports_unsupported_modes(self):
+        first = self.finish('hello')
+        for mode in ('invalid',):
+            reply = self.call('follow_up', dict(session_id=first['session_id'], prompt='B', mode=mode))
+            self.assertTrue(reply['isError'])
+            self.assertEqual(json.loads(reply['content'][0]['text'])['status'], 'unsupported_follow_up_mode')
+
+    def test_follow_up_queues_without_interrupting_sessions(self):
         created = json.loads(self.call('delegate', {'workspace':self.tmp.name, 'prompt':'hello'})['content'][0]['text'])
+        denied = self.call('follow_up', dict(session_id=created['session_id'], prompt='change', mode='steer'))
+        self.assertTrue(denied['isError'])
+        self.assertEqual(json.loads(denied['content'][0]['text'])['status'], 'steer_unsupported')
         response = self.call('follow_up', {'session_id':created['session_id'], 'prompt':'recall'})
-        self.assertTrue(response['isError'])
+        self.assertFalse(response['isError'], response)
+        receipt = json.loads(response['content'][0]['text'])
+        self.assertEqual(receipt['delivery'], 'queued')
+        self.assertTrue(receipt['message_id'])
+        promotion = self.call('queue', dict(session_id=created['session_id'],action='promote_to_steer',message_id=receipt['message_id']))
+        self.assertTrue(promotion['isError'])
+        self.assertEqual(json.loads(promotion['content'][0]['text'])['status'], 'steer_unsupported')
         current = json.loads(self.call('inspect_session', {'session_id':created['session_id']})['content'][0]['text'])
         self.assertEqual(current['turn_id'], created['turn_id'])
         self.assertEqual(current['history'][0], {'role':'user','text':'hello'})
@@ -141,7 +157,7 @@ class Acceptance(unittest.TestCase):
         failed = self.finish('disconnect')
         self.assertEqual(failed['status'], 'unknown')
         self.assertTrue(self.call('archive_session', {'session_id':failed['session_id']})['isError'])
-        self.assertTrue(self.call('follow_up', {'session_id':failed['session_id'], 'prompt':'recall'})['isError'])
+        self.assertEqual(json.loads(self.call('follow_up', {'session_id':failed['session_id'], 'prompt':'recall'})['content'][0]['text'])['delivery'], 'queued')
 
     def test_scheduler_credentials_are_not_inherited_by_agent(self):
         self.assertEqual(self.finish('check_scheduler_environment')['status'], 'completed')
@@ -245,7 +261,7 @@ class Acceptance(unittest.TestCase):
     def test_disconnected_turn_is_unknown_and_never_repeated(self):
         created = json.loads(self.call('delegate', {'workspace':self.tmp.name, 'prompt':'disconnect'})['content'][0]['text'])
         self.wait_for_status(created, 'unknown')
-        self.assertTrue(self.call('follow_up', dict(created, prompt='recall'))['isError'])
+        self.assertEqual(json.loads(self.call('follow_up', dict(created, prompt='recall'))['content'][0]['text'])['delivery'], 'queued')
         time.sleep(.2)
         self.assertEqual(Path(self.tmp.name, 'invocations').read_text(), 'x')
     def test_uncertain_turn_keeps_loaded_context_for_explicit_follow_up(self):
@@ -258,12 +274,13 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(self.wait_for_status(ids, 'unknown'), original)
         self.assertEqual(json.loads(Path(self.tmp.name, 'interrupted.json').read_text())['loads'], 4)
 
+        self.assertFalse(self.call('queue', dict(ids, action='resume'))['isError'])
         response = self.call('follow_up', dict(ids, prompt='recall'))
         self.assertFalse(response['isError'], response['content'])
         follow_up = json.loads(response['content'][0]['text'])
         self.assertEqual(follow_up['session_id'], ids['session_id'])
         self.assertNotEqual(follow_up['turn_id'], ids['turn_id'])
-        self.assertTrue(self.call('follow_up', dict(ids, prompt='recall'))['isError'])
+        self.assertEqual(follow_up['delivery'], 'started')
         continued = self.wait_for_status(follow_up, 'completed')
         self.assertEqual(continued['result'], 'pong')
         self.assertEqual(continued['acp_session_id'], original['acp_session_id'])
@@ -334,6 +351,7 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(Path(self.tmp.name, 'invocations').read_text(), 'x')
 
     def wait_for_status(self, ids, expected):
+        ids = {k: v for k, v in ids.items() if k not in ('delivery', 'message_id')}
         for _ in range(120):
             record = json.loads(self.call('inspect_session', ids)['content'][0]['text'])
             if record['status'] == expected:
