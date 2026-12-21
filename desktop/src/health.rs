@@ -90,13 +90,22 @@ impl Health {
         }
     }
 
+    pub fn unpublish(&mut self) {
+        *self = Self { local: self.local, ..Self::default() };
+    }
+
     pub fn exited(&mut self) {
         self.tunnel = Status::Failed;
         self.tunnel_problem = Some(Problem::TransportExited);
         self.route = Status::Pending;
+        self.read_verified = false;
     }
 
     pub fn observe(&mut self, mode: &str, event: &str) {
+        if mode == "https" && matches!(event, "verified" | "tls_failed" | "auth_failed" | "wrong_ingress" | "unreachable") {
+            self.tunnel = Status::Pending;
+            self.tunnel_problem = None;
+        }
         match event {
             "connected" => {
                 self.tunnel = Status::Healthy;
@@ -124,6 +133,7 @@ impl Health {
             "read_verified" | "revoked" => {
                 self.access_problem = None;
                 self.read_verified = event == "read_verified";
+                if event == "revoked" { self.subscription = Subscription::Removed; }
             }
             "subscribed" => self.subscription = Subscription::Subscribed,
             "unsubscribed" => self.subscription = Subscription::Removed,

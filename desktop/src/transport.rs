@@ -212,6 +212,7 @@ impl Transport {
         }
         self.stop();
         self.managed=false;
+        self.health.unpublish();
         self.resource=None; self.destination=None; self.consent=None;
         self.authorized=false; self.verified=false;
         self.route_failed = false;
@@ -394,12 +395,12 @@ impl Transport {
         if self.phase == "cleanup_pending" { self.refresh_cleanup(); return; }
         if let Some(events) = &self.events {
             for event in events.try_iter() {
-                if !self.grant_revoked || !matches!(event.as_str(), "accepted" | "read_verified") {
-                    self.health.observe(self.mode, &event);
+                if self.grant_revoked && matches!(event.as_str(), "accepted" | "read_verified") {
+                    continue;
                 }
+                self.health.observe(self.mode, &event);
                 match event.as_str() {
                     "deadline_changed" => self.snapshot_changed=true,
-                    "accepted" | "read_verified" if self.grant_revoked => {},
                     "authorized" => {self.grant_revoked=false;self.snapshot_changed=true; self.authorized=true; self.phase="verify".into(); self.consent=None; self.access="Autorizado · falta comprobar lectura";}
                     "read_verified" => {self.authorized=true;self.verified=true;self.phase="manage".into();self.access="Lectura MCP comprobada";}
                     "verified" => {self.route_failed=false;self.tunnel="HTTPS verificado";self.notice=None;self.phase = self.ready_phase();}
@@ -560,7 +561,9 @@ mod tests {
         assert!(policy().get("runtimeModeCeiling").is_none());
         assert_eq!(app.destination.as_deref(),Some("http://127.0.0.1:49211/mcp"));
         let generation=policy()["connection"]["generation"].clone();
+        app.receive("tls_failed");
         app.revoke();
+        assert!(app.health.problems().is_empty());
         assert_eq!(policy()["revoked"], true);
         assert_eq!(policy()["cleanup"]["mode"], "https");
         assert_eq!(policy()["cleanup"]["generation"], generation);

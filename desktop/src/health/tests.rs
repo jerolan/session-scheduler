@@ -162,3 +162,22 @@ fn retrying_preserves_start() {
     health.snapshot(Some(&retry), later);
     assert_eq!(health.problems(), [Retrying { since: later }]);
 }
+
+#[test]
+fn https_recovers_after_exit() {
+    let mut app = connection("https");
+    app.receive("read_verified");
+    app.health.exited();
+    app.receive("verified");
+    assert!(app.health.problems().is_empty());
+    assert_eq!(app.health.stages(), [Pending, Pending, Healthy, Pending]);
+}
+
+#[test]
+fn revocation_retires_subscription_failure() {
+    let mut app = connection("open");
+    app.receive("subscription_failed");
+    app.receive("revoked");
+    assert!(app.health.problems().is_empty());
+    assert_eq!(app.health.subscription, Subscription::Removed);
+}
