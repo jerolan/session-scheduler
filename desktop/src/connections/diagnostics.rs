@@ -55,20 +55,34 @@ pub fn diagnostics(state: &State, transport: Option<&Transport>) -> El {
 fn detail(state: &State, health: &Health) -> Vec<El> {
     const IDLE: &str = "Sin actividad desde que abriste la app";
     let snapshot = state.rows.as_ref().ok();
-    let reading = health.problems().into_iter().find_map(|problem| match problem {
+    let last_read = snapshot.and_then(|s| s.last_read_at.as_deref()).and_then(crate::snapshot::utc_minute);
+    let last_subscription = snapshot.and_then(|s| s.last_subscription_at.as_deref()).and_then(crate::snapshot::utc_minute);
+    let rejection = health.problems().into_iter().find_map(|problem| match problem {
         Problem::CoreRejected => Some("Solicitud rechazada por el Scheduler"),
         Problem::Denied => Some("Acceso rechazado"),
         _ => None,
-    }).unwrap_or(if health.read_verified { "Comprobada" } else { IDLE });
-    let subscription = match health.subscription {
-        Subscription::Unchecked => IDLE,
-        Subscription::Subscribed => "Última suscripción aceptada",
-        Subscription::Removed => "Cancelada",
-        Subscription::Failed => "Falló la suscripción",
+    });
+    let mut reading: Vec<_> = rejection.into_iter().map(line).collect();
+    if let Some(at) = last_read {
+        reading.push(line(format!("Última lectura: {at}")));
+    } else if reading.is_empty() {
+        reading.push(line(if health.read_verified { "Comprobada" } else { IDLE }));
+    }
+    let mut subscription = match health.subscription {
+        Subscription::Removed => vec![line("Cancelada")],
+        Subscription::Failed => vec![line("Falló la suscripción")],
+        Subscription::Unchecked | Subscription::Subscribed => Vec::new(),
     };
+    if let Some(at) = last_subscription {
+        subscription.push(line(format!("Última suscripción: {at}")));
+    } else if subscription.is_empty() {
+        subscription.push(line(if health.subscription == Subscription::Subscribed {
+            "Última suscripción aceptada"
+        } else { IDLE }));
+    }
     let mut rows = vec![
-        setting("dot-reading", "Lectura MCP", vec![line(reading)], None),
-        setting("dot-subscription", "Suscripción de finalización", vec![line(subscription)], None),
+        setting("dot-reading", "Lectura MCP", reading, None),
+        setting("dot-subscription", "Suscripción de finalización", subscription, None),
     ];
     let mut lines = Vec::new();
     if let Some(snapshot) = snapshot {

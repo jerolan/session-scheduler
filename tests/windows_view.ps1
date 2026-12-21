@@ -100,7 +100,16 @@ try {
             $current.Name
         }
     }
+    $activity = @($labels | Where-Object { $_ -match '^Última (lectura|suscripción):' })
+    if ($Scene -eq 'diagnostics') {
+        foreach ($date in $activity) {
+            if ($date -notmatch '^Última (lectura|suscripción): \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$') {
+                throw "Unexpected Dot activity date: $date"
+            }
+        }
+    }
     if ($Scene -eq 'connections') {
+        if ($activity.Count) { throw 'Unexpected diagnostic dates' }
         foreach ($moved in 'Lectura MCP','Suscripción','Suscripción de finalización','Entrega de eventos') {
             if ($labels -contains $moved) { throw "Unexpected diagnostic row: $moved" }
         }

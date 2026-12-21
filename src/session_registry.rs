@@ -73,6 +73,23 @@ impl Drop for SessionGuard<'_> {
     }
 }
 impl SessionRegistry {
+    pub(crate) fn record_activity(&self, kind: &str) {
+        let Some(database) = &self.database else { return };
+        let database = database.lock().unwrap();
+        if let Err(error) = database.execute(
+            "INSERT OR REPLACE INTO dot_activity (kind, at) VALUES (?, ?)",
+            [kind, &chrono::Utc::now().to_rfc3339()],
+        ) {
+            eprintln!("could not save Dot activity: {error}");
+        }
+    }
+
+    pub(crate) fn last_activity(&self, kind: &str) -> Option<String> {
+        self.database.as_ref()?.lock().unwrap().query_row(
+            "SELECT at FROM dot_activity WHERE kind = ?", [kind], |row| row.get(0),
+        ).ok()
+    }
+
     pub(crate) fn wake_queue(&self) {
         if let Some(worker) = self.queue_worker.get() { worker.unpark(); }
     }
@@ -109,7 +126,8 @@ impl SessionRegistry {
         database
             .execute_batch(
                 "PRAGMA synchronous=FULL;
-                 CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, metadata TEXT NOT NULL);",
+                 CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, metadata TEXT NOT NULL);
+                 CREATE TABLE IF NOT EXISTS dot_activity (kind TEXT PRIMARY KEY, at TEXT NOT NULL);",
             )
             .map_err(io::Error::other)?;
         let records = load_records(&database).map_err(io::Error::other)?;

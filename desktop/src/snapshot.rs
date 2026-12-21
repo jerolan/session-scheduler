@@ -25,6 +25,8 @@ pub struct Snapshot {
     pub receipt: Option<Receipt>,
     pub delivery: Option<Delivery>,
     pub confirmed_event: Option<String>,
+    pub last_read_at: Option<String>,
+    pub last_subscription_at: Option<String>,
     access: Option<Access>,
 }
 
@@ -61,6 +63,10 @@ struct Access {
     harnesses: Vec<String>,
 }
 
+pub fn utc_minute(at: &str) -> Option<String> {
+    Some(format!("{} UTC", at.get(..16)?.replacen('T', " ", 1)))
+}
+
 impl Session {
     pub fn queue_label(&self) -> Option<String> {
         if let Some(reason) = self.queue_pause.as_deref() {
@@ -84,8 +90,7 @@ impl Session {
 
     /// Minute precision of the recorded creation time, in UTC.
     pub fn created(&self) -> Option<String> {
-        let at = self.created_at.as_deref()?;
-        (at.len() >= 16).then(|| format!("{} UTC", at[..16].replacen('T', " ", 1)))
+        self.created_at.as_deref().and_then(utc_minute)
     }
 
     /// One line for a session that needs attention.

@@ -837,6 +837,18 @@ mod tests {
     }
 
     #[test]
+    fn diagnostics_reopens_with_last_dot_activity() {
+        let (mut state, transport) = connection();
+        state.rows = Ok(serde_json::from_value(json!({
+            "sessions":[], "last_read_at":"2026-08-01T14:32:05+00:00",
+            "last_subscription_at":"2026-07-30T03:21:09Z"
+        })).unwrap());
+        let text = labels(&diagnostics(&state, Some(&transport)));
+        assert!(text.windows(4).any(|rows| rows == ["Lectura MCP", "Última lectura: 2026-08-01 14:32 UTC",
+            "Suscripción de finalización", "Última suscripción: 2026-07-30 03:21 UTC"]), "{text:?}");
+    }
+
+    #[test]
     fn diagnostics_shows_live_open_tunnel_and_dot_activity() {
         let (state, mut transport) = connection();
         for event in ["connected", "read_verified", "subscribed"] { transport.receive(event); }

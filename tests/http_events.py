@@ -487,7 +487,10 @@ for line in sys.stdin:
                 self.assertFalse(call('archive_session', ids)[0])
                 self.assertEqual(call('list_sessions', {}), (False, []))
             with self.workspace_mcp(root, root, read_port=port):
-                self.assertEqual(json.loads(request()[1]), {'sessions': [dict(expected, archived=True)]})
+                snapshot = json.loads(request()[1])
+                self.assertIn('last_read_at', snapshot)
+                snapshot.pop('last_read_at')
+                self.assertEqual(snapshot, {'sessions': [dict(expected, archived=True)]})
 
     def workspace_session(self, call, ids, status):
         deadline = time.monotonic() + 5
@@ -889,11 +892,58 @@ for line in sys.stdin:
             ids.append(reply['message_id'])
         return first['session_id'], ids
 
+    def test_last_read_survives_restart(self):
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            port = sock.getsockname()[1]
+        with tempfile.TemporaryDirectory() as root:
+            with self.workspace_mcp(root, root, read_port=port) as (rpc, call):
+                rpc('tools/call', {'name': 'list_sessions'}, authenticated=False)
+                self.assertNotIn('last_read_at', self.desktop_snapshot(port))
+                self.assertEqual(call('list_sessions', {}), (False, []))
+                read = self.desktop_snapshot(port)['last_read_at']
+                self.assertRegex(read, r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}')
+            with self.workspace_mcp(root, root, read_port=port):
+                self.assertEqual(self.desktop_snapshot(port)['last_read_at'], read)
+
+    def test_last_completion_subscription_and_read_survive_restart(self):
+        with ExitStack() as cleanup:
+            root = cleanup.enter_context(tempfile.TemporaryDirectory())
+            receiver = cleanup.enter_context(ThreadingHTTPServer(('127.0.0.1', 0), Receiver))
+            receiver.messages = queue.Queue()
+            receiver.wrong = False
+            threading.Thread(target=receiver.serve_forever, daemon=True).start()
+            cleanup.callback(receiver.shutdown)
+            callback = f'http://127.0.0.1:{receiver.server_port}/callback'
+            extra = dict(SESSION_SCHEDULER_CALLBACK_URL=callback, SESSION_SCHEDULER_TEST_LOOPBACK_CALLBACK='1')
+            with socket.socket() as sock:
+                sock.bind(('127.0.0.1', 0))
+                port = sock.getsockname()[1]
+            with self.workspace_mcp(root, root, read_port=port, extra=extra) as (rpc, call):
+                delivery = dict(mode='webhook', url=callback, secret=SECRET)
+                params = dict(name='turn.completed', arguments={}, delivery=delivery)
+                rpc('events/subscribe', dict(params, name='question.asked'))
+                self.assertNotIn('last_subscription_at', self.desktop_snapshot(port))
+                self.assertEqual(call('list_sessions', {}), (False, []))
+                read = self.desktop_snapshot(port)['last_read_at']
+                subscription = rpc('events/subscribe', params)
+                self.assertTrue(subscription['id'])
+                accepted = self.desktop_snapshot(port)['last_subscription_at']
+                self.assertEqual(rpc('events/unsubscribe', params), {})
+                self.assertRegex(accepted, r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}')
+            with self.workspace_mcp(root, root, read_port=port, extra=extra):
+                reopened = self.desktop_snapshot(port)
+                self.assertEqual(reopened['last_read_at'], read)
+                self.assertEqual(reopened['last_subscription_at'], accepted)
+
     def desktop_rows(self, port):
+        return self.desktop_snapshot(port)['sessions']
+
+    def desktop_snapshot(self, port):
         conn = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
         try:
             conn.request('GET', '/sessions', headers={'Authorization': 'Bearer reader'})
-            return json.loads(conn.getresponse().read())['sessions']
+            return json.loads(conn.getresponse().read())
         finally:
             conn.close()
 
