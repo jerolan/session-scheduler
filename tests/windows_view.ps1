@@ -14,7 +14,7 @@ foreach ($path in @($DesktopExe,$Tree,$env:SCHEDULER_DESKTOP_PROFILE)) {
 $steps = if ($Actions) { $Actions.Split(',') }
 foreach ($key in $steps) {
     if ($Scene -eq 'diagnostics' -and $key -in 'refresh','check-route') { continue }
-    if ($Scene -eq 'connections' -and $key -in 'secure','open','dot-connect','dot-review','dot-cancel-draft','refresh','dot-cancel-publication') { continue }
+    if ($Scene -eq 'connections' -and $key -in 'banner-diagnostics','secure','open','dot-connect','dot-review','dot-cancel-draft','refresh','dot-cancel-publication') { continue }
     throw 'Invalid action for the selected scene'
 }
 
@@ -84,6 +84,7 @@ try {
             }
         }
         Invoke-RuneButton $key
+        if ($key -eq 'banner-diagnostics') { $null = Wait-RuneElement -Title 'Revisión por etapas' }
         if ($key -eq 'dot-cancel-publication') {
             $null = Wait-RuneElement -Title 'Acceso de Dot revocado'
         } else {
