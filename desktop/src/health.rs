@@ -8,7 +8,10 @@ pub enum Stage { Local, Tunnel, Route, Dot }
 pub enum Status { #[default] Pending, Healthy, Failed }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Problem { SecureDisconnected, OpenDisconnected, HttpsFailed, TransportExited, Denied, CoreRejected }
+pub enum Problem { SecureDisconnected, OpenDisconnected, HttpsFailed, TransportExited, Denied, CoreRejected, SubscriptionFailed }
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Subscription { #[default] Unchecked, Subscribed, Removed, Failed }
 
 #[derive(Default)]
 pub struct Health {
@@ -16,13 +19,21 @@ pub struct Health {
     tunnel: Status,
     tunnel_problem: Option<Problem>,
     route: Status,
-    dot: Status,
+    pub subscription: Subscription,
+    pub read_verified: bool,
     access_problem: Option<Problem>,
 }
 
 impl Health {
     pub fn stages(&self) -> [Status; 4] {
-        [self.local, self.tunnel, self.route, self.dot]
+        let dot = if self.access_problem.is_some() {
+            Status::Failed
+        } else if self.read_verified {
+            Status::Healthy
+        } else {
+            Status::Pending
+        };
+        [self.local, self.tunnel, self.route, dot]
     }
 
     pub fn first_failure(&self) -> Option<Stage> {
@@ -35,6 +46,7 @@ impl Health {
         self.tunnel_problem.into_iter()
             .chain((self.route == Status::Failed).then_some(Problem::HttpsFailed))
             .chain(self.access_problem)
+            .chain((self.subscription == Subscription::Failed).then_some(Problem::SubscriptionFailed))
             .collect()
     }
 }
@@ -45,7 +57,7 @@ pub enum Classification { Transient, Permanent }
 impl Problem {
     pub fn classification(self) -> Classification {
         match self {
-            Self::HttpsFailed | Self::Denied | Self::CoreRejected => Classification::Permanent,
+            Self::HttpsFailed | Self::Denied | Self::CoreRejected | Self::SubscriptionFailed => Classification::Permanent,
             Self::SecureDisconnected | Self::OpenDisconnected | Self::TransportExited => Classification::Transient,
         }
     }
@@ -78,16 +90,18 @@ impl Health {
             }
             "core_rejected" => {
                 self.access_problem = Some(Problem::CoreRejected);
-                self.dot = Status::Failed;
             }
             "denied" => {
                 self.access_problem = Some(Problem::Denied);
-                self.dot = Status::Failed;
             }
-            "accepted" => {
+            "accepted" | "authorized" => self.access_problem = None,
+            "read_verified" | "revoked" => {
                 self.access_problem = None;
-                self.dot = Status::Pending;
+                self.read_verified = event == "read_verified";
             }
+            "subscribed" => self.subscription = Subscription::Subscribed,
+            "unsubscribed" => self.subscription = Subscription::Removed,
+            "subscription_failed" => self.subscription = Subscription::Failed,
             _ => {}
         }
     }

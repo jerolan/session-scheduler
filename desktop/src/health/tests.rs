@@ -84,3 +84,36 @@ fn core_rejected() {
     app.receive("accepted");
     assert!(app.health.problems().is_empty());
 }
+
+#[test]
+fn dot_requires_read() {
+    let mut app = connection("open");
+    app.receive("authorized");
+    assert_eq!(app.health.stages()[3], Pending);
+    app.receive("accepted");
+    app.receive("read_verified");
+    app.receive("accepted");
+    assert_eq!(app.health.stages()[3], Healthy);
+    assert!(app.health.read_verified);
+    app.receive("revoked");
+    app.receive("read_verified");
+    assert_eq!(app.health.stages()[3], Pending);
+    assert!(!app.health.read_verified);
+}
+
+#[test]
+fn subscription_failed() {
+    let mut app = connection("open");
+    assert_eq!(app.health.subscription, Subscription::Unchecked);
+    app.receive("subscription_failed");
+    app.receive("accepted");
+    assert_eq!(app.health.problems(), [SubscriptionFailed]);
+    assert_eq!(SubscriptionFailed.classification(), Permanent);
+    app.receive("subscribed");
+    assert!(app.health.problems().is_empty());
+    assert_eq!(app.health.subscription, Subscription::Subscribed);
+    app.receive("acknowledged");
+    assert_eq!(app.health.subscription, Subscription::Subscribed);
+    app.receive("unsubscribed");
+    assert_eq!(app.health.subscription, Subscription::Removed);
+}
