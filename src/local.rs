@@ -3,12 +3,15 @@
 use super::*;
 use local_acp::Client;
 use std::sync::{LazyLock, mpsc::SyncSender};
-static ACTIVE: LazyLock<Mutex<BTreeMap<String, SyncSender<Value>>>> = LazyLock::new(Mutex::default);
+static ACTIVE: LazyLock<Mutex<BTreeMap<String, (SyncSender<Value>, bool)>>> = LazyLock::new(Mutex::default);
 
 pub fn interrupt(tid: &str, session: &Value) -> bool {
-    ACTIVE.lock().unwrap().get(tid).is_some_and(|tx| tx.try_send(json!({
+    let mut active = ACTIVE.lock().unwrap();
+    let Some((tx, sent)) = active.get_mut(tid) else { return false };
+    *sent = tx.try_send(json!({
         "jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":session}
-    })).is_ok())
+    })).is_ok();
+    *sent
 }
 use crate::mode::RuntimeMode;
 
@@ -154,7 +157,8 @@ impl Pending {
             let writer = client.permission_writer()?;
             let mut approvals = Permissions::new(job.events.as_deref(), id, tid);
             client.prompt(&self.prompt, &mut sent, || {
-                ACTIVE.lock().unwrap().insert(tid.to_string(),writer.clone());
+                ACTIVE.lock().unwrap().insert(tid.to_string(), (writer.clone(),false));
+                || ACTIVE.lock().unwrap().get(tid).is_some_and(|(_, sent)| *sent)
             }, |frame| {
                 let writer = writer.clone();
                 approvals.handle(self.mode, &self.workspace, frame, move |reply| writer.try_send(reply).is_ok())
