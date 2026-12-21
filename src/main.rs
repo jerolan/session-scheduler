@@ -820,7 +820,7 @@ impl State {
             return (result(json!({"status":"workspace_not_registered","workspace":workspace}), true), None);
         }
 
-        self.start_delegate(workspace, kind, executable, prompt.to_owned(), json!(local::applied_mode(serde_json::from_value(args["runtimeMode"].clone()).expect("authorized runtime mode"))))
+        self.start_delegate(workspace, kind, executable, prompt.to_owned(), local::applied_mode(args))
     }
     fn start_delegate(
         &self,
@@ -828,7 +828,7 @@ impl State {
         kind: AgentKind,
         executable: PathBuf,
         prompt: String,
-        mode: Value,
+        mode: mode::RuntimeMode,
     ) -> (Value, Option<Launch>) {
         let sid = Uuid::new_v4().to_string();
         let tid = Uuid::new_v4().to_string();
@@ -963,7 +963,7 @@ impl State {
         id: &str,
         prompt: &str,
         original: Value,
-        mode: Value,
+        mode: mode::RuntimeMode,
         workspace: PathBuf,
     ) -> (Value, Option<Launch>) {
         let unavailable = || (result(json!("Session is not available"), true), None);
@@ -1038,7 +1038,7 @@ impl State {
         if workers.contains_key(id) || !connection.alive() {
             return unavailable();
         }
-        record["runtimeMode"] = mode.clone();
+        record["runtimeMode"] = json!(mode);
         let tid = reserve_follow_up(record, prompt);
         connection.bind(id);
         let (sender, receiver) = mpsc::channel();
@@ -1102,7 +1102,7 @@ impl State {
         {
             return (result(json!("Session is not available"), true), None);
         }
-        let mode = json!(local::applied_mode(serde_json::from_value(args["runtimeMode"].clone()).expect("authorized runtime mode")));
+        let mode = local::applied_mode(args);
         let sender = self.workers.lock().unwrap().get(id).cloned();
         let Some(sender) = sender else {
             let original = record.clone();
@@ -1123,7 +1123,7 @@ impl State {
             return (result(json!("Session is not available"), true), None);
         }
         let previous = record.clone();
-        record["runtimeMode"] = mode.clone();
+        record["runtimeMode"] = json!(mode);
         let tid = reserve_follow_up(record, prompt);
         let job = Launch {
             action: Some(Action::Send(

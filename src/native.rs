@@ -95,7 +95,7 @@ impl State {
             json!({"session_id":Uuid::new_v4(),"agent":agent,"workspace":workspace,"messages":[],"requests":{},"native_adapter":true,"archived":false,"capabilities":provider.capabilities()})
         };
         let applied = match provider {
-            Provider::Opencode | Provider::Acp => json!(local::applied_mode(serde_json::from_value(args["runtimeMode"].clone()).expect("authorized runtime mode"))),
+            Provider::Opencode | Provider::Acp => json!(local::applied_mode(args)),
             _ => args["runtimeMode"].clone(),
         };
         row["runtimeMode"] = applied.clone();

@@ -67,7 +67,8 @@ pub fn refresh(pool: &Pool, row: &mut Value) {
     row["options_source"] = json!("last_observed");
 }
 
-pub fn applied_mode(requested: RuntimeMode) -> RuntimeMode {
+pub fn applied_mode(args: &Value) -> RuntimeMode {
+    let requested = serde_json::from_value(args["runtimeMode"].clone()).expect("authorized runtime mode");
     if requested == RuntimeMode::Auto { RuntimeMode::Supervised } else { requested }
 }
 
@@ -117,7 +118,7 @@ impl Pending {
         }
         row["native_session_id"] = info["session_id"].clone();
         describe(row, &info, true);
-        Ok(Self { client, pool:pool.clone(), prompt:args["prompt"].as_str().unwrap().to_owned(), model, mode:serde_json::from_value(args["runtimeMode"].clone()).map_err(|_| "invalid_runtime_mode")?, workspace:workspace.to_owned() })
+        Ok(Self { client, pool:pool.clone(), prompt:args["prompt"].as_str().unwrap().to_owned(), model, mode:applied_mode(args), workspace:workspace.to_owned() })
     }
 
     pub fn register(&self, id: &str) {
@@ -142,12 +143,11 @@ impl Pending {
                 update(&job.sessions,id,|row| describe(row,&client.info(),true));
             }
             if !allowed() { return Err("access_denied"); }
-            let applied = applied_mode(self.mode);
             let writer = client.permission_writer()?;
             let mut approvals = Permissions::new(job.events.as_deref(), id, tid);
             client.prompt(&self.prompt, &mut sent, |frame| {
                 let writer = writer.clone();
-                approvals.handle(applied, &self.workspace, frame, move |reply| writer.try_send(reply).is_ok())
+                approvals.handle(self.mode, &self.workspace, frame, move |reply| writer.try_send(reply).is_ok())
             })
         })();
         let live = outcome.is_ok() && client.alive();
