@@ -26,6 +26,10 @@ Sesión delegada que deja de aparecer en el listado activo y conserva su histori
 
 Entorno de trabajo de un proyecto en el que se abren y se agrupan sus sesiones delegadas.
 
+**Ruta**
+
+Camino público por el que Dot llega al Session Scheduler local. Puede ser OpenTunnel, un túnel seguro o un túnel propio del usuario. El túnel es el proceso que sostiene la ruta, no la ruta misma.
+
 **Reconexión de sesión**
 
 Restablecimiento del acceso a una sesión delegada existente para inspeccionar su historial o enviarle otro encargo.
