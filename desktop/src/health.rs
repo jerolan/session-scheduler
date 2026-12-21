@@ -1,3 +1,5 @@
+use crate::snapshot::Delivery;
+
 #[cfg(test)]
 mod tests;
 
@@ -79,12 +81,12 @@ impl Health {
     pub fn snapshot(&mut self, snapshot: Option<&crate::snapshot::Snapshot>, now: std::time::Instant) {
         self.local = if snapshot.is_some() { Status::Healthy } else { Status::Failed };
         if let Some(snapshot) = snapshot {
-            self.delivery_problem = match snapshot.delivery.as_deref() {
-                Some("retrying") => match self.delivery_problem {
+            self.delivery_problem = match snapshot.delivery {
+                Some(Delivery::Retrying) => match self.delivery_problem {
                     Some(problem @ Problem::Retrying { .. }) => Some(problem),
                     _ => Some(Problem::Retrying { since: now }),
                 },
-                Some("failed") => Some(Problem::DeliveryFailed),
+                Some(Delivery::Failed) => Some(Problem::DeliveryFailed),
                 _ => None,
             };
         }

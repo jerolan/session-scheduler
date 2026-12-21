@@ -20,9 +20,20 @@ pub struct Session {
 pub struct Snapshot {
     pub sessions: Vec<Session>,
     pub receipt: Option<Receipt>,
-    pub delivery: Option<String>,
+    pub delivery: Option<Delivery>,
     pub confirmed_event: Option<String>,
     access: Option<Access>,
+}
+
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Delivery {
+    CallbackAccepted,
+    Retrying,
+    Failed,
+    AuthorizationRequired,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Deserialize)]
@@ -118,11 +129,11 @@ impl Snapshot {
     }
 
     pub fn delivery(&self) -> &'static str {
-        match self.delivery.as_deref() {
-            Some("callback_accepted") => "Último callback aceptado",
-            Some("retrying") => "Entrega pendiente de reintento",
-            Some("failed") => "Falló la entrega · revisa el callback",
-            Some("authorization_required") => "Entrega en espera · valida la autorización",
+        match self.delivery {
+            Some(Delivery::CallbackAccepted) => "Último callback aceptado",
+            Some(Delivery::Retrying) => "Entrega pendiente de reintento",
+            Some(Delivery::Failed) => "Falló la entrega · revisa el callback",
+            Some(Delivery::AuthorizationRequired) => "Entrega en espera · valida la autorización",
             _ => "Entrega en Dot pendiente de comprobar",
         }
     }

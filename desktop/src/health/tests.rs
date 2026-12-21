@@ -181,3 +181,15 @@ fn revocation_retires_subscription_failure() {
     assert!(app.health.problems().is_empty());
     assert_eq!(app.health.subscription, Subscription::Removed);
 }
+
+#[test]
+fn callback_and_confirmations_are_distinct() {
+    let snapshot: crate::snapshot::Snapshot = serde_json::from_str(r#"{
+        "sessions":[], "delivery":"callback_accepted", "confirmed_event":"dot",
+        "receipt":{"session_id":"s", "turn_id":"t", "event_id":"local"}
+    }"#).unwrap();
+    assert_eq!(snapshot.delivery, Some(crate::snapshot::Delivery::CallbackAccepted));
+    assert_eq!(snapshot.confirmed_event.as_deref(), Some("dot"));
+    let receipt = snapshot.receipt.unwrap();
+    assert_eq!((receipt.session_id.as_str(), receipt.turn_id.as_str(), receipt.event_id.as_str()), ("s", "t", "local"));
+}
