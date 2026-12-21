@@ -155,6 +155,7 @@ for line in sys.stdin:
                 text = control['params']['input'][0]['text']
                 assert control['params'] == dict(threadId=thread['id'], expectedTurnId='native-turn', input=[dict(type='text',text=text)])
                 texts.append(text)
+                if text == "lost ack": sys.exit(0)
                 send(id=control['id'],result=dict(turnId='native-turn'))
                 if text in ('auto','promoted'): break
             send(method='item/completed', params=dict(threadId=thread['id'],turnId='native-turn',item=dict(type='agentMessage',text=' '.join(texts))))

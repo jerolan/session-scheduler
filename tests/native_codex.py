@@ -24,6 +24,25 @@ class NativeCodex(unittest.TestCase):
                 self.assertEqual(row['result'], 'steer auto')
                 self.assertEqual(Path(root,'prompts').read_text().splitlines(), ['active'])
 
+    def test_uncertain_promotion(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root, 'state')
+            state.mkdir(mode=0o700)
+            Path(root, 'codex-scenario').write_text('own-thread')
+            env = dict(SESSION_SCHEDULER_CODEX_COMMAND=str(Path(__file__).with_name('codex_fixture.py').resolve()))
+            with self.workspace_mcp(state, root, extra=env) as (_, call):
+                _, first = call('delegate', dict(agent='codex', workspace=root, prompt='active'))
+                args = dict(first, mode='queue', prompt='lost ack', clientRequestId='q')
+                _, receipt = call('follow_up', args)
+                ref = dict(session_id=first['session_id'], message_id=receipt['message_id'])
+                error, outcome = call('queue', dict(ref, action='promote_to_steer'))
+                self.assertTrue(error)
+                self.assertEqual(outcome['status'], 'steer_unconfirmed')
+            with self.workspace_mcp(state, root, extra=env) as (_, call):
+                self.assertEqual(call('follow_up', args), (False, receipt))
+                self.assertEqual(call('queue', dict(ref, action='read')), (False, dict(ref, text='lost ack', promotion=outcome)))
+                self.assertEqual(call('queue', dict(ref, action='list'))[1]['messages'], [])
+
     def test_promote_to_steer(self):
         with tempfile.TemporaryDirectory() as root:
             state = Path(root, 'state')

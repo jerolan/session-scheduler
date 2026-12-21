@@ -88,7 +88,7 @@ la conexión, debe confirmar el desenlace del turno anterior sin reenviarlo.
 Para gestionar los mensajes pendientes, llama a `queue` con `session_id` y `action`:
 
 - `list`: devuelve `messages` en orden de salida con `message_id` y `preview` (hasta 120 caracteres). Usa `limit` (1–100, por defecto 20) y pasa `next_offset` como `offset` hasta recibir `null`. Si cambia el orden, vuelve a empezar desde 0.
-- `read`: devuelve el `text` completo del `message_id` indicado.
+- `read`: devuelve el `text` completo del `message_id` indicado. Tras `promote_to_steer`, incluye `promotion` con la entrega o `steer_unconfirmed`. El recibo original sigue siendo `queued`; consulta `read` antes de decidir cómo seguir.
 - `edit`: sustituye el texto de `message_id` por `text` sin cambiar el ID ni el modo de ejecución.
 - `cancel`: retira `message_id` de la cola. El contador de la sesión solo incluye los mensajes pendientes.
 - `reorder`: mueve `message_id` delante de `before_message_id`. Omite el destino o usa `null` para moverlo al final.

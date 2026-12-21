@@ -108,6 +108,7 @@ pub fn steer(state: &State, sessions: session_registry::SessionGuard<'_>, args: 
     }
     let inbox = format!("msg_{}", message.as_str().unwrap());
     let mut entry = json!({"author":"Dot","kind":"steer","text":args["prompt"],"turn_id":tid,"message_id":message});
+    if item.is_some() { entry["promotion"] = uncertain.clone(); }
     if opencode { entry["inbox_id"] = json!(inbox); }
     entry["status"] = json!("unconfirmed");
     row["messages"].as_array_mut().unwrap().push(entry);
@@ -131,10 +132,11 @@ pub fn steer(state: &State, sessions: session_registry::SessionGuard<'_>, args: 
         }
         return fail(status);
     }
+    let receipt = json!({"delivery":"steered","session_id":id,"message_id":message,"turn_id":tid});
     if let Some(entry) = row["messages"].as_array_mut().unwrap().iter_mut().find(|m| m["message_id"] == message) {
         entry["status"] = json!("steered");
+        if index.is_some() { entry["promotion"] = receipt.clone(); }
     }
-    let receipt = json!({"delivery":"steered","session_id":id,"message_id":message,"turn_id":tid});
     if index.is_none() {
         remember(row, args, &receipt);
         if let Some(key) = args["request_id"].as_str() { row["requests"][key]["receipt"] = receipt.clone(); }
@@ -294,7 +296,7 @@ fn drain(weak: std::sync::Weak<State>) {
 }
 
 pub fn tool() -> Value {
-    json!({"name":"queue","description":"list: dispatch order, page by offset and limit. With message_id: read full text, edit with text, cancel, promote_to_steer on a compatible running turn, or reorder before before_message_id (omit or null for end). resume: continue a paused queue.",
+    json!({"name":"queue","description":"list: dispatch order, page by offset and limit. With message_id: read full text and any promotion outcome, edit with text, cancel, promote_to_steer on a compatible running turn, or reorder before before_message_id (omit or null for end). resume: continue a paused queue.",
         "inputSchema":{"type":"object","required":["session_id","action"],"additionalProperties":false,
             "properties":{
                 "session_id":{"type":"string"},
@@ -353,6 +355,12 @@ pub fn manage(state: &State, args: &Value, grant: &Value) -> Value {
     }
     let locate = |key: &Value| items.iter().position(|item| item["receipt"]["message_id"] == *key);
     let message = &args["message_id"];
+    if args["action"] == "read" {
+        if let Some(entry) = row["messages"].as_array().and_then(|entries| entries.iter()
+            .find(|m| m["message_id"] == *message && m["promotion"].is_object())) {
+            return result(json!({"session_id":id,"message_id":message,"text":entry["text"],"promotion":entry["promotion"]}), false);
+        }
+    }
     let Some(index) = locate(message) else { return result(json!({"status":"message_not_queued","message_id":message}), true) };
     let item = &items[index];
     if args["action"] == "read" {
