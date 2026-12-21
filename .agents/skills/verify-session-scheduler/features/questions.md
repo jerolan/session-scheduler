@@ -10,6 +10,8 @@ En el perfil de ensayo, comprueba con `list_providers` que `opencode` indica `ad
 
 ## Driving it with MCP
 
+Deja la cola vacía hasta cotejar la respuesta: al empezar el turno siguiente se limpian `question` y `stop_reason` de la sesión.
+
 1. `forms.py` y `windows_dot31.mjs` (en modo fixture) reinician el core con el formulario pendiente. Para la prueba real reinicia solo el core desechable sobre el mismo estado. Conserva el servicio V2. Verifica con `inspect_session` que coinciden sesión, turno, formulario y opciones. No repitas el prompt.
 2. Llama a `answer_question` con `session_id`, `turn_id`, `request_id` del formulario y `answer` con la clave y el valor ofrecidos. Ejemplo real si el campo es `q0` y el valor es `Blue`: `{"q0":"Blue"}`. El fixture Node usa `{"color":"blue"}`. En la recuperación de `forms.py`, usa `{"color":"red"}` y exige que rechace `blue`. Prueba valores inválidos y duplicados en los fixtures.
 3. Coteja el formulario nativo `answered`, `answered_by: Dot` en Scheduler, una sola respuesta, un solo prompt, `question.resolved` y `turn.completed` con `end_turn`. Rune ya no muestra la conversación. Coteja la autoría con `inspect_session` y comprueba en Sesiones que no queda una pregunta pendiente.

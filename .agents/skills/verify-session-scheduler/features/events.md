@@ -8,6 +8,10 @@ Suscripción, challenge, entrega firmada, reintento tras reinicio y confirmació
 
 Desde la app de ensayo habilitada en Dot, consulta `events/list`. Ese catálogo muestra tipos de evento. Identifica las suscripciones existentes en el cliente y consérvalas. Para [aprobaciones](providers.md#aprobaciones) suscribe `approval.requested` y `turn.completed`. Coteja los tres identificadores del primer aviso con `list_approvals`. Para el ensayo `pong` de [ACP local](providers.md) suscribe solo `turn.completed` y pasa al acuse del paso 4 cuando llegue el aviso. Para una pregunta nativa, con permiso, suscribe `question.asked`, `question.resolved` y `turn.completed` antes de delegar. Para una sesión ya conocida limita el alcance con `arguments.session_id`.
 
+## Pausa de la cola
+
+En `http_events.py`, comprueba `test_pause_notice`. Para el ensayo en Dot suscribe `queue.paused` por separado antes de provocar un fallo controlado con un mensaje en espera. Compara `session_id`, `turn_id` y `reason: provider_failed` con la [cola](queue.md). Si suscribiste también `turn.completed`, exige otro `eventId` para el cierre con `reason: failed`. Una pausa por desenlace incierto lleva `recovery_required`. Solo el acuse de finalización actualiza el recibo de Rune.
+
 ## Driving it with MCP Events
 
 1. Registra cuenta, alcance, ID y `refreshBefore` por suscripción. Distingue challenge HTTPS firmado y devuelto, validación previa en caché y challenge no observado. Renovar la misma combinación puede alterar una suscripción existente.
