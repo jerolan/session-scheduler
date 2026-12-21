@@ -190,6 +190,7 @@ fn registry_metadata(record: &Value) -> Value {
             "messages",
             "requests",
             "queue",
+            "queue_pause",
             "receipts",
             "status",
             "stop_reason",
@@ -218,6 +219,7 @@ fn registry_metadata(record: &Value) -> Value {
         "reconciliation": record["reconciliation"],
         "receipts": record["receipts"],
         "queue": record["queue"],
+        "queue_pause": record["queue_pause"],
         "created_at": record["created_at"]
     })
 }

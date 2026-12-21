@@ -13,7 +13,8 @@ impl Source<'_> {
     pub fn allowed(self, row: &Value) -> bool {
         let Self::Head(head) = self else { return true };
         waiting(row).first() == Some(head)
-            && matches!(row["status"].as_str(), Some("completed" | "cancelled"))
+            && row["queue_pause"].is_null()
+            && matches!(row["status"].as_str(), Some("completed" | "cancelled" | "idle"))
             && access::authorize("follow_up", &head["args"], Some(&head["grant"])).is_ok()
     }
 }
@@ -82,8 +83,9 @@ fn drain(weak: std::sync::Weak<State>) {
         let heads: Vec<_> = state.sessions.lock().unwrap().values()
             .filter_map(|row| {
                 let head = waiting(row).first()?;
+                if !row["queue_pause"].is_null() { return None; }
                 match row["status"].as_str()? {
-                    "completed" | "cancelled" => Some((false, row["native_adapter"] == true, head.clone())),
+                    "completed" | "cancelled" | "idle" => Some((false, row["native_adapter"] == true, head.clone())),
                     "pending_confirmation" if row["native_adapter"] != true => Some((true, false, head.clone())),
                     _ => None,
                 }
@@ -119,11 +121,11 @@ fn drain(weak: std::sync::Weak<State>) {
 }
 
 pub fn tool() -> Value {
-    json!({"name":"queue","description":"List waiting messages in dispatch order.",
+    json!({"name":"queue","description":"list: dispatch order, page by offset and limit. With message_id: read full text, edit with text, cancel, or reorder before before_message_id (omit or null for end). resume: continue a paused queue.",
         "inputSchema":{"type":"object","required":["session_id","action"],"additionalProperties":false,
             "properties":{
                 "session_id":{"type":"string"},
-                "action":{"type":"string","enum":["list","read","edit","cancel","reorder"]},
+                "action":{"type":"string","enum":["list","read","edit","cancel","reorder","resume"]},
                 "message_id":{"type":"string"},
                 "text":{"type":"string","minLength":1},
                 "before_message_id":{"type":["string","null"]},
@@ -150,6 +152,17 @@ pub fn manage(state: &State, args: &Value, grant: &Value) -> Value {
         })).collect();
         let next = start + messages.len();
         return result(json!({"messages":messages,"next_offset":(next < items.len()).then_some(next)}), false);
+    }
+    if args["action"] == "resume" {
+        if row["queue_pause"].is_null() { return result(json!({"resumed":false}), false); }
+        if let Some(head) = items.first() {
+            if let Err(status) = access::authorize("follow_up", &head["args"], Some(grant)) {
+                return result(json!({"status":status}), true);
+            }
+        }
+        sessions.get_mut(id).unwrap()["queue_pause"] = Value::Null;
+        state.sessions.wake_queue();
+        return result(json!({"resumed":true}), false);
     }
     let locate = |key: &Value| items.iter().position(|item| item["receipt"]["message_id"] == *key);
     let message = &args["message_id"];

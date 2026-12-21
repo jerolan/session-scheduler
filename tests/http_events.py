@@ -946,6 +946,29 @@ for line in sys.stdin:
             self.assertFalse(call('queue', dict(args, message_id=c, before_message_id=None))[0])
             self.assertEqual(self.dispatched(root, call, sid, c), ['hold_turn', 'D', 'B', 'E', 'C'])
 
+    def test_manage_resume_without_pause(self):
+        with tempfile.TemporaryDirectory() as root, self.workspace_mcp(root, root) as (_, call):
+            sid, [mid] = self.queued(call, root, 'B')
+            self.assertEqual(call('queue', dict(session_id=sid, action='resume')), (False, dict(resumed=False)))
+            self.assertFalse(call('queue', dict(session_id=sid, action='read', message_id=mid))[0])
+            self.assertEqual(self.dispatched(root, call, sid, mid), ['hold_turn', 'B'])
+
+    def test_manage_resume_idle_queue(self):
+        with tempfile.TemporaryDirectory() as root:
+            with self.workspace_mcp(root, root) as (_, call):
+                sid, [mid] = self.queued(call, root, 'B')
+                deadline = time.monotonic() + 4
+                while not Path(root, 'prompt-ready').exists():
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(.02)
+            # Seed an idle paused session offline; pause triggers belong to #66.
+            with sqlite3.connect(next(Path(root).rglob('sessions.sqlite'))) as db:
+                db.execute("UPDATE sessions SET metadata=json_set(metadata, '$.status','idle', '$.stop_reason','end_turn', '$.queue_pause','paused') WHERE id=?", (sid,))
+            Path(root, 'reconciliation-state').write_text('idle')
+            with self.workspace_mcp(root, root) as (_, call):
+                self.assertEqual(call('queue', dict(session_id=sid, action='resume')), (False, dict(resumed=True)))
+                self.assertEqual(self.dispatched(root, call, sid, mid), ['hold_turn', 'B'])
+
     def test_queue_rechecks_original_grant(self):
         with tempfile.TemporaryDirectory() as root:
             policy = Path(root, 'grant.json')
