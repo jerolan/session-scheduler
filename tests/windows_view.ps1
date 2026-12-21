@@ -3,7 +3,7 @@ using namespace System.Windows.Automation
 param(
     [Parameter(Mandatory)][string]$DesktopExe,
     [Parameter(Mandatory)][string]$Tree,
-    [Parameter(Mandatory)][ValidateSet('sessions','archived','connections')][string]$Scene,
+    [Parameter(Mandatory)][ValidateSet('sessions','archived','connections','diagnostics')][string]$Scene,
     [string]$Actions = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -13,6 +13,7 @@ foreach ($path in @($DesktopExe,$Tree,$env:SCHEDULER_DESKTOP_PROFILE)) {
 }
 $steps = if ($Actions) { $Actions.Split(',') }
 foreach ($key in $steps) {
+    if ($Scene -eq 'diagnostics' -and $key -in 'refresh','check-route') { continue }
     if ($Scene -eq 'connections' -and $key -in 'secure','open','dot-connect','dot-review','dot-cancel-draft','refresh','dot-cancel-publication') { continue }
     throw 'Invalid action for the selected scene'
 }
@@ -64,6 +65,10 @@ try {
     if ($Scene -eq 'archived') {
         Invoke-RuneButton 'show-archived'
         Start-Sleep -Milliseconds 350
+    } elseif ($Scene -eq 'diagnostics') {
+        Invoke-RuneButton 'diagnostics'
+        $null = Wait-RuneElement -Title 'Revisión por etapas'
+        $null = Wait-RuneElement -Id 'check-route'
     } elseif ($Scene -eq 'connections') {
         Invoke-RuneButton 'connections'
         $null = Wait-RuneElement -Title 'Servicio local'
@@ -92,6 +97,9 @@ try {
         }
     }
     if ($Scene -eq 'connections') {
+        foreach ($moved in 'Lectura MCP','Suscripción','Suscripción de finalización','Entrega de eventos') {
+            if ($labels -contains $moved) { throw "Unexpected diagnostic row: $moved" }
+        }
         if ($labels -contains 'Operativo' -and $labels -notcontains 'Acceso remoto') {
             throw 'Missing remote access row'
         }
@@ -111,7 +119,7 @@ try {
             }
             # A pending request can coexist with an existing grant.
             $granted = $states[0] -eq 'Autorizado' -or
-                ($states[0] -eq 'Solicitud pendiente' -and $labels -contains 'Entrega de eventos')
+                ($states[0] -eq 'Solicitud pendiente' -and $labels -contains 'Revocar acceso')
             $action = if ($granted) { 'Revocar' } else { 'Cancelar' }
             if ($labels -notcontains $action -or ($labels -contains 'Revocar acceso') -ne $granted -or
                 ($labels -contains 'Cancelar conexión') -eq $granted) {
