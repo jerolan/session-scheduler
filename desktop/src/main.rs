@@ -116,12 +116,13 @@ fn muted(value: impl Into<String>) -> El {
     text(value.into()).font(k.ty.ui).color(k.c.text_muted)
 }
 
-fn button_face(id: &'static str, title: &'static str, selected: bool) -> El {
+fn button_face(id: &'static str, title: impl Into<String>, selected: bool) -> El {
+    let title = title.into();
     let k = rune_theme_opencode::kit(true);
     row()
         .key(id)
         .role("button")
-        .label(title)
+        .label(title.clone())
         .focusable(true)
         .press_on_return()
         .h(32.0)

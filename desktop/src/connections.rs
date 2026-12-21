@@ -192,11 +192,16 @@ fn show_destination(destination: &str) -> El {
             .on_press(move |_: &mut State, tx: &mut Tx| tx.copy(target.clone())))
 }
 
+fn choice(key: &'static str, title: &'static str, selected: bool) -> El {
+    let caption = if selected { format!("● {title}") } else { title.to_owned() };
+    button_face(key, caption, selected).role("radio").label(title).checked(selected)
+}
+
 fn levels(selected: usize, secure: bool, idle: bool) -> El {
     let mut group = col().w_full().gap(4.0).role("radiogroup").label("Nivel máximo")
         .child(detail("Nivel máximo para todo el entorno"));
     for (i,(key,title)) in LEVELS.iter().copied().enumerate() {
-        group = group.child(button_face(key,title,i == selected).role("radio").checked(i == selected)
+        group = group.child(choice(key,title,i == selected)
             .on_press(move |s: &mut State| {
                 if secure {
                     if let Some(draft) = &mut s.connections.draft { draft.ceiling = i; }
@@ -205,7 +210,7 @@ fn levels(selected: usize, secure: bool, idle: bool) -> El {
     }
     let mut expiry = row().gap(8.0).role("radiogroup").label("Vencimiento");
     for (value,key,title) in [(false,"dot-never","No caduca"),(true,"dot-idle","30 días sin uso")] {
-        expiry = expiry.child(button_face(key,title,idle == value).role("radio").checked(idle == value)
+        expiry = expiry.child(choice(key,title,idle == value)
             .on_press(move |s: &mut State| {
                 if secure {
                     if let Some(draft) = &mut s.connections.draft { draft.idle_expiry = value; }
@@ -695,11 +700,20 @@ mod tests {
         let draft = Draft { route: Route::Secure, ..Draft::default() };
         for view in [pending_consent(&state,"code"),draft_form(&draft,None)] {
             let text = labels(&view);
+            assert!(text.iter().any(|s| s == "● Read-only"));
+            assert!(text.iter().any(|s| s == "● No caduca"));
             assert!(text.iter().any(|s| s == "Vencimiento · No caduca"));
             for level in ["Read-only","Supervised","Auto-accept edits","Auto","Full access","No caduca","30 días sin uso"] {
-                assert!(text.iter().any(|s| s == level), "{level}");
+                assert!(text.iter().any(|s| s.trim_start_matches("● ") == level), "{level}");
             }
         }
+    }
+
+    #[test]
+    fn changed_choices_move_both_selection_markers() {
+        let text = labels(&levels(4, false, true));
+        assert_eq!(text.iter().filter(|s| s.starts_with("● ")).map(String::as_str).collect::<Vec<_>>(),
+                   ["● Full access", "● 30 días sin uso"]);
     }
 
     #[test]
