@@ -7,13 +7,14 @@ mod tests;
 pub enum Stage { Local, Tunnel, Route, Dot }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub enum Status { #[default] Pending, Healthy, Failed }
+pub enum Status { #[default] Pending, Healthy, Reconnecting, Failed }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Problem {
     SecureDisconnected,
     OpenDisconnected,
     HttpsFailed,
+    HttpsUnreachable,
     IdentityMissing,
     TransportExited,
     PortInUse,
@@ -32,17 +33,27 @@ pub enum Subscription { #[default] Unchecked, Subscribed, Removed, Failed }
 
 #[derive(Default)]
 pub struct Health {
+    outage_since: Option<std::time::Instant>,
+    pub prolonged_outage: bool,
     local: Status,
     delivery_problem: Option<Problem>,
     tunnel: Status,
     tunnel_problem: Option<Problem>,
     route: Status,
+    route_problem: Option<Problem>,
     pub subscription: Subscription,
     pub read_verified: bool,
     access_problem: Option<Problem>,
 }
 
 impl Health {
+    pub fn tick_route(&mut self, now: std::time::Instant) {
+        if self.tunnel_problem.or(self.route_problem).is_some_and(|p| p.classification() == Classification::Transient) {
+            let since = *self.outage_since.get_or_insert(now);
+            self.prolonged_outage = now.duration_since(since) > std::time::Duration::from_secs(60);
+        }
+    }
+
     pub fn stages(&self) -> [(Stage, Status); 4] {
         let dot = if self.access_problem.is_some() {
             Status::Failed
@@ -62,7 +73,7 @@ impl Health {
 
     pub fn problems(&self) -> Vec<Problem> {
         self.tunnel_problem.into_iter()
-            .chain((self.route == Status::Failed).then_some(Problem::HttpsFailed))
+            .chain(self.route_problem)
             .chain(self.access_problem)
             .chain((self.subscription == Subscription::Failed).then_some(Problem::SubscriptionFailed))
             .chain(self.delivery_problem)
@@ -78,7 +89,7 @@ impl Problem {
         match self {
             Self::PortInUse | Self::CredentialsMissing | Self::PackageMissing | Self::PermissionDenied
                 | Self::TransportExited | Self::SecureDisconnected | Self::OpenDisconnected | Self::IdentityMissing => Stage::Tunnel,
-            Self::HttpsFailed => Stage::Route,
+            Self::HttpsFailed | Self::HttpsUnreachable => Stage::Route,
             Self::Denied | Self::CoreRejected | Self::SubscriptionFailed | Self::DeliveryFailed | Self::Retrying { .. } => Stage::Dot,
         }
     }
@@ -87,7 +98,7 @@ impl Problem {
         match self {
             Self::PortInUse | Self::CredentialsMissing | Self::PackageMissing | Self::PermissionDenied
                 | Self::IdentityMissing | Self::HttpsFailed | Self::Denied | Self::CoreRejected | Self::SubscriptionFailed | Self::DeliveryFailed => Classification::Permanent,
-            Self::SecureDisconnected | Self::OpenDisconnected | Self::TransportExited | Self::Retrying { .. } => Classification::Transient,
+            Self::HttpsUnreachable | Self::SecureDisconnected | Self::OpenDisconnected | Self::TransportExited | Self::Retrying { .. } => Classification::Transient,
         }
     }
 }
@@ -112,6 +123,8 @@ impl Health {
     }
 
     pub fn restarting(&mut self) {
+        // A new process has not yet proved that the route recovered.
+        if self.tunnel_problem == Some(Problem::TransportExited) { return; }
         self.tunnel_problem = None;
         self.tunnel = Status::Pending;
         if self.access_problem == Some(Problem::Denied) { self.access_problem = None; }
@@ -119,6 +132,7 @@ impl Health {
 
     pub fn exited(&mut self) -> Classification {
         self.route = Status::Pending;
+        self.route_problem = None;
         self.read_verified = false;
         if self.tunnel_problem.is_some_and(|p| p.classification() == Classification::Permanent) {
             return Classification::Permanent;
@@ -134,6 +148,10 @@ impl Health {
     }
 
     pub fn observe(&mut self, mode: &str, event: &str) -> Option<RouteFailure> {
+        if matches!(event, "connected" | "verified") {
+            self.outage_since = None;
+            self.prolonged_outage = false;
+        }
         let startup = match event {
             "port_in_use" => Some(Problem::PortInUse),
             "credential_required" => Some(Problem::CredentialsMissing),
@@ -161,6 +179,10 @@ impl Health {
                 self.tunnel = Status::Pending;
                 self.tunnel_problem = None;
             }
+            self.route_problem = failure.map(|failure| match failure {
+                RouteFailure::Unreachable => Problem::HttpsUnreachable,
+                _ => Problem::HttpsFailed,
+            });
             self.route = if failure.is_some() { Status::Failed } else { Status::Healthy };
         }
         match event {
@@ -173,7 +195,7 @@ impl Health {
                 self.tunnel_problem = Some(Problem::SecureDisconnected);
             }
             "reconnecting" | "disconnected" if mode == "open" => {
-                self.tunnel = Status::Failed;
+                self.tunnel = Status::Reconnecting;
                 self.tunnel_problem = Some(Problem::OpenDisconnected);
             }
             "core_rejected" => {

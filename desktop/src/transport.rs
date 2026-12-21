@@ -36,8 +36,9 @@ pub struct Transport {
     process: Option<Child>,
     events: Option<Receiver<String>>,
     connection: Option<Value>,
-    restart_seconds: u64,
+    retry_seconds: u64,
     restart_at: Option<Instant>,
+    probe_at: Option<Instant>,
     cleanup_retry: Instant,
     cleanup_deadline: Instant,
 }
@@ -63,8 +64,9 @@ impl Transport {
             process: None,
             events: None,
             connection: None,
-            restart_seconds: 1,
+            retry_seconds: 1,
             restart_at: None,
+            probe_at: None,
             cleanup_retry: Instant::now(),
             cleanup_deadline: Instant::now(),
         };
@@ -203,8 +205,9 @@ impl Transport {
             return;
         }
         if self.mode.is_empty() {return;}
-        self.restart_seconds = 1;
+        self.retry_seconds = 1;
         self.restart_at = None;
+        self.probe_at = None;
         self.start_route(Instant::now());
     }
 
@@ -227,11 +230,16 @@ impl Transport {
         }
     }
 
+    fn next_retry(seconds: &mut u64, now: Instant) -> Instant {
+        let at = now + Duration::from_secs(*seconds);
+        *seconds = (2 * *seconds).min(60);
+        at
+    }
+
     fn transport_failed(&mut self, now: Instant) {
         self.stop();
         if self.health.exited() == crate::health::Classification::Transient {
-            self.restart_at = Some(now + Duration::from_secs(self.restart_seconds));
-            self.restart_seconds = (2 * self.restart_seconds).min(60);
+            self.restart_at = Some(Self::next_retry(&mut self.retry_seconds, now));
         }
         self.route_failed=true; self.phase="failed".into(); self.consent=None; self.verified=false; self.authorized=false;
         self.tunnel = if self.restart_at.is_some() { "Reintentando conexión…" } else { "Sin conexión" };
@@ -304,6 +312,7 @@ impl Transport {
 
     pub fn stop(&mut self) {
         self.restart_at = None;
+        self.probe_at = None;
         if let Some(mut child) = self.process.take() {
             drop(child.stdin.take());
             for _ in 0..20 {
@@ -439,6 +448,11 @@ impl Transport {
     }
 
     fn refresh_at(&mut self, now: Instant) {
+        self.poll_transport(now);
+        self.health.tick_route(now);
+    }
+
+    fn poll_transport(&mut self, now: Instant) {
         if let Ok(entries) = workspaces::read(&self.directory.join("state")) {
             if entries != self.workspaces {
                 self.workspaces = entries;
@@ -446,6 +460,10 @@ impl Transport {
             }
         }
         if self.phase == "cleanup_pending" { self.refresh_cleanup(); return; }
+        if self.probe_at.is_some_and(|at| now >= at) {
+            self.probe_at = None;
+            self.control("check", "");
+        }
         if self.restart_at.is_some_and(|at| now >= at) {
             self.restart_at = None;
             self.start_route(now);
@@ -465,6 +483,8 @@ impl Transport {
                 }
                 if let Some(failure) = self.health.observe(self.mode, &event) {
                     use crate::health::RouteFailure;
+                    self.probe_at = (failure == RouteFailure::Unreachable).then(|| Self::next_retry(&mut self.retry_seconds, now));
+                    if self.mode == "https" { self.tunnel = "Sin conexión"; }
                     self.route_failed = true;
                     self.phase = "failed".into();
                     self.notice = Some(match failure {
@@ -480,7 +500,14 @@ impl Transport {
                     "deadline_changed" => self.snapshot_changed=true,
                     "authorized" => {self.grant_revoked=false;self.snapshot_changed=true; self.authorized=true; self.phase="verify".into(); self.consent=None; self.access="Autorizado · falta comprobar lectura";}
                     "read_verified" => {self.authorized=true;self.verified=true;self.phase="manage".into();self.access="Lectura MCP comprobada";}
-                    "verified" => {self.restart_seconds=1;self.route_failed=false;self.tunnel="HTTPS verificado";self.notice=None;self.phase = self.ready_phase();}
+                    "verified" => {
+                        self.probe_at = Some(now + Duration::from_secs(10));
+                        if self.route_failed { self.notice = None; }
+                        self.retry_seconds = 1;
+                        self.route_failed = false;
+                        self.tunnel = "HTTPS verificado";
+                        self.phase = self.ready_phase();
+                    }
                     "revoked" => {self.grant_revoked=true;self.snapshot_changed=true; self.authorized=false;self.verified=false;self.phase="authorize".into(); self.access="Autorización revocada"; self.consent=None;}
                     "copied" => self.notice=Some("Credencial copiada. Pégala solo en ChatGPT y limpia el portapapeles."),
                     "control_failed"=>self.notice=Some("La solicitud ya no está disponible. Actualiza la conexión."),
@@ -504,8 +531,13 @@ impl Transport {
                     "oauth_challenge" => {
                         self.access = "OAuth solicitado · pendiente de autorización"
                     }
-                    "connected" => {self.restart_seconds=1;self.route_failed=false;self.tunnel = "Enlazado";self.phase = self.ready_phase();},
+                    "connected" => {self.retry_seconds=1;self.route_failed=false;self.tunnel = "Enlazado";self.phase = self.ready_phase();},
                     "unsubscribed" => self.subscription = "Suscripción retirada",
+                    "disconnected" | "reconnecting" if self.mode == "open" => {
+                        self.route_failed = false;
+                        self.phase = "reconnecting".into();
+                        self.tunnel = "Reconectando";
+                    }
                     "disconnected" | "reconnecting" => { self.route_failed=true; self.phase="failed".into(); self.tunnel = "Revisa la conexión del túnel"; },
                     "denied" if self.mode == "secure" => {
                         self.access = "Acceso rechazado · revisa el bearer de Secure MCP Tunnel"
@@ -575,6 +607,77 @@ mod tests {
             app.refresh_at(now);
             std::thread::yield_now();
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn own_tunnel_detects_outage_without_user_action() {
+        let mut app = fixture(r#"echo verified
+            read -r command && [[ $command == *check* ]] && echo unreachable
+            read -r command"#);
+        app.mode = "https";
+        until(&mut app, |t| t.tunnel == "HTTPS verificado");
+        app.refresh_at(Instant::now() + Duration::from_secs(10));
+        until(&mut app, |t| t.health.first_failure() == Some(crate::health::Stage::Route));
+        assert_ne!(app.tunnel, "HTTPS verificado");
+        fs::remove_dir_all(&app.directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreachable_https_backs_off_until_manual_check() {
+        let mut app = test_transport();
+        app.mode = "https";
+        let child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        app.process = Some(child);
+        let (tx, rx) = mpsc::channel();
+        app.events = Some(rx);
+        let mut now = Instant::now();
+        for seconds in [1, 2, 4, 8, 16, 32, 60, 60, 0, 1] {
+            tx.send("unreachable".into()).unwrap();
+            app.refresh_at(now);
+            now += Duration::from_secs(seconds);
+            if seconds == 0 {
+                app.check_route();
+            } else {
+                app.refresh_at(now - Duration::from_millis(1));
+                app.control("boundary", "");
+                app.refresh_at(now);
+            }
+            app.control("end", "");
+        }
+        let output = app.process.take().unwrap().wait_with_output().unwrap();
+        let requests = String::from_utf8(output.stdout).unwrap();
+        let mut actions = requests.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()["action"].clone());
+        for attempt in 1..=10 {
+            if attempt != 9 { assert_eq!(actions.next(), Some(json!("boundary"))); }
+            assert_eq!(actions.next(), Some(json!("check")));
+            assert_eq!(actions.next(), Some(json!("end")));
+        }
+        assert_eq!(actions.next(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_outage_warns_only_after_one_continuous_minute() {
+        let mut app = test_transport();
+        app.mode = "open";
+        let (tx, rx) = mpsc::channel();
+        app.events = Some(rx);
+        let start = Instant::now();
+        for (second, event) in [(0, "disconnected"), (59, "reconnecting"), (60, "reconnecting")] {
+            tx.send(event.into()).unwrap();
+            app.refresh_at(start + Duration::from_secs(second));
+            assert!(crate::connections::banner(&app.health).is_none());
+        }
+        app.refresh_at(start + Duration::from_millis(60001));
+        assert_eq!(crate::connections::banner_message(&app.health).as_deref(), Some("OpenTunnel se desconectó."));
+        tx.send("connected".into()).unwrap();
+        app.refresh_at(start + Duration::from_secs(62));
+        assert!(crate::connections::banner(&app.health).is_none());
+        tx.send("disconnected".into()).unwrap();
+        app.refresh_at(start + Duration::from_secs(63));
+        assert!(crate::connections::banner(&app.health).is_none());
     }
 
     #[cfg(unix)]

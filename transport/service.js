@@ -370,7 +370,12 @@ async function startService({directory,mode,port,key,guardPort,trialResource}, c
     gateway.once('close',()=>clearInterval(timer))
   }
   if (own) {
-    const check = async()=>report(await probe(config.resource,nonce,trialResource))
+    let latest = 0
+    const check = async()=>{
+      const attempt = ++latest
+      const result = await probe(config.resource,nonce,trialResource)
+      if (attempt === latest) report(result)
+    }
     await check()
     return {...controls,check,close:()=>{gateway.close();guard.close()}}
   }

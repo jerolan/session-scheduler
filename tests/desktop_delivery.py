@@ -17,6 +17,8 @@ def capture(binary, output):
         (profile / 'environment.json').write_text(json.dumps({'connection': {
             'mode': 'https', 'generation': 'a' * 32, 'port': 49211,
             'resource': 'https://scheduler.example/mcp'}}))
+        (root / "transport").mkdir()
+        (root / "transport" / "main.js").touch()
         node = root / 'node'
         node.write_text('#!/bin/sh\nread init\necho verified\ncat >/dev/null\n')
         node.chmod(0o700)

@@ -3,7 +3,10 @@ use rune::{El, row, text};
 use std::time::Duration;
 
 fn cause(health: &Health) -> Option<&'static str> {
-    let problems = health.problems();
+    let mut problems = health.problems();
+    if !health.prolonged_outage {
+        problems.retain(|p| p.stage() == Stage::Dot || p.classification() == Classification::Permanent);
+    }
     health.stages().into_iter().find_map(|(stage, _)| stage_cause(&problems, stage))
 }
 
@@ -20,7 +23,7 @@ pub(super) fn stage_cause(problems: &[Problem], stage: Stage) -> Option<&'static
         Problem::SecureDisconnected => "El túnel seguro se desconectó.",
         Problem::OpenDisconnected => "OpenTunnel se desconectó.",
         Problem::IdentityMissing => "Falta la identidad de OpenTunnel.",
-        Problem::HttpsFailed => "Falló la comprobación HTTPS del túnel propio.",
+        Problem::HttpsFailed | Problem::HttpsUnreachable => "Falló la comprobación HTTPS del túnel propio.",
         Problem::Denied => "Se denegó el acceso a Dot.",
         Problem::CoreRejected => "Session Scheduler rechazó la solicitud de Dot.",
         Problem::SubscriptionFailed => "Falló la suscripción de Dot a los eventos de finalización.",

@@ -746,12 +746,30 @@ mod tests {
     }
 
     #[test]
+    fn brief_open_outage_shows_reconnecting_without_failure() {
+        let (state, mut transport) = connection();
+        transport.receive("connected");
+        for event in ["disconnected", "reconnecting"] {
+            transport.receive(event);
+            let row = labels(&route(&state, &transport));
+            assert!(row.contains(&"Túnel · Reconectando".into()), "{row:?}");
+            assert!(!row.contains(&"La comprobación de la ruta falló".into()));
+            let stages = labels(&diagnostics(&state, Some(&transport)));
+            assert!(stages.windows(2).any(|pair| pair == ["Túnel", "Reconectando"]));
+            assert!(!stages.contains(&"Primer fallo".into()));
+            assert!(banner(&transport.health).is_none());
+        }
+        transport.receive("connected");
+        assert!(labels(&route(&state, &transport)).contains(&"Túnel · Enlazado".into()));
+    }
+
+    #[test]
     fn failed_route_has_no_manual_retry() {
         let (state, mut transport) = connection();
         for (event, failed) in [
             ("verified", false), ("tls_failed", true), ("authorized", true),
             ("read_verified", true), ("revoked", true), ("accepted", true),
-            ("verified", false), ("disconnected", true), ("connected", false),
+            ("verified", false), ("disconnected", false), ("connected", false),
         ] {
             transport.receive(event);
             let row = labels(&route(&state, &transport));
@@ -830,7 +848,7 @@ mod tests {
         let view = diagnostics(&state, Some(&transport));
         assert!(view.children[0].children[1].cold.a11y.disabled);
         transport.receive("reconnecting");
-        assert!(labels(&diagnostics(&state, Some(&transport))).windows(2).any(|pair| pair == ["OpenTunnel se desconectó.", "Primer fallo"]));
+        assert!(labels(&diagnostics(&state, Some(&transport))).windows(2).any(|pair| pair == ["Túnel", "Reconectando"]));
     }
 
     #[test]
