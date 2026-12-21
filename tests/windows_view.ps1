@@ -84,7 +84,10 @@ try {
             }
         }
         Invoke-RuneButton $key
-        if ($key -eq 'banner-diagnostics') { $null = Wait-RuneElement -Title 'Revisión por etapas' }
+        if ($key -eq 'banner-diagnostics') {
+            $null = Wait-RuneElement -Title 'Revisión por etapas'
+            $Scene = 'diagnostics'
+        }
         if ($key -eq 'dot-cancel-publication') {
             $null = Wait-RuneElement -Title 'Acceso de Dot revocado'
         } else {
