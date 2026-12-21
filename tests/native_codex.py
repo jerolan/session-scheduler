@@ -5,6 +5,57 @@ import http_events
 class NativeCodex(unittest.TestCase):
     workspace_mcp = http_events.HttpEvents.workspace_mcp
 
+    def test_queue_fifo_while_waiting_for_approval(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root, 'state')
+            state.mkdir(mode=0o700)
+            Path(root, 'codex-scenario').write_text('own-thread')
+            env = dict(SESSION_SCHEDULER_CODEX_COMMAND=str(Path(__file__).with_name('codex_fixture.py').resolve()))
+            with self.workspace_mcp(state, root, extra=env) as (_, call):
+                error, first = call('delegate', dict(agent='codex', workspace=root, prompt='approval'))
+                self.assertFalse(error, first)
+                ref = dict(session_id=first['session_id'])
+                for _ in range(100):
+                    approvals = call('list_approvals', ref)[1]['approvals']
+                    if approvals: break
+                    time.sleep(.02)
+                receipts = []
+                for prompt in ['B', 'C', 'D']:
+                    args = dict(ref, prompt=prompt, request_id=prompt)
+                    error, receipt = call('follow_up', args)
+                    self.assertFalse(error, receipt)
+                    self.assertEqual(receipt['delivery'], 'queued')
+                    self.assertEqual(call('follow_up', args), (False, receipt))
+                    receipts.append(receipt['message_id'])
+                reply = dict(first, request_id=approvals[0]['request_id'], decision='reject')
+                self.assertFalse(call('respond_approval', reply)[0])
+                row = http_events.HttpEvents.wait_queue_end(self, call, receipt)
+                self.assertEqual([m['turn_id'] for m in row['messages'] if m['author'] == 'Dot'],
+                                 [first['turn_id'], *receipts])
+                self.assertEqual(Path(root, 'prompts').read_text().splitlines(), ['approval', 'B', 'C', 'D'])
+
+    def test_queue_resumes_after_native_turn_is_confirmed_on_restart(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root, 'state')
+            state.mkdir(mode=0o700)
+            Path(root, 'codex-scenario').write_text('own-thread')
+            env = dict(SESSION_SCHEDULER_CODEX_COMMAND=str(Path(__file__).with_name('codex_fixture.py').resolve()))
+            with self.workspace_mcp(state, root, extra=env) as (_, call):
+                error, first = call('delegate', dict(agent='codex', workspace=root, prompt='hold'))
+                self.assertFalse(error, first)
+                deadline = time.monotonic() + 5
+                while not call('inspect_session', first)[1].get('native_run_id'):
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(.02)
+                args = dict(session_id=first['session_id'], prompt='B', clientRequestId='restart')
+                error, second = call('follow_up', args)
+                self.assertFalse(error, second)
+                self.assertEqual(second['delivery'], 'queued')
+            with self.workspace_mcp(state, root, extra=env) as (_, call):
+                http_events.HttpEvents.wait_queue_end(self, call, second)
+                self.assertEqual(call('follow_up', args), (False, second))
+                self.assertEqual(Path(root, 'prompts').read_text().splitlines(), ['hold', 'B'])
+
     def test_command_approval_is_single_use(self):
         with tempfile.TemporaryDirectory() as root:
             state = Path(root, 'state')

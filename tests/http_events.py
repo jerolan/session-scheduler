@@ -861,6 +861,115 @@ for line in sys.stdin:
                 with self.assertRaises(queue.Empty):
                     receiver.messages.get(timeout=1.2)
 
+    def test_queue_rechecks_original_grant(self):
+        with tempfile.TemporaryDirectory() as root:
+            policy = Path(root, 'grant.json')
+            def grant(key):
+                policy.write_text(json.dumps(dict(runtimeModeCeiling='supervised', grant=key)))
+            grant('one')
+            with self.workspace_mcp(root, root, extra=dict(SESSION_SCHEDULER_ENVIRONMENT_FILE=str(policy))) as (rpc, _):
+                def send(name, key, **args):
+                    response = rpc('tools/call', dict(name=name, _schedulerGrant=key,
+                                   arguments=dict(runtimeMode='supervised', **args)))
+                    self.assertFalse(response['isError'], response)
+                    return json.loads(response['content'][0]['text'])
+                first = send('delegate', 'one', workspace=root, prompt='hold_turn')
+                second = send('follow_up', 'one', session_id=first['session_id'], prompt='B')
+                self.assertEqual(second['delivery'], 'queued')
+                grant('two')
+                Path(root, 'release-turn').touch()
+                deadline = time.monotonic() + 4
+                while True:
+                    row = send('inspect_session', 'two', session_id=first['session_id'])
+                    self.assertEqual(row['turn_id'], first['turn_id'])
+                    if row['status'] == 'completed': break
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(.02)
+                # A separate session drains while the old grant's item stays put.
+                other = send('delegate', 'two', workspace=root, prompt='hello')
+                last = send('follow_up', 'two', session_id=other['session_id'], prompt='C')
+                self.wait_queue_end(lambda name, args: (False, send(name, 'two', **args)), last)
+                self.assertEqual(Path(root, 'reconciliation-prompts').read_text().splitlines(), ['hold_turn', 'hello', 'C'])
+
+    def test_queue_snapshot_counts_waiting_only(self):
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            port = sock.getsockname()[1]
+        with tempfile.TemporaryDirectory() as root:
+            with self.workspace_mcp(root, root, read_port=port) as (_, call):
+                _, first = call('delegate', dict(workspace=root, prompt='hold_turn'))
+                for prompt in ['private B', 'private C']:
+                    self.assertFalse(call('follow_up', dict(first, prompt=prompt))[0])
+                conn = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
+                try:
+                    conn.request('GET', '/sessions', headers={'Authorization': 'Bearer reader'})
+                    data = conn.getresponse().read()
+                    self.assertNotIn(b'private', data)
+                    self.assertEqual(json.loads(data)['sessions'][0]['queued_count'], 2)
+                finally:
+                    conn.close()
+
+    def test_queue_recovers_without_resending(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root, 'state'); state.mkdir(mode=0o700)
+            project = Path(root, 'project'); project.mkdir()
+            with self.workspace_mcp(state, project) as (_, call):
+                error, first = call('delegate', dict(workspace=str(project), prompt='hold_turn'))
+                self.assertFalse(error, first)
+                deadline = time.monotonic() + 5
+                while not (project / 'prompt-ready').exists():
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(.02)
+                args = dict(first, prompt='B', clientRequestId='durable')
+                error, second = call('follow_up', args)
+                self.assertFalse(error, second)
+            with self.workspace_mcp(state, project) as (_, call):
+                self.assertEqual(call('follow_up', args), (False, second))
+                (project / 'reconciliation-state').write_text('idle')
+                self.wait_queue_end(call, second)
+            with self.workspace_mcp(state, project) as (_, call):
+                self.assertEqual(call('follow_up', args), (False, second))
+                self.assertEqual((project / 'reconciliation-prompts').read_text().splitlines(), ['hold_turn', 'B'])
+
+    def wait_queue_end(self, call, receipt):
+        deadline = time.monotonic() + 7
+        while True:
+            error, row = call('inspect_session', dict(session_id=receipt['session_id']))
+            self.assertFalse(error, row)
+            if row['turn_id'] == receipt['message_id'] and row['status'] == 'completed':
+                return row
+            self.assertLess(time.monotonic(), deadline, row)
+            time.sleep(.03)
+
+    def test_queue_retry_keeps_original_receipt(self):
+        with self.recovery_mcp() as (state, call, event, receiver):
+            _, first = call('delegate', dict(workspace=state, prompt='hold_turn'))
+            args = dict(first, prompt='B', mode='queue', clientRequestId='retry')
+            error, second = call('follow_up', args)
+            self.assertFalse(error, second)
+            self.assertEqual(call('follow_up', args), (False, second))
+            Path(state, 'release-turn').touch()
+            self.wait_queue_end(call, second)
+            self.assertEqual(call('follow_up', args), (False, second))
+            direct = dict(first, prompt='C', clientRequestId='direct')
+            error, third = call('follow_up', direct)
+            self.assertFalse(error, third)
+            self.assertEqual(third['delivery'], 'started')
+            self.assertEqual(call('follow_up', direct), (False, third))
+            self.wait_queue_end(call, third)
+            self.assertEqual(Path(state, 'reconciliation-prompts').read_text().splitlines(), ['hold_turn', 'B', 'C'])
+
+    def test_queue_delivers_both_completions(self):
+        with self.recovery_mcp() as (state, call, event, receiver):
+            error, first = call('delegate', dict(workspace=state, prompt='hold_turn'))
+            self.assertFalse(error, first)
+            error, second = call('follow_up', dict(first, prompt='B'))
+            self.assertFalse(error, second)
+            Path(state, 'release-turn').touch()
+            event('turn.completed', first, 'end_turn')
+            event('turn.completed', dict(session_id=first['session_id'], turn_id=second['message_id']), 'end_turn')
+            self.assertEqual(Path(state, 'reconciliation-prompts').read_text().splitlines(), ['hold_turn', 'B'])
+
     def test_recovery_events_and_explicit_reconnection_correlate_with_original_turn(self):
         with self.recovery_mcp() as (state, call, expect_event, receiver):
             error, auto = call('delegate', {'workspace': state, 'prompt': 'recover_auto'})

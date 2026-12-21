@@ -130,10 +130,20 @@ class Acceptance(unittest.TestCase):
         current = json.loads(self.call('inspect_session', args)['content'][0]['text'])
         self.assertEqual(current, completed)
 
-    def test_follow_up_rejects_running_and_unusable_sessions(self):
+    def test_follow_up_reports_unsupported_modes(self):
+        first = self.finish('hello')
+        for mode in ('steer', 'restart', 'invalid'):
+            reply = self.call('follow_up', dict(session_id=first['session_id'], prompt='B', mode=mode))
+            self.assertTrue(reply['isError'])
+            self.assertEqual(json.loads(reply['content'][0]['text'])['status'], 'unsupported_follow_up_mode')
+
+    def test_follow_up_queues_without_interrupting_sessions(self):
         created = json.loads(self.call('delegate', {'workspace':self.tmp.name, 'prompt':'hello'})['content'][0]['text'])
         response = self.call('follow_up', {'session_id':created['session_id'], 'prompt':'recall'})
-        self.assertTrue(response['isError'])
+        self.assertFalse(response['isError'], response)
+        receipt = json.loads(response['content'][0]['text'])
+        self.assertEqual(receipt['delivery'], 'queued')
+        self.assertTrue(receipt['message_id'])
         current = json.loads(self.call('inspect_session', {'session_id':created['session_id']})['content'][0]['text'])
         self.assertEqual(current['turn_id'], created['turn_id'])
         self.assertEqual(current['history'][0], {'role':'user','text':'hello'})
@@ -263,7 +273,7 @@ class Acceptance(unittest.TestCase):
         follow_up = json.loads(response['content'][0]['text'])
         self.assertEqual(follow_up['session_id'], ids['session_id'])
         self.assertNotEqual(follow_up['turn_id'], ids['turn_id'])
-        self.assertTrue(self.call('follow_up', dict(ids, prompt='recall'))['isError'])
+        self.assertEqual(follow_up['delivery'], 'started')
         continued = self.wait_for_status(follow_up, 'completed')
         self.assertEqual(continued['result'], 'pong')
         self.assertEqual(continued['acp_session_id'], original['acp_session_id'])
@@ -334,6 +344,7 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(Path(self.tmp.name, 'invocations').read_text(), 'x')
 
     def wait_for_status(self, ids, expected):
+        ids = {k: v for k, v in ids.items() if k not in ('delivery', 'message_id')}
         for _ in range(120):
             record = json.loads(self.call('inspect_session', ids)['content'][0]['text'])
             if record['status'] == expected:

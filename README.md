@@ -69,12 +69,19 @@ La importación no abre otra sesión ni envía un mensaje.
 
 ## Encargo de seguimiento por MCP
 
-Para un encargo adicional explícito del usuario, llama a `follow_up` con el
-`session_id`, `runtimeMode` y el nuevo `prompt`. La sesión debe estar libre y el workspace
-debe seguir registrado. Si el proceso se reinició, el Scheduler
-vuelve a comprobar que la sesión nativa está libre antes de enviar el
-encargo en esa misma sesión. `follow_up` devuelve el mismo `session_id` y
-un nuevo `turn_id`.
+Para un encargo adicional, llama a `follow_up` con `session_id`, `runtimeMode`
+y `prompt`. Usa un `clientRequestId` único por mensaje en la sesión. Si repites
+el ID, recibes la respuesta original incluso si el turno ya terminó.
+
+Con `mode: "auto"` (predeterminado) o `"queue"`, una sesión libre inicia el
+turno (`delivery: "started"`). Si está ocupada, el mensaje espera en orden de
+llegada (`delivery: "queued"`). Ambos resultados incluyen `session_id` y
+`message_id`; este último será el `turn_id` del nuevo turno. `steer` y
+`restart` devuelven `unsupported_follow_up_mode`.
+
+En HTTP, el core conserva la cola al reiniciar. Antes de enviar el siguiente
+mensaje comprueba el acceso de Dot y el registro del workspace. Si se perdió
+la conexión, debe confirmar el desenlace del turno anterior sin reenviarlo.
 
 `inspect_session` conserva el ID de sesión ACP y el historial de la
 conversación. El estado y el resultado corresponden al turno más reciente.

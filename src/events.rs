@@ -503,7 +503,7 @@ impl Events {
         Ok(())
     }
 
-    fn is_revoked(&self, grant: Option<&str>) -> bool {
+    pub(crate) fn is_revoked(&self, grant: Option<&str>) -> bool {
         grant.is_some_and(|grant| self.revoked_grants.lock().unwrap().contains_key(grant))
     }
 

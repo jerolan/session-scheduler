@@ -339,17 +339,21 @@ class Providers(unittest.TestCase):
                 self.assertEqual(self.success(call, 'inspect_session', ref), initial)
                 self.assertEqual(self.wire(log), [])
 
-    def test_busy_acp_session_refuses_second_turn_without_resending_first(self):
+    def test_busy_acp_session_queues_second_turn_without_resending_first(self):
         with self.harness() as (state, workspace, log, env, _):
             with self.workspace_mcp(state, workspace, extra=env) as (_, call):
                 ids = self.success(call, 'delegate', self.delegate_args(workspace, 'hold turn'))
                 self.await_value(lambda: self.wire(log, 'session/prompt'), bool)
                 try:
-                    self.denied(call, 'follow_up', dict(self.session_ref(ids), prompt='must not run'))
+                    next_turn = self.success(call, 'follow_up', dict(self.session_ref(ids), prompt='second'))
+                    self.assertEqual(next_turn['delivery'], 'queued')
+                    self.assertEqual(len(self.wire(log, 'session/prompt')), 1)
                 finally:
                     (workspace / 'release').touch()
-                self.completed(call, ids)
-                self.assertEqual(len(self.wire(log, 'session/prompt')), 1)
+                row = self.await_value(lambda: self.success(call, 'inspect_session', self.session_ref(ids)),
+                                       lambda r: r['turn_id'] == next_turn['message_id'] and r['status'] == 'completed')
+                self.assertEqual([m['text'] for m in row['messages'] if m['author'] == 'Dot'], ['hold turn', 'second'])
+                self.assertEqual(len(self.wire(log, 'session/prompt')), 2)
 
     def test_duplicate_native_identity_does_not_dispatch_a_second_prompt(self):
         with self.harness() as (state, workspace, log, env, _):

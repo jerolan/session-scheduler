@@ -18,7 +18,9 @@ fn can_dispatch(row: &Value) -> bool {
 }
 
 impl State {
-    pub(super) fn native_turn(&self, args: &Value, follow: bool) -> (Value, Option<Launch>) {
+    pub(super) fn native_turn(&self, args: &Value, source: Source<'_>) -> (Value, Option<Launch>) {
+        let follow = !matches!(source, Source::Delegate);
+        let queued = source.queued();
         let Some(prompt) = args["prompt"].as_str().filter(|s| !s.trim().is_empty()) else {
             return denied("invalid_prompt");
         };
@@ -54,8 +56,17 @@ impl State {
         if args.get("request_id").is_some() && request.is_none() {
             return denied("invalid_request");
         }
+        if follow && !queued {
+            let row = previous.as_ref().unwrap();
+            if let Some(reply) = queue::retry(row, args) { return (reply, None); }
+        }
         if let Some(key) = request {
             for record in sessions.values() {
+                // Native request keys are global, including reservations still in the FIFO.
+                if let Some(item) = queue::waiting(record).iter().find(|item| item["args"]["request_id"] == key) {
+                    if item["args"] != *args { return denied("request_conflict"); }
+                    if !queued { return (result(item["receipt"].clone(), false), None); }
+                }
                 if let Some(entry) = record["requests"].get(key) {
                     if record["workspace"] != json!(workspace)
                         || record["agent"] != agent
@@ -66,6 +77,13 @@ impl State {
                         || (follow && record["session_id"] != args["session_id"])
                     {
                         return denied("request_conflict");
+                    }
+                    if follow {
+                        let reply = entry.get("receipt").cloned().unwrap_or_else(|| json!({
+                            "delivery":"started", "message_id":entry["turn_id"], "turn_id":entry["turn_id"],
+                            "session_id":record["session_id"], "runtimeMode":entry["appliedMode"]
+                        }));
+                        return (result(reply, false), None);
                     }
                     return (
                         result(
@@ -85,7 +103,14 @@ impl State {
                     .as_array()
                     .is_some_and(|ids| !ids.is_empty())
                 || old["workspace"] != json!(workspace)
-                || !matches!(old["status"].as_str(), Some("completed" | "idle"))
+            {
+                return denied("session_unavailable");
+            }
+            if let Source::FollowUp(grant) = source {
+                let record = sessions.get_mut(args["session_id"].as_str().unwrap()).unwrap();
+                if let Some(reply) = queue::enqueue(record, args, grant) { return (reply, None); }
+            }
+            if !matches!(old["status"].as_str(), Some("completed" | "idle" | "cancelled"))
                 || !old["native_session_id"].is_string()
             {
                 return denied("session_unavailable");
@@ -148,9 +173,12 @@ impl State {
         } else {
             None
         };
-        let tid = Uuid::new_v4().to_string();
+        if !source.allowed(&row) { return denied("access_denied"); }
+        let receipt = queue::waiting(&row).first().map(|item| item["receipt"].clone());
+        let tid = queue::reserve(&mut row, queued);
         if let Some(key) = request {
             row["requests"][key] = json!({"turn_id":tid,"follow":follow,"runtimeMode":args["runtimeMode"],"appliedMode":applied});
+            if let Some(receipt) = receipt { row["requests"][key]["receipt"] = receipt; }
             if let Some(model) = args["options"].get("model") {
                 row["requests"][key]["model"] = model.clone();
             }
@@ -175,6 +203,9 @@ impl State {
             .as_array_mut()
             .unwrap()
             .push(json!({"author":"Dot","text":prompt,"turn_id":tid}));
+        let reply = if follow { queue::started(&mut row, args, queued) } else {
+            result(json!({"session_id":id,"turn_id":tid,"runtimeMode":applied}), false)
+        };
         sessions.insert(id.clone(), row);
         let job = Launch {
             action: Some(local.map(Action::Local).unwrap_or(Action::Native(prepared))),
@@ -186,7 +217,7 @@ impl State {
             cancel_writers: self.cancel_writers.clone(),
         };
         (
-            result(json!({"session_id":id,"turn_id":tid,"runtimeMode":applied}), false),
+            reply,
             Some(job),
         )
     }
@@ -291,6 +322,7 @@ pub(super) fn execute(
         match outcome {
             Ok(text) => {
                 update(&sessions, &id, |r| {
+                    r["restart_blocked"] = json!(false);
                     r["result"] = json!(text);
                     if r["messages"].as_array().unwrap().iter().any(|m| {
                         m["turn_id"] == tid && m["author"] == "Agent" && m["kind"].is_null()
@@ -301,7 +333,6 @@ pub(super) fn execute(
                         .as_array_mut()
                         .unwrap()
                         .push(json!({"author":"Agent","text":text,"turn_id":tid}));
-                    r["restart_blocked"] = json!(false);
                 });
                 ("completed", "end_turn")
             }

@@ -99,7 +99,7 @@ pub fn public_session(row: &mut Value) {
             "effort":local_acp::safe_id(&settings["reasoningEffort"]),"mode":null});
     }
     if let Some(fields) = row.as_object_mut() {
-        for private in ["requests", "question_event_pending", "native_settings", "codex_created"] {
+        for private in ["receipts", "queue", "requests", "question_event_pending", "native_settings", "codex_created"] {
             fields.remove(private);
         }
     }
@@ -127,7 +127,7 @@ pub fn supports(row: &Value, name: &str) -> bool {
 pub fn validate(name: &str, args: &Value, local: bool) -> bool {
     let allowed: &[&str] = match name {
         "delegate" => &["agent","workspace","prompt","runtimeMode","request_id","options"],
-        "follow_up" => &["session_id","turn_id","prompt","runtimeMode","request_id","options"],
+        "follow_up" => &["mode","clientRequestId","session_id","turn_id","prompt","runtimeMode","request_id","options"],
         "import_session" => &["agent","workspace","native_session_id"],
         _ => return true,
     };
