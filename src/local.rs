@@ -2,6 +2,14 @@
 //! even with loadSession support, is not evidence of exclusive ownership.
 use super::*;
 use local_acp::Client;
+use std::sync::{LazyLock, mpsc::SyncSender};
+static ACTIVE: LazyLock<Mutex<BTreeMap<String, SyncSender<Value>>>> = LazyLock::new(Mutex::default);
+
+pub fn interrupt(tid: &str, session: &Value) -> bool {
+    ACTIVE.lock().unwrap().get(tid).is_some_and(|tx| tx.try_send(json!({
+        "jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":session}
+    })).is_ok())
+}
 use crate::mode::RuntimeMode;
 
 #[derive(Deserialize)]
@@ -145,12 +153,16 @@ impl Pending {
             if !allowed() { return Err("access_denied"); }
             let writer = client.permission_writer()?;
             let mut approvals = Permissions::new(job.events.as_deref(), id, tid);
-            client.prompt(&self.prompt, &mut sent, |frame| {
+            client.prompt(&self.prompt, &mut sent, || {
+                ACTIVE.lock().unwrap().insert(tid.to_string(),writer.clone());
+            }, |frame| {
                 let writer = writer.clone();
                 approvals.handle(self.mode, &self.workspace, frame, move |reply| writer.try_send(reply).is_ok())
             })
         })();
-        let live = outcome.is_ok() && client.alive();
+        ACTIVE.lock().unwrap().remove(tid.as_str());
+        let cancelled = outcome == Err(local_acp::CANCELLED);
+        let live = (cancelled || outcome.is_ok()) && client.alive();
         let info = client.info();
         drop(client);
         if !live {
@@ -164,6 +176,7 @@ impl Pending {
                     row["result"] = json!(text);
                     row["messages"].as_array_mut().unwrap().push(json!({"author":"Agent","text":text,"turn_id":tid}));
                 }
+                Err(_) if cancelled => (),
                 Err(code) => {
                     row["unavailable_reason"] = json!(code);
                     row["restart_blocked"] = json!(true);
@@ -171,7 +184,9 @@ impl Pending {
                 }
             }
         });
-        if outcome.is_err() && sent {
+        if cancelled {
+            finish_turn(&job.sessions, job.events.as_deref(), id, tid, "cancelled", Some("cancelled"), "cancelled");
+        } else if outcome.is_err() && sent {
             require_recovery(&job.sessions, job.events.as_deref(), id, tid);
         } else {
             let (status, reason) = if outcome.is_ok() { ("completed","end_turn") } else { ("failed","failed") };

@@ -100,6 +100,7 @@ pub fn restart(state: &State, row: &mut Value, args: &Value, grant: &Value) -> V
     if row["native_adapter"] == true {
         let sent = match row["agent"].as_str() {
             Some("codex") => codex::interrupt(tid),
+            Some("acp") => local::interrupt(tid, &row["native_session_id"]),
             _ => false,
         };
         if !sent { return result(json!({"status":"turn_not_ready"}), true); }

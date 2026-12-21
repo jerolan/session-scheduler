@@ -116,6 +116,17 @@ class Providers(unittest.TestCase):
                 self.assertEqual(self.success(call, 'list_sessions', {}), [])
                 self.assertEqual(self.wire(log), [])
 
+    def test_restart_local_acp(self):
+        for version in [1,2]:
+            with self.subTest(version=version), self.harness(version) as (state, workspace, log, env, _):
+                with self.workspace_mcp(state, workspace, extra=env) as (_, call):
+                    first = self.success(call,'delegate',self.delegate_args(workspace, 'wait cancel'))
+                    self.await_value(lambda: self.wire(log, 'session/prompt'), bool)
+                    second = self.success(call,'follow_up',dict(self.session_ref(first),mode='restart',prompt='B'))
+                    self.assertEqual(second['delivery'], 'restarted')
+                    self.completed(call, second)
+                    self.assertEqual(len(self.wire(log, 'session/cancel')), 1)
+
     def test_claude_requires_packaged_sdk(self):
         with self.harness() as (state, workspace, log, env, _):
             with self.workspace_mcp(state, workspace, extra=env) as (_, call):

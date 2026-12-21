@@ -219,7 +219,7 @@ impl Client {
             return Ok(());
         }
         let result = self.change_model(&selector, model);
-        if result.is_err() {
+        if result.is_err() && result != Err(CANCELLED) {
             self.wire.close();
         }
         result
@@ -261,26 +261,28 @@ impl Client {
         self.wire.outgoing.clone().ok_or(DISCONNECTED)
     }
 
-    pub fn prompt(&mut self, text: &str, dispatched: &mut bool, permission: impl FnMut(&Value) -> Option<Value>) -> Result<String> {
+    pub fn prompt(&mut self, text: &str, dispatched: &mut bool, ready: impl FnOnce(), permission: impl FnMut(&Value) -> Option<Value>) -> Result<String> {
         if text.len() > MAX_PROMPT {
             return Err("ACP prompt is too large");
         }
         if !self.alive() {
             return Err(DISCONNECTED);
         }
-        let result = self.run_prompt(text, dispatched, permission);
-        if result.is_err() {
+        let result = self.run_prompt(text, dispatched, ready, permission);
+        if result.is_err() && result != Err(CANCELLED) {
             self.wire.close();
         }
         result
     }
 
-    fn run_prompt(&mut self, text: &str, dispatched: &mut bool, mut permission: impl FnMut(&Value) -> Option<Value>) -> Result<String> {
+    fn run_prompt(&mut self, text: &str, dispatched: &mut bool, ready: impl FnOnce(), mut permission: impl FnMut(&Value) -> Option<Value>) -> Result<String> {
         let deadline = Instant::now() + PROMPT_TIMEOUT;
         let id = self.wire.request("session/prompt", json!({
             "sessionId":self.session_id, "prompt":[{"type":"text", "text":text}]
         }))?;
         *dispatched = true;
+        ready();
+        let mut cancelled = false;
         let mut acknowledged = false;
         let mut running = false;
         let mut ended = false;
@@ -298,7 +300,7 @@ impl Client {
                                 Some("running" | "requires_action") if !ended => running = true,
                                 Some("idle") if !running && update["stopReason"].is_null() => {},
                                 Some("idle") if running && !ended => {
-                                    require_end_turn(update)?;
+                                    cancelled = check_end(update)?;
                                     ended = true;
                                 }
                                 _ => return Err(AMBIGUOUS),
@@ -317,7 +319,7 @@ impl Client {
                     let result = response(event, id)?;
                     acknowledged = true;
                     if self.protocol == Protocol::V1 {
-                        require_end_turn(&result)?;
+                        cancelled = check_end(&result)?;
                         ended = true;
                     } else if result.get("stopReason").is_some() {
                         return Err(AMBIGUOUS);
@@ -337,6 +339,7 @@ impl Client {
                 _ => return Err(AMBIGUOUS),
             }
         }
+        if cancelled { return Err(CANCELLED); }
         Ok(messages.parts.into_iter().map(|(_, text)| text).collect())
     }
 
@@ -392,9 +395,11 @@ fn no_background(update: &Value) -> bool {
     background.is_null() || background.as_array().is_some_and(Vec::is_empty)
 }
 
-fn require_end_turn(result: &Value) -> Result<()> {
+pub const CANCELLED: &str = "acp_cancelled";
+fn check_end(result: &Value) -> Result<bool> {
+    if result["stopReason"] == "cancelled" && result["error"].is_null() { return Ok(true); }
     if result["stopReason"] == "end_turn" && result["error"].is_null() {
-        Ok(())
+        Ok(false)
     } else {
         Err("ACP turn did not end successfully")
     }
@@ -763,7 +768,7 @@ for line in sys.stdin: pass
             assert!(client.set_model("approve-all").is_err());
             client.set_model("family/other").unwrap();
             assert_eq!(client.info()["model"], "family/other");
-            assert_eq!(client.prompt("Hello", &mut false, |_| None).unwrap(), "Hello back");
+            assert_eq!(client.prompt("Hello", &mut false, || {}, |_| None).unwrap(), "Hello back");
             assert!(client.alive());
         }
     }
@@ -792,7 +797,7 @@ for line in sys.stdin: pass
         for (version, ending) in [("2", "foreign"), ("2", "cancelled"), ("1", "duplicate")] {
             let mut client = peer(version, ending);
             client.set_model("family/other").unwrap();
-            assert!(client.prompt("Hello", &mut false, |_| None).is_err());
+            assert!(client.prompt("Hello", &mut false, || {}, |_| None).is_err());
             assert!(!client.alive());
         }
     }
