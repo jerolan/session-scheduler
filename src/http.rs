@@ -55,6 +55,7 @@ fn start_local_reader(
             } else if request.method() != &Method::Get {
                 response(405, String::new())
             } else {
+                let revoked = crate::access::policy()["revoked"] == true;
                 let rows: Vec<_> = sessions
                     .lock()
                     .unwrap()
@@ -68,6 +69,11 @@ fn start_local_reader(
                             "created_at": s["created_at"],
                         });
                         let count = crate::queue::waiting(s).len();
+                        if revoked {
+                            row["queue_pause"] = json!("access_revoked");
+                        } else if s["queue_pause"].is_string() {
+                            row["queue_pause"] = s["queue_pause"].clone();
+                        }
                         if count > 0 { row["queued_count"] = json!(count); }
                         if crate::access::managed(){
                             row["messages"]=s["messages"].as_array().cloned().map(Value::Array).unwrap_or_else(||Value::Array(s["history"].as_array().into_iter().flatten().map(|m|json!({"author":if m["role"]=="agent" {"Agent"}else{"User"},"text":m["text"]})).collect()));

@@ -742,7 +742,8 @@ for line in sys.stdin:
                 for event in events:
                     self.assertIn('session_id', event['inputSchema']['properties'])
                 for event in events[2:]:
-                    self.assertEqual(set(event['payloadSchema']['required']), {'session_id','turn_id','request_id'})
+                    detail = 'reason' if event['name'] == 'queue.paused' else 'request_id'
+                    self.assertEqual(set(event['payloadSchema']['required']), {'session_id','turn_id',detail})
                 self.assertEqual(events[0]['delivery'], ['webhook'])
                 self.assertEqual(set(events[0]['payloadSchema']['required']), {'session_id','turn_id','reason'})
                 self.assertEqual(post({'jsonrpc':'2.0','method':'notifications/initialized'})[0],202)
@@ -873,12 +874,91 @@ for line in sys.stdin:
             ids.append(reply['message_id'])
         return first['session_id'], ids
 
+    def desktop_rows(self, port):
+        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
+        try:
+            conn.request('GET', '/sessions', headers={'Authorization': 'Bearer reader'})
+            return json.loads(conn.getresponse().read())['sessions']
+        finally:
+            conn.close()
+
+    def test_pause_access_revoked(self):
+        self.check_access_pause(dict(revoked=True))
+
+    def test_pause_access_expired(self):
+        self.check_access_pause(dict(expiresAt=int(time.time()) - 1))
+
+    def check_access_pause(self, withdrawal):
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            port = sock.getsockname()[1]
+        with tempfile.TemporaryDirectory() as root:
+            env = Path(root, 'environment.json')
+            env.write_text(json.dumps(dict(connection=dict(mode='https', generation='g'))))
+            def publish(key, **other):
+                data = dict(generation='g', grant=key, runtimeModeCeiling='supervised', **other)
+                path = Path(root, 'next')
+                path.write_text(json.dumps(data))
+                path.replace(Path(root, 'oauth-grant.json'))
+            publish('one')
+            with self.workspace_mcp(root, root, read_port=port, extra=dict(SESSION_SCHEDULER_ENVIRONMENT_FILE=str(env))) as (rpc, _):
+                def send(name, args, key='one'):
+                    response = rpc('tools/call', dict(name=name, _schedulerGrant=key,
+                                   arguments=dict(args, runtimeMode='supervised')))
+                    return response['isError'], json.loads(response['content'][0]['text'])
+                _, other = send('delegate', dict(workspace=root, prompt='hello'))
+                self.workspace_session(send, other, 'completed')
+                _, first = send('delegate', dict(workspace=root, prompt='hold_turn'))
+                _, second = send('follow_up', dict(first, prompt='B'))
+                self.assertEqual(second['delivery'], 'queued')
+                publish('one', **withdrawal)
+                Path(root, 'release-turn').touch()
+                self.assertTrue(send('queue', dict(first, action='resume'))[0])
+                deadline = time.monotonic() + 5
+                while True:
+                    rows = self.desktop_rows(port)
+                    if all(r['status'] == 'completed' and r.get('queue_pause') == 'access_revoked' for r in rows):
+                        break
+                    self.assertLess(time.monotonic(), deadline, rows)
+                    time.sleep(.03)
+                self.assertEqual({r['turn_id'] for r in rows}, {first['turn_id'], other['turn_id']})
+                self.assertEqual(Path(root, 'reconciliation-prompts').read_text().splitlines(), ['hold_turn'])
+                publish('two')
+                self.wait_queue_end(lambda name, args: send(name, args, 'two'), second)
+                self.assertEqual(Path(root, 'reconciliation-prompts').read_text().splitlines(), ['hold_turn', 'B'])
+
+    def test_pause_read_and_desktop(self):
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            port = sock.getsockname()[1]
+        with tempfile.TemporaryDirectory() as root, self.workspace_mcp(root, root, read_port=port) as (_, call):
+            _, first = call('delegate', dict(workspace=root, prompt='hold_turn'))
+            self.assertEqual(call('follow_up', dict(first, prompt='B'))[1]['delivery'], 'queued')
+            Path(root, 'fail-turn').touch()
+            Path(root, 'release-turn').touch()
+            row = self.workspace_session(call, first, 'failed')
+            self.assertEqual(row['queue_pause'], 'provider_failed')
+            snapshot, = self.desktop_rows(port)
+            self.assertEqual(snapshot['queued_count'], 1)
+            self.assertEqual(snapshot['queue_pause'], 'provider_failed')
+
     def test_pause_notice(self):
         with self.recovery_mcp(notices=True) as (root, call, event, receiver):
             _, first = call('delegate', dict(workspace=root, prompt='error'))
             event('queue.paused', first, 'provider_failed')
             _, other = call('delegate', dict(workspace=root, prompt='recover_manual'))
             event('queue.paused', other, 'recovery_required')
+
+    def test_pause_manual_recovery_resume(self):
+        with self.recovery_mcp() as (root, call, event, receiver):
+            _, first = call('delegate', dict(workspace=root, prompt='recover_no_evidence'))
+            event('turn.recovery_required', first, 'outcome_unknown')
+            _, second = call('follow_up', dict(first, prompt='recall'))
+            self.assertEqual(second['delivery'], 'queued')
+            self.assertEqual(call('queue', dict(first, action='resume')), (False, dict(resumed=True)))
+            row = self.wait_queue_end(call, second)
+            self.assertEqual(row['unresolved_turn_ids'], [first['turn_id']])
+            self.assertEqual(row['result'], 'pong')
 
     def test_pause_until_recovered(self):
         with self.recovery_mcp() as (root, call, event, receiver):

@@ -4,22 +4,33 @@ use super::*;
 pub enum Source<'a> {
     Delegate,
     FollowUp(&'a Value), // authenticated grant
-    Head(&'a Value),
+    Head(&'a Value, &'a Value), // waiting item and authorized grant
 }
 
 impl Source<'_> {
-    pub fn queued(self) -> bool { matches!(self, Self::Head(_)) }
+    pub fn queued(self) -> bool { matches!(self, Self::Head(..)) }
 
     pub fn allowed(self, row: &Value) -> bool {
-        let Self::Head(head) = self else { return true };
+        let Self::Head(head, grant) = self else { return true };
         waiting(row).first() == Some(head)
             && row["queue_pause"].is_null()
             && matches!(row["status"].as_str(), Some("completed" | "failed" | "cancelled" | "idle" | "unknown"))
-            && access::authorize("follow_up", &head["args"], Some(&head["grant"])).is_ok()
+            && access::authorize("follow_up", &head["args"], Some(grant)).is_ok()
+    }
+}
+
+// Keep access separate from a turn pause: restoring access must never
+// dismiss a provider failure. Only a withdrawal permits changing grants.
+fn withdrawn(row: &mut Value) {
+    if let Some(items) = row["queue"].as_array_mut() {
+        for item in items { item["withdrawn"] = json!(true); }
     }
 }
 
 pub fn confirmed(row: &mut Value, status: &str) {
+    if !waiting(row).is_empty() && access::policy()["revoked"] == true {
+        withdrawn(row);
+    }
     if status == "failed" {
         row["queue_pause"] = json!("provider_failed");
     } else if row["queue_pause"] == "recovery_required" {
@@ -85,9 +96,20 @@ pub fn start(state: &Arc<State>) {
     });
 }
 
+fn refresh_access(state: &State) {
+    if !access::managed() { return; }
+    let policy = access::policy();
+    if policy["revoked"] != true { return; }
+    let mut rows = state.sessions.lock().unwrap();
+    let held: Vec<_> = rows.iter().filter(|(_, row)| waiting(row).iter().any(|item| item["withdrawn"] != true))
+        .map(|(id, _)| id.clone()).collect();
+    for id in held { withdrawn(rows.get_mut(&id).unwrap()); }
+}
+
 fn drain(weak: std::sync::Weak<State>) {
     loop {
         let Some(state) = weak.upgrade() else { break };
+        refresh_access(&state);
         let heads: Vec<_> = state.sessions.lock().unwrap().values()
             .filter_map(|row| {
                 let head = waiting(row).first()?;
@@ -104,8 +126,16 @@ fn drain(weak: std::sync::Weak<State>) {
             let args = &head["args"];
             // Event persistence can publish while holding the pending-events lock.
             // Check revocation outside the session lock to avoid a lock cycle.
-            if state.events.as_ref().is_some_and(|events| events.is_revoked(head["grant"].as_str()))
-                || access::authorize("follow_up", args, Some(&head["grant"])).is_err()
+            let retired = state.events.as_ref().is_some_and(|events| events.is_revoked(head["grant"].as_str()));
+            let policy;
+            let grant = if access::managed() && (head["withdrawn"] == true || retired) {
+                policy = access::policy();
+                &policy["grant"]
+            } else {
+                &head["grant"]
+            };
+            if state.events.as_ref().is_some_and(|events| events.is_revoked(grant.as_str()))
+                || access::authorize("follow_up", args, Some(grant)).is_err()
             {
                 retry = true;
                 continue;
@@ -115,7 +145,7 @@ fn drain(weak: std::sync::Weak<State>) {
                 retry |= outcome["isError"] == true;
                 continue;
             }
-            let source = Source::Head(&head);
+            let source = Source::Head(&head, grant);
             let (_, job) = if native {
                 state.native_turn(args, source)
             } else {
@@ -124,7 +154,7 @@ fn drain(weak: std::sync::Weak<State>) {
             if let Some(job) = job { launch(job); } else { retry = true; }
         }
         drop(state);
-        thread::park_timeout(std::time::Duration::from_secs(if retry { 2 } else { 30 }));
+        thread::park_timeout(std::time::Duration::from_secs(if retry || access::managed() { 2 } else { 30 }));
     }
 }
 
