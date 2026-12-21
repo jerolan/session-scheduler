@@ -25,6 +25,7 @@ Configura en el proceso que inicia Session Scheduler únicamente los agentes de 
 
 2. Registra la carpeta en Conexión y autoriza como mínimo Supervised. Llama a `import_session` con `agent: "codex"`, `workspace` y `native_session_id`. Comprueba el estado `idle` y el historial con `inspect_session`. Importar puede reanudar el hilo sin enviar un turno.
 3. Para continuar envía `follow_up` con el `session_id` devuelto, `runtimeMode: "supervised"`, `prompt` y un `request_id` único. Si la respuesta es ambigua, comprueba el estado antes de reintentar con la misma clave.
+   Para consultar o modificar mensajes pendientes usa [queue](../README.md#encargo-de-seguimiento-por-mcp) con el mismo `session_id`.
 
 ### Aprobaciones de herramientas
 

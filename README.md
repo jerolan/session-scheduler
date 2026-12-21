@@ -83,6 +83,17 @@ En HTTP, el core conserva la cola al reiniciar. Antes de enviar el siguiente
 mensaje comprueba el acceso de Dot y el registro del workspace. Si se perdió
 la conexión, debe confirmar el desenlace del turno anterior sin reenviarlo.
 
+Para gestionar los mensajes pendientes, llama a `queue` con `session_id` y `action`:
+
+- `list`: devuelve `messages` en orden de salida con `message_id` y `preview` (hasta 120 caracteres). Usa `limit` (1–100, por defecto 20) y pasa `next_offset` como `offset` hasta recibir `null`. Si cambia el orden, vuelve a empezar desde 0.
+- `read`: devuelve el `text` completo del `message_id` indicado.
+- `edit`: sustituye el texto de `message_id` por `text` sin cambiar el ID ni el modo de ejecución.
+- `cancel`: retira `message_id` de la cola. El contador de la sesión solo incluye los mensajes pendientes.
+- `reorder`: mueve `message_id` delante de `before_message_id`. Omite el destino o usa `null` para moverlo al final.
+- `resume`: reanuda la cola pausada. Si la sesión está libre, el core intenta iniciar el primer mensaje. Sin pausa devuelve `resumed: false`.
+
+Con `read-only` solo puedes usar `list` y `read`. Para modificar un mensaje se exige el acceso de su `follow_up`. Si el mensaje o el destino ya salió de la cola, recibes `message_not_queued` con el ID correspondiente.
+
 `inspect_session` conserva el ID de sesión ACP y el historial de la
 conversación. El estado y el resultado corresponden al turno más reciente.
 En HTTP, cada `turn.completed` informa el `turn_id` de su propio turno.
