@@ -922,6 +922,30 @@ for line in sys.stdin:
                 args = dict(session_id=sid, action=action, message_id=mid, text='new')
                 self.assertEqual(call('queue', args), (True, dict(status='message_not_queued', message_id=mid)))
 
+    def test_manage_cancel_updates_count_and_skips_turn(self):
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            port = sock.getsockname()[1]
+        with tempfile.TemporaryDirectory() as root, self.workspace_mcp(root, root, read_port=port) as (_, call):
+            sid, [b, c] = self.queued(call, root, 'B', 'C')
+            self.assertFalse(call('queue', dict(session_id=sid, action='cancel', message_id=b))[0])
+            conn = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
+            try:
+                conn.request('GET', '/sessions', headers={'Authorization': 'Bearer reader'})
+                self.assertEqual(json.loads(conn.getresponse().read())['sessions'][0]['queued_count'], 1)
+            finally:
+                conn.close()
+            self.assertEqual(self.dispatched(root, call, sid, c), ['hold_turn', 'C'])
+
+    def test_manage_reorder_before_and_end(self):
+        with tempfile.TemporaryDirectory() as root, self.workspace_mcp(root, root) as (_, call):
+            sid, [b, c, d, e] = self.queued(call, root, 'B', 'C', 'D', 'E')
+            args = dict(session_id=sid, action='reorder')
+            self.assertTrue(call('queue', dict(args, message_id=e, before_message_id='gone'))[0])
+            self.assertFalse(call('queue', dict(args, message_id=d, before_message_id=b))[0])
+            self.assertFalse(call('queue', dict(args, message_id=c, before_message_id=None))[0])
+            self.assertEqual(self.dispatched(root, call, sid, c), ['hold_turn', 'D', 'B', 'E', 'C'])
+
     def test_queue_rechecks_original_grant(self):
         with tempfile.TemporaryDirectory() as root:
             policy = Path(root, 'grant.json')

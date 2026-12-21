@@ -123,9 +123,10 @@ pub fn tool() -> Value {
         "inputSchema":{"type":"object","required":["session_id","action"],"additionalProperties":false,
             "properties":{
                 "session_id":{"type":"string"},
-                "action":{"type":"string","enum":["list","read","edit"]},
+                "action":{"type":"string","enum":["list","read","edit","cancel","reorder"]},
                 "message_id":{"type":"string"},
                 "text":{"type":"string","minLength":1},
+                "before_message_id":{"type":["string","null"]},
                 "offset":{"type":"integer","minimum":0,"default":0},
                 "limit":{"type":"integer","minimum":1,"maximum":100,"default":20}
             }}})
@@ -162,6 +163,22 @@ pub fn manage(state: &State, args: &Value, grant: &Value) -> Value {
         return result(json!({"status":status}), true);
     }
     match args["action"].as_str() {
+        Some("reorder") => {
+            let before = &args["before_message_id"];
+            let target = if before.is_null() {
+                items.len()
+            } else if let Some(position) = locate(before) {
+                position
+            } else {
+                return result(json!({"status":"message_not_queued","message_id":before}), true);
+            };
+            let queue = sessions.get_mut(id).unwrap()["queue"].as_array_mut().unwrap();
+            let moved = queue.remove(index);
+            queue.insert(target - usize::from(index < target), moved);
+        }
+        Some("cancel") => {
+            sessions.get_mut(id).unwrap()["queue"].as_array_mut().unwrap().remove(index);
+        }
         Some("edit") => {
             let Some(text) = args["text"].as_str().filter(|s| !s.is_empty()) else {
                 return result(json!({"status":"text_required"}), true);
