@@ -69,7 +69,7 @@ fn start_local_reader(
                         });
                         if crate::access::managed(){
                             row["messages"]=s["messages"].as_array().cloned().map(Value::Array).unwrap_or_else(||Value::Array(s["history"].as_array().into_iter().flatten().map(|m|json!({"author":if m["role"]=="agent" {"Agent"}else{"User"},"text":m["text"]})).collect()));
-                            row["permission_pending"]=json!(s["permission_pending"]==true);
+                            row["permission_pending"]=json!(crate::approvals::waiting(s));
                             row["unavailable_reason"]=s["unavailable_reason"].clone();
                             for key in ["question","capabilities"]{if s[key].is_object(){row[key]=s[key].clone();}}
                             crate::local::refresh(&clients, &mut row);

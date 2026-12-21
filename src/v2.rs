@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Read},
     path::Path,
+    sync::{Arc, atomic::{AtomicBool, Ordering}},
     time::{Duration, Instant},
 };
 use url::Url;
@@ -12,6 +13,7 @@ use url::Url;
 const RECOVER: &str = "opencode_recovery_required";
 const INVALID: &str = "opencode_unavailable";
 const CANCELLED: &str = "opencode_cancelled";
+#[derive(Clone)]
 pub(crate) struct Api {
     base: Url,
     password: String,
@@ -190,6 +192,41 @@ impl Api {
         mut emit: impl FnMut(Value) -> bool,
     ) -> Result<String, String> {
         let mut pending = question.clone();
+        let mut requests = std::collections::BTreeMap::<String, (crate::approvals::Request, Arc<AtomicBool>)>::new();
+        let mut reconcile = |pending: &mut Value, emit: &mut dyn FnMut(Value) -> bool| {
+            let path = format!("/api/session/{session}/permission");
+            let permissions = self.data(&path, None)?;
+            let owned: Vec<_> = permissions.as_array().ok_or(RECOVER)?.iter()
+                .filter(|v| v["sessionID"] == session).collect();
+            // After a failed POST, only a fresh native listing can authorize
+            // a new request. Never replay a decision automatically.
+            requests.retain(|id, (_, failed)| !failed.load(Ordering::Acquire)
+                && owned.iter().any(|v| v["id"] == *id));
+            for action in &owned {
+                let id = action["id"].as_str().filter(|s| s.starts_with("per") && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b,b'_' | b'-'))).ok_or(RECOVER)?;
+                if requests.contains_key(id) { continue; }
+                let mut decisions = vec!["once", "reject"];
+                if action["save"].as_array().is_some_and(|a| !a.is_empty()) { decisions.push("always"); }
+                let failed = Arc::new(AtomicBool::new(false));
+                let retry = failed.clone();
+                let api = self.clone();
+                let endpoint = format!("{path}/{id}/reply");
+                let request = crate::approvals::Request::open((*action).clone(), decisions, move |decision, reason| {
+                    let mut body = json!({"decision":decision});
+                    if let Some(text) = reason { body["message"] = json!(text); }
+                    if let Err(error) = api.request(&endpoint, Some(body)) {
+                        if error == INVALID { return Err("approval_not_pending"); }
+                        retry.store(true, Ordering::Release);
+                        return Err("approval_delivery_failed");
+                    }
+                    Ok(reason.is_some())
+                });
+                if !emit(request.patch()) { return Err(CANCELLED.to_owned()); }
+                requests.insert(id.to_owned(), (request, failed));
+            }
+            crate::forms::reconcile(self, session, pending, &mut |v| emit(v))
+        };
         let mut cursor = None;
         let mut run = Value::Null;
         let mut delivered = false;
@@ -262,7 +299,7 @@ impl Api {
                             | "session.execution.interrupted"
                     )
                 {
-                    crate::forms::reconcile(self, session, &mut pending, &mut emit)?;
+                    reconcile(&mut pending, &mut emit)?;
                 }
                 if !emit(
                     json!({"native_cursor":seq,"native_run_id":run,"native_session_id":session,"native_message_id":message}),
@@ -279,7 +316,7 @@ impl Api {
             if let Some(seq) = watermark.filter(|seq| cursor.is_none_or(|c| c < *seq) || !delivered)
             {
                 if let Some((idle, text)) = self.snapshot(session, message)? {
-                    crate::forms::reconcile(self, session, &mut pending, &mut emit)?;
+                    reconcile(&mut pending, &mut emit)?;
                     if !emit(json!({"native_cursor":seq,"native_run_id":idle["id"]})) {
                         return Err(CANCELLED.into());
                     }
@@ -293,7 +330,7 @@ impl Api {
                     }
                 }
             } else if delivered {
-                crate::forms::reconcile(self, session, &mut pending, &mut emit)?;
+                reconcile(&mut pending, &mut emit)?;
             }
             std::thread::sleep(Duration::from_millis(500));
         }

@@ -61,10 +61,10 @@ impl Session {
         (at.len() >= 16).then(|| format!("{} UTC", at[..16].replacen('T', " ", 1)))
     }
 
-    /// One line for the state that needs someone at the local agent.
+    /// One line for a session that needs attention.
     pub fn attention(&self) -> Option<&'static str> {
         if self.permission_pending == Some(true) {
-            return Some("Permiso pendiente · revisa el agente local. Dot no puede aprobarlo.");
+            return Some("Aprobación pendiente");
         }
         if self.question.as_ref().is_some_and(|q| q.status == "pending") {
             return Some("Pregunta pendiente de respuesta");
@@ -73,7 +73,6 @@ impl Session {
             "codex_question_unavailable" | "claude_question_unavailable" => {
                 "Pregunta nativa · respuesta no disponible"
             }
-            "codex_approval_unavailable" => "Permiso de herramienta · aprobación no disponible",
             "codex_settings_changed" => "Cambió la configuración de Codex · continuación bloqueada",
             _ => "El agente no completó el turno",
         })
@@ -178,7 +177,7 @@ mod tests {
         assert_eq!(
             lines,
             [
-                Some("Permiso pendiente · revisa el agente local. Dot no puede aprobarlo."),
+                Some("Aprobación pendiente"),
                 Some("Pregunta pendiente de respuesta"),
                 Some("Cambió la configuración de Codex · continuación bloqueada"),
                 None,

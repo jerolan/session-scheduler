@@ -60,17 +60,6 @@ pub(crate) fn reconcile(
     pending: &mut Value,
     emit: &mut impl FnMut(Value) -> bool,
 ) -> Result<(), String> {
-    // Expose only that a local decision is pending. Never return a permission
-    // request as a form or expose an approval endpoint through MCP.
-    let permissions = api.data(&format!("/api/session/{session}/permission"), None)?;
-    let waiting = permissions
-        .as_array()
-        .ok_or(RECOVER)?
-        .iter()
-        .any(|v| v["sessionID"] == session);
-    if !emit(json!({"permission_pending":waiting})) {
-        return Err("opencode_cancelled".into());
-    }
     let list = api.data(&format!("/api/session/{session}/form"), None)?;
     let forms = list.as_array().ok_or(RECOVER)?;
     if pending["status"] == "pending" {

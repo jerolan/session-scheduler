@@ -133,6 +133,22 @@ print(json.dumps(dict(type='result', subtype='success', session_id=args[args.ind
                     self.assertEqual(argv[argv.index('--permission-mode')+1], permission)
                     self.assertIn('Edit', argv[argv.index('--tools')+1].split(','))
 
+    def test_acp_approval_uses_offered_option(self):
+        with self.harness() as (state, workspace, log, env, _):
+            with self.workspace_mcp(state, workspace, extra=env) as (_, call):
+                ids = None
+                for choice, option in [('once','allow'), ('always','persistent'), ('reject','reject')]:
+                    args = self.session_ref(ids) if ids else dict(agent='acp', workspace=str(workspace))
+                    ids = self.success(call, 'follow_up' if ids else 'delegate', dict(args, prompt='edit file'))
+                    request, = self.await_value(lambda: self.success(call,'list_approvals',self.session_ref(ids))['approvals'], bool)
+                    self.assertEqual(request['action']['title'], 'Edit')
+                    reply = dict(ids, request_id=request['request_id'], decision=choice)
+                    self.denied(call, 'respond_approval', dict(reply, turn_id='wrong'))
+                    self.assertFalse(self.success(call,'respond_approval',reply)['reasonDelivered'])
+                    self.completed(call, ids)
+                    self.assertEqual([m['result']['outcome'] for m in self.wire(log) if m.get('id') == 80][-1],
+                                     dict(outcome='selected',optionId=option))
+
     def test_acp_runtime_modes(self):
         with self.harness() as (state, workspace, log, env, _):
             env['SESSION_SCHEDULER_RUNTIME_MODE_CEILING'] = 'full-access'
@@ -378,13 +394,17 @@ print(json.dumps(dict(type='result', subtype='success', session_id=args[args.ind
                 self.assertEqual(len(self.wire(log, 'initialize')), 1)
                 self.assertEqual(len(self.wire(log, 'session/prompt')), 1)
 
-    def test_permission_request_is_cancelled_not_answerable_and_revocation_blocks_access(self):
+    def test_permission_rejection_without_reject_option_and_revocation_blocks_access(self):
         with self.harness(scoped=True) as (state, workspace, log, env, policy):
             with self.workspace_mcp(state, workspace, extra=env) as (_, call):
                 first = self.success(call, 'delegate', self.delegate_args(workspace))
                 self.completed(call, first)
                 ref = self.session_ref(first)
                 ids = self.success(call, 'follow_up', dict(ref, prompt='request permission'))
+                request, = self.await_value(lambda: self.success(call,'list_approvals',ref)['approvals'], bool)
+                reply = dict(ids, request_id=request['request_id'], decision='reject')
+                self.assertEqual(self.denied(call,'respond_approval',dict(reply, decision='always')), {'status':'unsupported_decision'})
+                self.success(call, 'respond_approval', reply)
                 self.await_value(lambda: [m for m in self.wire(log) if m.get('id') == 79
                                          and 'result' in m], bool)
                 try:
@@ -403,6 +423,8 @@ print(json.dumps(dict(type='result', subtype='success', session_id=args[args.ind
                 policy.write_text(json.dumps({'revoked': True}))
                 for tool, args in (
                     ('inspect_session', ref),
+                    ('respond_approval', reply),
+                    ('list_approvals', ref),
                     ('follow_up', dict(ref, prompt='must not run', options={'model': 'large'})),
                     ('answer_question', dict(ref, turn_id=ids['turn_id'], request_id='79', answer={})),
                 ):

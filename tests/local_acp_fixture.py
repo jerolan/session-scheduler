@@ -94,7 +94,7 @@ for line in sys.stdin:
                 record(json.loads(sys.stdin.readline()))
         if prompt == 'request permission':
             send(id=79, method='session/request_permission', params=dict(
-                sessionId=session, toolCall=dict(toolCallId='fixture-permission', title='Permission'),
+                sessionId=session, toolCall=dict(toolCallId='fixture-permission'),
                 options=[dict(optionId='allow', name='Allow', kind='allow_once')]))
             answer = json.loads(sys.stdin.readline())
             record(answer)

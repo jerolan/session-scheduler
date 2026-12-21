@@ -3,6 +3,8 @@
 mod mode;
 #[path = "../src/codex.rs"]
 mod codex;
+#[path = "../src/approvals.rs"]
+mod approvals;
 use serde_json::json;
 
 fn run(
@@ -95,7 +97,6 @@ fn unsupported_requests_are_never_answered_as_prompts() {
     let workspace = fixture();
     for (prompt, reason) in [
         ("question", "codex_question_unavailable"),
-        ("approval", "codex_approval_unavailable"),
         ("disconnect", "codex_recovery_required"),
     ] {
         assert_eq!(

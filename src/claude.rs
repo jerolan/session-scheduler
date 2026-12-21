@@ -1,4 +1,4 @@
-//! Packaged Agent SDK with a restricted AskUserQuestion callback. Standalone cores
+//! Packaged Agent SDK with separate question and permission callbacks. Standalone cores
 //! without the SDK retain the non-interactive print adapter.
 use serde_json::{json, Value};
 use std::{
@@ -230,6 +230,7 @@ fn sdk_turn(
     let pipe = Arc::new(Mutex::new(child.stdin.take().unwrap()));
     let mut reader = BufReader::new(child.stdout.take().unwrap());
     let mut question = Value::Null;
+    let mut approvals = BTreeMap::new();
     let result = (|| -> Result<String, String> {
         writeln!(pipe.lock().unwrap(), "{start}").map_err(|_| RECOVER)?;
         loop {
@@ -244,6 +245,26 @@ fn sdk_turn(
             }
             let frame: Value = serde_json::from_str(&line).map_err(|_| RECOVER)?;
             match frame["type"].as_str() {
+                Some("approval") => {
+                    let id = frame["id"].as_str().ok_or(RECOVER)?.to_owned();
+                    let key = id.clone();
+                    let writer = pipe.clone();
+                    let mut decisions = vec!["once", "reject"];
+                    if frame["action"]["rules"].as_array().is_some_and(|a| !a.is_empty()) { decisions.push("always"); }
+                    let (ack, received) = std::sync::mpsc::channel();
+                    let request = crate::approvals::Request::open(frame["action"].clone(), decisions, move |decision, reason| {
+                        let reply = json!({"type":"approval","id":id,"decision":decision,"reason":reason});
+                        writeln!(writer.lock().unwrap(), "{reply}").map_err(|_| "approval_delivery_failed")?;
+                        received.recv_timeout(std::time::Duration::from_secs(2)).map_err(|_| "approval_delivery_failed")?;
+                        Ok(reason.is_some())
+                    });
+                    if !emit(request.patch()) { return Err(RECOVER.into()); }
+                    approvals.insert(key, (request, ack));
+                }
+                Some("accepted" | "withdrawn") => {
+                    let (_, ack) = approvals.remove(frame["id"].as_str().ok_or(RECOVER)?).ok_or(RECOVER)?;
+                    if frame["type"] == "accepted" { let _ = ack.send(()); }
+                }
                 Some("question") if question.is_null() => {
                     let id = frame["id"].as_str().ok_or(RECOVER)?;
                     question = json!({"id":id,"questions":frame["questions"],"status":"pending"});
@@ -285,6 +306,7 @@ fn sdk_turn(
         }
     })();
     LIVE.lock().unwrap().remove(turn);
+    drop(approvals);
     drop(pipe);
     if result.is_err() {
         let _ = child.kill();

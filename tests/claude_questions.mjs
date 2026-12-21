@@ -67,6 +67,32 @@ try{
     assert.equal(done.result.trim(),'Blue')
     console.log({status:done.status,native:done.native_session_id,request:done.question.id})
   }else{
+    async function rejectBash(turn){
+      for(let i=0;i<100;i++){
+        const {approvals}=await call('list_approvals',{session_id:turn.session_id})
+        if(!approvals.length){await new Promise(resolve=>setTimeout(resolve,20));continue}
+        const [{action,request_id,decisions}]=approvals
+        assert.equal(action.input.command,'echo forbidden')
+        assert.deepEqual(decisions,['once','reject'])
+        const reply={...turn,request_id,decision:'reject',reason:'Keep original'}
+        assert.deepEqual(await call('respond_approval',reply),{status:'resolved',reasonDelivered:true})
+        return
+      }
+      assert.fail('No Bash approval')
+    }
+    async function approveEdit(turn,decision){
+      for(let i=0;i<100;i++){
+        const {approvals:[request]}=await call('list_approvals',{session_id:turn.session_id})
+        if(!request){await delay(20);continue}
+        assert.equal(request.action.input.file_path,'a.txt')
+        assert.ok(request.decisions.includes(decision))
+        await call('respond_approval',{...turn,request_id:request.request_id,decision})
+        return
+      }
+      assert.fail('No Edit approval')
+    }
+    await rejectBash(ids)
+    await approveEdit(ids,'once')
     const row=await wait(ids,r=>r.question?.status==='pending')
     assert.equal(row.question.id,'toolu_trial')
     assert.equal(row.question.questions[0].key,'Color?')
@@ -83,6 +109,8 @@ try{
     assert.equal(done.result,'Blue')
     assert.deepEqual(done.messages.map(m=>m.author),['Dot','Agent','Dot','Agent'])
     const next=await call('follow_up',{runtimeMode:'supervised',session_id:ids.session_id,prompt:'continue',request_id:'follow'})
+    await rejectBash(next)
+    await approveEdit(next,'always')
     const continued=await wait(next,r=>r.question?.status==='pending')
     assert.equal(continued.native_session_id,row.native_session_id)
     assert.notEqual(next.turn_id,ids.turn_id)

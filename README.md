@@ -18,7 +18,7 @@ En `delegate` y `follow_up` incluye `runtimeMode`: `supervised`, `auto-accept-ed
 {"workspace":"/home/dev/Orchard","prompt":"Revisa los cambios","runtimeMode":"supervised"}
 ```
 
-**Quitar** conserva el historial y los avisos de los turnos activos. Dot puede contestar una pregunta pendiente, cancelar o archivar si el agente lo admite. Para delegar, continuar o recuperar una sesión vuelve a registrar la carpeta. Una carpeta ajena al registro devuelve `workspace_not_registered`. **Revocar** corta el acceso al entorno y conserva el registro.
+**Quitar** conserva el historial y los avisos de los turnos activos. Dot puede responder una pregunta o aprobación pendiente, cancelar o archivar si el agente lo admite. Para delegar, continuar o recuperar una sesión vuelve a registrar la carpeta. Una carpeta ajena al registro devuelve `workspace_not_registered`. **Revocar** corta el acceso al entorno y conserva el registro.
 
 ### MCP local por stdio
 
@@ -38,6 +38,16 @@ con la ruta al ejecutable de OpenCode. El scheduler le pasa el argumento
 En ACP, **Supervised depende de que el agente solicite permiso** mediante
 `session/request_permission`. Usa solo ejecutables de confianza: el scheduler
 no aísla el proceso ni intercepta ediciones que el agente haga por su cuenta.
+
+## Aprobar una acción por MCP
+
+Antes de delegar, suscribe a Dot a `approval.requested`. El aviso identifica la sesión, el turno y la solicitud. Consulta `list_approvals` con `session_id` para revisar el comando, archivo o acción y las decisiones disponibles. Desde Supervised, responde con `respond_approval` y los tres identificadores del aviso:
+
+```json
+{"session_id":"…","turn_id":"…","request_id":"…","decision":"reject","reason":"Conserva el archivo original"}
+```
+
+Usa `once` para aprobar una vez, `always` solo si se ofrece o `reject` para rechazar. `reasonDelivered` indica si el agente recibió el motivo. Consulta el [alcance de cada permiso](docs/proveedores.md#aprobaciones-por-mcp) antes de usar `always`. Las preguntas siguen usando `answer_question`.
 
 ## Importar una sesión nativa por MCP
 

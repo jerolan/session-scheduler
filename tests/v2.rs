@@ -1,3 +1,5 @@
+#[path = "../src/approvals.rs"]
+mod approvals;
 #[path = "../src/mode.rs"]
 mod mode;
 #[allow(dead_code)] // Reply handling is exercised through MCP in forms.py.

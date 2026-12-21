@@ -257,6 +257,10 @@ impl Client {
         }
     }
 
+    pub fn permission_writer(&self) -> Result<SyncSender<Value>> {
+        self.wire.outgoing.clone().ok_or(DISCONNECTED)
+    }
+
     pub fn prompt(&mut self, text: &str, dispatched: &mut bool, permission: impl FnMut(&Value) -> Option<Value>) -> Result<String> {
         if text.len() > MAX_PROMPT {
             return Err("ACP prompt is too large");
@@ -322,7 +326,7 @@ impl Client {
                 Incoming::Permission(frame) => {
                     let params = &frame["params"];
                     let outcome = if params["sessionId"] == self.session_id {
-                        permission(params)
+                        permission(&frame)
                     } else { Some(json!({"outcome":"cancelled"})) };
                     if let Some(outcome) = outcome {
                         send(self.wire.outgoing.as_ref().ok_or(DISCONNECTED)?,

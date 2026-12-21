@@ -736,7 +736,7 @@ for line in sys.stdin:
                 status, data=post({'jsonrpc':'2.0','id':2,'method':'events/list','params':{}})
                 self.assertEqual(status, 200)
                 events=json.loads(data)['result']['events']
-                self.assertEqual([event['name'] for event in events], ['turn.completed', 'turn.recovery_required', 'question.asked', 'question.resolved'])
+                self.assertEqual([event['name'] for event in events], ['turn.completed', 'turn.recovery_required', 'question.asked', 'question.resolved', 'approval.requested'])
                 for event in events:
                     self.assertIn('session_id', event['inputSchema']['properties'])
                 for event in events[2:]:

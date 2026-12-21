@@ -219,6 +219,15 @@ class Acceptance(unittest.TestCase):
 
     def test_interactive_permission_is_denied_and_turn_continues(self):
         created = json.loads(self.call('delegate', {'workspace':self.tmp.name, 'prompt':'permission'})['content'][0]['text'])
+        for _ in range(100):
+            pending = json.loads(self.call('list_approvals', created)['content'][0]['text'])['approvals']
+            if pending: break
+            time.sleep(.02)
+        request, = pending
+        self.assertEqual(request['action']['title'], 'test')
+        reply = dict(created, request_id=request['request_id'],decision='reject',reason='skip')
+        self.assertTrue(self.call('respond_approval', dict(reply, decision='always', reason=None))['isError'])
+        self.assertFalse(self.call('respond_approval', reply)['isError'])
         for _ in range(50):
             current = json.loads(self.call('inspect_session', {'session_id':created['session_id']})['content'][0]['text'])
             if current['status'] != 'running': break

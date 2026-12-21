@@ -17,4 +17,4 @@ En el perfil de ensayo, comprueba con `list_providers` que `opencode` indica `ad
 
 ## Gotchas
 
-`submitted` no prueba que Claude aceptó la respuesta. No conviertas permisos de herramientas en formularios. Los fixtures V2 no certifican un proveedor autenticado ni resuelven [#35](https://github.com/jerolan/session-scheduler/issues/35).
+`submitted` no prueba que Claude aceptó la respuesta. Usa `respond_approval` para [permisos de herramientas](providers.md#aprobaciones) y `answer_question` solo para formularios. Los fixtures V2 no certifican un proveedor autenticado ni resuelven [#35](https://github.com/jerolan/session-scheduler/issues/35).

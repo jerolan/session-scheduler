@@ -54,7 +54,7 @@ pub fn authorize(name: &str, args: &Value, caller: Option<&Value>) -> Result<(),
     }
     let ceiling: Ceiling = serde_json::from_value(policy["runtimeModeCeiling"].clone())
         .map_err(|_| "access_denied")?;
-    if matches!(name, "list_workspaces" | "list_sessions" | "inspect_session" | "list_providers" | "confirm_event") {
+    if matches!(name, "list_approvals" | "list_workspaces" | "list_sessions" | "inspect_session" | "list_providers" | "confirm_event") {
         return Ok(());
     }
     if matches!(name, "register_workspace" | "remove_workspace") && !matches!(ceiling, Ceiling::Mode(RuntimeMode::FullAccess)) {

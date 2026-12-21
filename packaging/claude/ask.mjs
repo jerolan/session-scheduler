@@ -1,5 +1,4 @@
-// Private stdio between the core and the SDK. Only the current AskUserQuestion
-// callback can consume a reply. No subsequent user prompt is synthesized.
+// Private stdio. Questions and tool permissions have distinct callbacks.
 import {query} from '@anthropic-ai/claude-agent-sdk'
 import {createInterface} from 'node:readline'
 
@@ -7,6 +6,7 @@ const input=createInterface({input:process.stdin})
 const controller=new AbortController()
 const deny={behavior:'deny',message:'This operation is not available through Scheduler.'}
 const send=frame=>process.stdout.write(JSON.stringify(frame)+'\n')
+const approvals=new Map()
 let pending
 input.once('close',()=>controller.abort())
 function cancel(){
@@ -25,7 +25,22 @@ async function run({session, resume, executable, prompt, permissionMode}){
     tools:['AskUserQuestion','Read','Glob','Grep','Edit','Write','Bash'],
     strictMcpConfig:true, disallowedTools:['mcp__*'],
     extraArgs:{'disable-slash-commands':null},
-    canUseTool(name,{questions},ctx){
+    canUseTool(name,input,ctx){
+      const {questions}=input
+      if(name!=='AskUserQuestion'){
+        const id=ctx.toolUseID
+        if(!['Read','Glob','Grep','Edit','Write','Bash'].includes(name)||ctx.signal.aborted||ctx.agentID||
+           !/^[a-zA-Z0-9_-]{1,128}$/.test(id??'')||approvals.has(id))return deny
+        const rules=(ctx.suggestions??[]).filter(s=>s.type==='addRules' && s.behavior==='allow' &&
+          s.rules.length && s.rules.every(rule=>rule.toolName===name)).map(s=>({...s,destination:'session'}))
+        return new Promise(resolve=>{
+          approvals.set(id,{resolve,input,rules})
+          ctx.signal.addEventListener('abort',()=>{
+            if(approvals.delete(id)){resolve(deny);send({type:'withdrawn',id})}
+          },{once:true})
+          send({type:'approval',id,action:{name,input,rules}})
+        })
+      }
       if(name!=='AskUserQuestion'||pending||ctx.signal.aborted||ctx.agentID||
          !/^[a-zA-Z0-9_-]{1,128}$/.test(ctx.toolUseID??'')||
          !Array.isArray(questions)||!questions.length||
@@ -62,6 +77,15 @@ async function run({session, resume, executable, prompt, permissionMode}){
 input.once('line',line=>{
   input.on('line',raw=>{
     const reply=JSON.parse(raw)
+    if(reply.type==='approval'){
+      const slot=approvals.get(reply.id)
+      if(!slot)return
+      approvals.delete(reply.id)
+      slot.resolve(reply.decision==='reject' ? {behavior:'deny',message:reply.reason??'Denied by Dot'} :
+        {behavior:'allow',updatedInput:slot.input,...(reply.decision==='always'?{updatedPermissions:slot.rules}:{})})
+      send({type:'accepted',id:reply.id})
+      return
+    }
     if(!pending||pending.answered||pending.id!==reply.id)return
     pending.answered=true
     pending.resolve({behavior:'allow',updatedInput:{questions:pending.questions,answers:reply.answer}})

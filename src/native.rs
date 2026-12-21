@@ -203,6 +203,10 @@ pub(super) fn execute(
     let native = row["native_session_id"].as_str();
     let prompt = prompt_for(&row, &row["turn_id"]).unwrap_or_default();
     let emit = |patch: Value| {
+        if let Some(request) = patch["approval"].as_str() {
+            approvals::bind(request, &id, &tid);
+            return events.as_ref().is_none_or(|e| e.queue_approval(&id, &tid, request).is_ok());
+        }
         if let Some(q) = patch.get("question") {
             let _gate = FORM_GATE.lock().unwrap();
             return question_update(&sessions, events.as_deref(), &id, &tid, q);
@@ -215,7 +219,6 @@ pub(super) fn execute(
             return false;
         }
         for key in [
-            "permission_pending",
             "native_settings",
             "native_session_id",
             "native_run_id",

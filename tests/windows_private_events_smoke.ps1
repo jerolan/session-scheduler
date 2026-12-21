@@ -177,6 +177,21 @@ try {
         $response = Rpc 'tools/call' $call
         Assert ($null -eq $response.error -and -not $response.result.isError) "$($call.name) failed: $($response | ConvertTo-Json -Depth 10 -Compress)"
         $ids = $response.result.content[0].text | ConvertFrom-Json
+        if ($prompt -eq 'permission') {
+            $ref = @{session_id=$ids.session_id}
+            $deadline = [DateTime]::UtcNow.AddSeconds(5)
+            do {
+                $list = Rpc 'tools/call' @{name='list_approvals';arguments=$ref}
+                $pending = ($list.result.content[0].text | ConvertFrom-Json).approvals
+                if ($pending.Count) { break }
+                Start-Sleep -Milliseconds 50
+            } while ([DateTime]::UtcNow -lt $deadline)
+            Assert ($pending.Count -eq 1 -and $pending[0].turn_id -eq $ids.turn_id) 'Expected one pending approval'
+            $answer = Rpc 'tools/call' @{name='respond_approval';arguments=@{
+                session_id=$ids.session_id;turn_id=$ids.turn_id;request_id=$pending[0].request_id;decision='reject'
+            }}
+            Assert (-not $answer.result.isError) 'Failed to reject tool request'
+        }
         $message = Next-Message -signatures $signatures; $event = $message.body | ConvertFrom-Json
         Assert ($message.subscription -eq $id -and $event.name -eq 'turn.completed' -and $event.eventId -and $event.data.session_id -eq $ids.session_id -and $event.data.turn_id -eq $ids.turn_id -and $event.data.reason -eq $reason) "Completion mismatch: $($message.body)"
         return @{ids=$ids;event=$event}

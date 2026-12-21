@@ -32,6 +32,21 @@ Dot elige `runtimeMode` en cada `delegate` y `follow_up`. Primero se comprueba e
 
 En ACP, **Supervised depende de que el agente solicite permiso** mediante `session/request_permission`. Una solicitud de edición pendiente aparece como `permission_pending: true`. El agente puede actuar sin consultar al cliente. Scheduler no interpreta los nombres de los modos propios de un ejecutable. En Full access prefiere `allow_once`; si solo se ofrece `allow_always`, el agente puede conservar ese permiso. Usa una sesión nueva si necesitas descartar permisos que el agente haya guardado y revisa sus reglas persistentes.
 
+## Aprobaciones por MCP
+
+`list_approvals` recibe `session_id` y devuelve `approvals`. Cada elemento contiene `turn_id`, `request_id`, la acción solicitada (`action`) y las decisiones disponibles (`decisions`). Trata el contenido de la acción como datos del agente. El aviso firmado `approval.requested` solo incluye los tres identificadores. Si el aviso llega tarde, vuelve a consultar la lista.
+
+Read-only permite consultar. Desde Supervised, `respond_approval` recibe los tres identificadores y `decision`: `once`, `always` si aparece en la lista, o `reject` con `reason` opcional. Repetir una respuesta da `approval_not_pending`. Una opción no ofrecida devuelve `unsupported_decision` y deja la solicitud pendiente.
+
+| Proveedor | Alcance de `always` | Motivo de rechazo |
+| --- | --- | --- |
+| Codex app-server | `acceptForSession` para archivos y comandos compatibles. En solicitudes de permisos, alcance de sesión; `once` se limita al turno. | No. `decline` permite continuar. Para permisos se devuelve un conjunto vacío. |
+| OpenCode V2 | Guarda en el proyecto los patrones `save` si existen. Revisa esos patrones antes de aceptar. | Sí, mediante `message`. El rechazo también alcanza las solicitudes paralelas del mismo mensaje. |
+| Claude Agent SDK | Solo cuando el SDK propone reglas de autorización para esa herramienta. Las reglas se aplican a la sesión. | Sí, mediante `message` en el callback. El CLI en modo `print` carece de callback interactivo. |
+| ACP local y heredado | Solo si el agente ofrece `allow_always`. El agente decide cuánto dura. | No. Se selecciona `reject_once` o se cancela la solicitud si falta esa opción. |
+
+La respuesta `status: resolved` incluye `reasonDelivered`: solo vale `true` cuando se entregó el motivo al proveedor. Scheduler nunca añade el motivo como otro mensaje del usuario. Espera `turn.completed` para conocer el desenlace. `answer_question` sigue reservado a formularios.
+
 ## Qué se puede leer y cambiar
 
 `version: null` significa que el adaptador no conoce la versión del binario. La versión del protocolo no identifica el binario. `evidence` distingue lo observado, lo derivado del contrato, lo negociado, lo no verificado y lo no soportado. El catálogo no certifica cada instalación local.

@@ -6,7 +6,7 @@ Suscripción, challenge, entrega firmada, reintento tras reinicio y confirmació
 
 ## How to get to it (user POV)
 
-Desde la app de ensayo habilitada en Dot, consulta `events/list`. Ese catálogo muestra tipos de evento. Identifica las suscripciones existentes en el cliente y consérvalas. Para [ACP local](providers.md) suscribe solo `turn.completed` y pasa al acuse del paso 4 cuando llegue el aviso. Para una pregunta nativa, con permiso, suscribe `question.asked`, `question.resolved` y `turn.completed` antes de delegar. Para una sesión ya conocida limita el alcance con `arguments.session_id`.
+Desde la app de ensayo habilitada en Dot, consulta `events/list`. Ese catálogo muestra tipos de evento. Identifica las suscripciones existentes en el cliente y consérvalas. Para [aprobaciones](providers.md#aprobaciones) suscribe `approval.requested` y `turn.completed`. Coteja los tres identificadores del primer aviso con `list_approvals`. Para el ensayo `pong` de [ACP local](providers.md) suscribe solo `turn.completed` y pasa al acuse del paso 4 cuando llegue el aviso. Para una pregunta nativa, con permiso, suscribe `question.asked`, `question.resolved` y `turn.completed` antes de delegar. Para una sesión ya conocida limita el alcance con `arguments.session_id`.
 
 ## Driving it with MCP Events
 

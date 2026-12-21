@@ -230,7 +230,7 @@ for line in sys.stdin:
             counter = Path('invocations')
             counter.write_text(counter.read_text() + 'x' if counter.exists() else 'x')
             sys.exit(0)
-        if prompt in ('permission', 'identify_agent', 'permit'):
+        if prompt in ('permission', 'permit'):
             print(json.dumps({'jsonrpc':'2.0','id':99,'method':'session/request_permission','params':{'sessionId':session_id,'toolCall':{'toolCallId':'x','title':'test'},'options':[{'optionId':'allow','name':'Allow','kind':'allow_once'}]}}), flush=True)
             answer = json.loads(sys.stdin.readline())
             expected = dict(outcome='selected',optionId='allow') if prompt == 'permit' else dict(outcome='cancelled')

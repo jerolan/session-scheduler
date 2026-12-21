@@ -142,12 +142,11 @@ impl Pending {
             }
             if !allowed() { return Err("access_denied"); }
             let applied = applied_mode(&self.mode);
-            client.prompt(&self.prompt, &mut sent, |params| {
-                let outcome = permission(&applied, &self.workspace, params);
-                if outcome.is_none() {
-                    update(&job.sessions, id, |row| row["permission_pending"] = json!(true));
-                }
-                outcome
+            let writer = client.permission_writer()?;
+            let mut approvals = Permissions::new(job.events.as_deref(), id, tid);
+            client.prompt(&self.prompt, &mut sent, |frame| {
+                let writer = writer.clone();
+                approvals.handle(&applied, &self.workspace, frame, move |reply| writer.try_send(reply).is_ok())
             })
         })();
         let live = outcome.is_ok() && client.alive();
@@ -180,9 +179,63 @@ impl Pending {
     }
 }
 
-// Prefer a single-use grant. Only Full access may select a persistent grant
-// if the agent offers no single-use alternative.
-pub fn permission(mode: &Value, workspace: &Path, params: &Value) -> Option<Value> {
+// The prompt owns its outstanding replies, including when the agent ends
+// the turn or disconnects before Dot answers.
+pub struct Permissions<'a> {
+    events: Option<&'a events::Events>,
+    session: &'a str,
+    turn: &'a str,
+    requests: Vec<approvals::Request>,
+}
+
+impl<'a> Permissions<'a> {
+    pub fn new(events: Option<&'a events::Events>, session: &'a str, turn: &'a str) -> Self {
+        Self { events, session, turn, requests: Vec::new() }
+    }
+
+    pub fn handle(&mut self, mode: &Value, workspace: &Path, frame: &Value,
+                  send: impl FnOnce(Value) -> bool + Send + 'static) -> Option<Value> {
+        let params = &frame["params"];
+        if let Some(outcome) = permission(mode, workspace, params) { return Some(outcome); }
+        let mut options = BTreeMap::new();
+        if let Some(list) = params["options"].as_array() {
+            for option in list {
+                let choice = match option["kind"].as_str() {
+                    Some("allow_once") => "once",
+                    Some("allow_always") => "always",
+                    Some("reject_once") => "reject",
+                    _ => continue,
+                };
+                if let Some(id) = option["optionId"].as_str().filter(|s| !s.is_empty()) {
+                    options.insert(choice, id.to_owned());
+                }
+            }
+        }
+        let mut choices: Vec<_> = options.keys().copied().collect();
+        if !options.contains_key("reject") { choices.push("reject"); }
+        let id = frame["id"].clone();
+        let request = approvals::Request::open(params["toolCall"].clone(), choices, move |decision, _| {
+            let outcome = match options.get(decision) {
+                Some(option) => json!({"outcome":"selected","optionId":option}),
+                None => json!({"outcome":"cancelled"}),
+            };
+            if !send(json!({"jsonrpc":"2.0","id":id,"result":{"outcome":outcome}})) {
+                return Err("approval_delivery_failed");
+            }
+            Ok(false)
+        });
+        let key = request.id();
+        approvals::bind(key, self.session, self.turn);
+        if self.events.is_some_and(|e| e.queue_approval(self.session,self.turn,key).is_err()) {
+            return Some(json!({"outcome":"cancelled"}));
+        }
+        self.requests.push(request);
+        None
+    }
+}
+
+// Only Full access may automatically choose a persistent grant.
+fn permission(mode: &Value, workspace: &Path, params: &Value) -> Option<Value> {
     let tool = &params["toolCall"];
     let kind = tool["kind"].as_str();
     let allow = mode == "full-access" || matches!(kind, Some("read" | "search" | "think"))
@@ -195,7 +248,7 @@ pub fn permission(mode: &Value, workspace: &Path, params: &Value) -> Option<Valu
                 return Some(json!({"outcome":"selected","optionId":option["optionId"]}));
             }
         }
-    } else if kind.is_some() {
+    } else if kind.is_some() || tool["toolCallId"].is_string() || tool["title"].is_string() {
         return None;
     }
     Some(json!({"outcome":"cancelled"}))

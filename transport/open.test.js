@@ -216,6 +216,25 @@ test('OpenTunnel route discovers, subscribes and receives a signed completion fr
     assert.deepEqual(notice.event.data,{session_id:next.session_id,turn_id:next.turn_id,reason:'end_turn'})
   })
 
+  await t.test('signed approval reaches Dot and rejection continues the same turn',async()=>{
+    const approval = {...params,name:'approval.requested'}
+    const subscription = await rpc('events/subscribe',approval)
+    completion = Promise.withResolvers()
+    const turn = await call('delegate',{workspace:directory,runtimeMode:'supervised',prompt:'permission'})
+    const notice = await completion.promise
+    assert.equal(notice.id,subscription.id)
+    assert.equal(notice.signed,true)
+    assert.equal(notice.event.name,approval.name)
+    const {session_id,turn_id}=turn
+    const {approvals:[request]}=await call('list_approvals',{session_id})
+    assert.deepEqual(notice.event.data,{session_id,turn_id,request_id:request.request_id})
+    completion = Promise.withResolvers()
+    const result=await call('respond_approval',{...notice.event.data,decision:'reject',reason:'Keep original'})
+    assert.deepEqual(result,{status:'resolved',reasonDelivered:false})
+    assert.deepEqual((await completion.promise).event.data,{session_id,turn_id,reason:'end_turn'})
+    await rpc('events/unsubscribe',approval)
+  })
+
   await rpc('events/unsubscribe',params)
   assert.equal(reports.at(-1),'unsubscribed')
   const subscription = await rpc('events/subscribe',params)

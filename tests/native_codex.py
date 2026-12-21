@@ -1,9 +1,77 @@
-import json, sqlite3, tempfile, time, unittest
+import queue, threading, json, sqlite3, tempfile, time, unittest
 from pathlib import Path
 import http_events
 
 class NativeCodex(unittest.TestCase):
     workspace_mcp = http_events.HttpEvents.workspace_mcp
+
+    def test_command_approval_is_single_use(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root, 'state')
+            state.mkdir(mode=0o700)
+            env = dict(SESSION_SCHEDULER_RUNTIME_MODE_CEILING='supervised',
+                       SESSION_SCHEDULER_CODEX_COMMAND=str(Path(__file__).with_name('codex_fixture.py').resolve()))
+            receiver = http_events.ThreadingHTTPServer(('127.0.0.1',0), http_events.RecoveringReceiver)
+            receiver.attempts = queue.Queue()
+            receiver.recovered = threading.Event()
+            receiver.recovered.set()
+            threading.Thread(target=receiver.serve_forever, daemon=True).start()
+            self.addCleanup(receiver.server_close)
+            self.addCleanup(receiver.shutdown)
+            callback = f'http://127.0.0.1:{receiver.server_port}/callback'
+            env.update(SESSION_SCHEDULER_CALLBACK_URL=callback, SESSION_SCHEDULER_TEST_LOOPBACK_CALLBACK='1')
+            with self.workspace_mcp(state, root, extra=env) as (rpc, call):
+                rpc('events/subscribe', dict(name='approval.requested', arguments={},
+                    delivery=dict(mode='webhook', url=callback, secret=http_events.SECRET)))
+                error, ids = call('delegate', dict(agent='codex', workspace=root, runtimeMode='supervised', prompt='approval'))
+                self.assertFalse(error, ids)
+                ref = dict(session_id=ids['session_id'])
+                for _ in range(100):
+                    error, pending = call('list_approvals', ref)
+                    self.assertFalse(error, pending)
+                    if pending['approvals']: break
+                    time.sleep(.02)
+                request, = pending['approvals']
+                self.assertEqual(request['action']['command'], 'echo test')
+                self.assertTrue(call("inspect_session", ids)[1]["permission_pending"])
+                status, _, _, event, signed = receiver.attempts.get(timeout=5)
+                self.assertEqual((status, signed, event['name']), (200, True, 'approval.requested'))
+                self.assertEqual(event['data'], dict(ref, turn_id=ids['turn_id'], request_id=request['request_id']))
+                self.assertEqual(request['turn_id'], ids['turn_id'])
+                reply = dict(ref, turn_id=ids['turn_id'], request_id=request['request_id'], decision='reject', reason='skip')
+                self.assertEqual(call('respond_approval', reply), (False, {'status':'resolved','reasonDelivered':False}))
+                self.assertEqual(call('respond_approval', reply), (True, {'status':'approval_not_pending'}))
+                for _ in range(100):
+                    row = call('inspect_session', ids)[1]
+                    if row['status'] == 'completed': break
+                    time.sleep(.02)
+                self.assertEqual(row['status'], 'completed', row)
+
+    def test_file_and_command_have_independent_decisions(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root, 'state')
+            state.mkdir(mode=0o700)
+            env = dict(SESSION_SCHEDULER_CODEX_COMMAND=str(Path(__file__).with_name('codex_fixture.py').resolve()))
+            with self.workspace_mcp(state, root, extra=env) as (rpc, call):
+                names = {t['name'] for t in rpc('tools/list',{})['tools']}
+                self.assertTrue({'list_approvals','respond_approval'} <= names)
+                error, ids = call('delegate', dict(agent='codex', workspace=root, prompt='batch'))
+                self.assertFalse(error, ids)
+                ref = dict(session_id=ids['session_id'])
+                for _ in range(100):
+                    pending = call('list_approvals',ref)[1]['approvals']
+                    if len(pending) == 2: break
+                    time.sleep(.02)
+                self.assertEqual(len(pending),2)
+                edit = next(r for r in pending if r['action'].get('kind') == 'fileChange')
+                self.assertEqual(edit['action']['changes'][0]['path'], 'example.txt')
+                command = next(r for r in pending if r != edit)
+                self.assertNotIn('always',command['decisions'])
+                for request, decision in [(command,'once'), (edit,'always')]:
+                    reply = dict(ref,turn_id=ids['turn_id'],request_id=request['request_id'],decision=decision)
+                    self.assertEqual(call('respond_approval',reply),(False,dict(status='resolved',reasonDelivered=False)))
+                final = http_events.HttpEvents.workspace_session(self,call,ids,'completed')
+                self.assertEqual(final['result'],'world')
 
     def test_codex_runtime_modes(self):
         with tempfile.TemporaryDirectory() as root:
@@ -99,6 +167,7 @@ class NativeCodex(unittest.TestCase):
                 self.assertFalse(error,row)
                 sid=row['session_id']
                 self.assertEqual(call('import_session',args)[1]['session_id'],sid)
+                self.assertEqual(call("list_approvals",dict(session_id=sid)), (False,{"approvals":[]}))
                 follow=dict(session_id=sid,prompt='hello',request_id='first')
                 error,ids=call('follow_up',follow)
                 self.assertFalse(error,ids)

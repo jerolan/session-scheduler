@@ -25,6 +25,7 @@ pub(super) enum TurnEvent {
     RecoveryRequired,
     QuestionAsked,
     QuestionResolved,
+    ApprovalRequested,
 }
 
 impl TurnEvent {
@@ -34,12 +35,13 @@ impl TurnEvent {
             Self::RecoveryRequired => "turn.recovery_required",
             Self::QuestionAsked => "question.asked",
             Self::QuestionResolved => "question.resolved",
+            Self::ApprovalRequested => "approval.requested",
         }
     }
 
     fn catalog_entry(self, description: &str) -> Value {
         let detail = match self {
-            Self::QuestionAsked | Self::QuestionResolved => "request_id",
+            Self::QuestionAsked | Self::QuestionResolved | Self::ApprovalRequested => "request_id",
             _ => "reason",
         };
         json!({
@@ -681,6 +683,7 @@ impl Events {
                 TurnEvent::RecoveryRequired.catalog_entry("A delegated turn still has an unknown outcome after automatic recovery."),
                 TurnEvent::QuestionAsked.catalog_entry("An agent requested user input."),
                 TurnEvent::QuestionResolved.catalog_entry("An agent question was resolved."),
+                TurnEvent::ApprovalRequested.catalog_entry("A tool needs approval. Fetch details with list_approvals."),
             ]}))),
             "events/subscribe" | "events/unsubscribe" => Some(self.change(method, params)),
             _ => None,
@@ -692,6 +695,7 @@ impl Events {
             Some("turn.recovery_required") => TurnEvent::RecoveryRequired,
             Some("question.asked") => TurnEvent::QuestionAsked,
             Some("question.resolved") => TurnEvent::QuestionResolved,
+            Some("approval.requested") => TurnEvent::ApprovalRequested,
             _ => return Err(invalid()),
         };
         let args = p["arguments"].as_object().ok_or_else(invalid)?;
@@ -893,6 +897,10 @@ impl Events {
         }
 
         self.enqueue(event, session_id, turn_id, reason, None, publish)
+    }
+
+    pub fn queue_approval(&self, session: &str, turn: &str, request: &str) -> io::Result<()> {
+        self.enqueue(TurnEvent::ApprovalRequested, session, turn, "", Some(request), || {})
     }
 
     pub fn queue_question(

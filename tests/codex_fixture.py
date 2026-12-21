@@ -139,11 +139,21 @@ for line in sys.stdin:
     if method == "turn/start":
         if prompt == "disconnect":
             break
-        if prompt in ("question","approval"):
+        if prompt == "batch":
+            scope = dict(threadId=thread["id"], turnId="native-turn")
+            send(method="item/started",params=dict(scope,item=dict(type="fileChange",id="edit",changes=[dict(path="example.txt")])))
+            send(id="file",method="item/fileChange/requestApproval",params=dict(scope,itemId="edit"))
+            send(id=33,method="item/commandExecution/requestApproval",params=dict(scope,command="echo test",availableDecisions=["accept","decline"]))
+            for key, choice in [(33,"accept"),("file","acceptForSession")]:
+                reply = json.loads(sys.stdin.readline())
+                assert reply["id"] == key and reply["result"] == {"decision":choice}
+        elif prompt in ("question","approval"):
             name = "item/tool/requestUserInput" if prompt == "question" else "item/commandExecution/requestApproval"
-            send(id=99,method=name,params=dict(threadId=thread["id"],turnId="native-turn"))
-            continue
-        assert prompt == "hello"
+            send(id=99,method=name,params=dict(threadId=thread["id"],turnId="native-turn",command="echo test"))
+            if prompt == "question": continue
+            reply = json.loads(sys.stdin.readline())
+            assert reply["id"] == 99 and reply["result"] == {"decision":"decline"}
+        else: assert prompt == "hello"
         for tid, text in [("other","wrong"),("native-turn","world")]:
             send(method="item/completed",params=dict(threadId=thread["id"],turnId=tid,item=dict(type="agentMessage",text=text)))
             send(method="turn/completed",params=dict(threadId=thread["id"],turn=dict(id=tid,status="completed")))

@@ -12,7 +12,7 @@ El registro SQLite privado guarda mensajes, respuestas, campos de formularios, c
 
 Configura en el proceso que inicia Session Scheduler únicamente los agentes de prueba disponibles. Las variables se leen al arrancar.
 
-- OpenCode V2 usa `SCHEDULER_DESKTOP_V2_URL` con la raíz HTTP de un servidor existente en 127.0.0.1 o [::1] y `SCHEDULER_DESKTOP_V2_PASSWORD` con su secreto local. Usa el usuario opencode. No publiques este puerto. La API 2.6.4 puede entregar solo la marca de sincronización del log. El adaptador consulta también los mensajes desde el ID enviado hasta el siguiente cierre y reconcilia los formularios de la sesión. Se admiten campos simples y multiselección. Los permisos de herramientas se muestran para resolución local. Los formularios externos, ocultos o condicionales no se contestan.
+- OpenCode V2 usa `SCHEDULER_DESKTOP_V2_URL` con la raíz HTTP de un servidor existente en 127.0.0.1 o [::1] y `SCHEDULER_DESKTOP_V2_PASSWORD` con su secreto local. Usa el usuario opencode. No publiques este puerto. La API 2.6.4 puede entregar solo la marca de sincronización del log. El adaptador consulta también los mensajes desde el ID enviado hasta el siguiente cierre y reconcilia los formularios de la sesión. Se admiten campos simples y multiselección. Dot responde los permisos de herramientas mediante `respond_approval`. Los formularios externos, ocultos o condicionales no se contestan.
 - Codex usa `SCHEDULER_DESKTOP_CODEX_COMMAND` con la ruta absoluta de codex.exe. El adaptador nativo comprueba la carpeta, identidad, modelo y proveedor. Antes de continuar, coteja los ajustes con los observados al importar. El adaptador ACP incluido sigue disponible para sesiones propias.
 - Claude Code usa `SCHEDULER_DESKTOP_CLAUDE_COMMAND` con la ruta absoluta de claude.exe. El paquete incluye el Agent SDK de TypeScript. El core sin SDK conserva el modo de impresión sin preguntas. No se pueden adjuntar hilos ajenos.
 
@@ -26,9 +26,13 @@ Configura en el proceso que inicia Session Scheduler únicamente los agentes de 
 2. Registra la carpeta en Conexión y autoriza como mínimo Supervised. Llama a `import_session` con `agent: "codex"`, `workspace` y `native_session_id`. Comprueba el estado `idle` y el historial con `inspect_session`. Importar puede reanudar el hilo sin enviar un turno.
 3. Para continuar envía `follow_up` con el `session_id` devuelto, `runtimeMode: "supervised"`, `prompt` y un `request_id` único. Si la respuesta es ambigua, comprueba el estado antes de reintentar con la misma clave.
 
+### Aprobaciones de herramientas
+
+Suscribe `approval.requested` y `turn.completed` antes de delegar. En una carpeta de ensayo pide una edición con `runtimeMode: "supervised"`. Al recibir el aviso, llama a `list_approvals` con `session_id`. Comprueba la acción y coteja `turn_id` y `request_id`. Envía los tres identificadores a `respond_approval` con `decision: "once"`. Espera el cierre y comprueba el archivo. Repite con `decision: "reject"` y un motivo en `reason`. Comprueba que el archivo se conserva y que `reasonDelivered` coincide con la [matriz](proveedores.md#aprobaciones-por-mcp). Rune muestra «Aprobación pendiente» mientras espera.
+
 ### Preguntas de Claude
 
-El [contrato de entrada de Anthropic](https://code.claude.com/docs/en/agent-sdk/user-input) permite pausar `query` en `canUseTool` cuando Claude invoca `AskUserQuestion`. El paquete restringe las herramientas a esa operación y rechaza las demás solicitudes. Una aprobación de Bash nunca aparece como formulario. El puente usa stdio privado. No necesita otro puerto.
+El [contrato de entrada de Anthropic](https://code.claude.com/docs/en/agent-sdk/user-input) permite pausar `query` en `canUseTool` cuando Claude invoca `AskUserQuestion`. El paquete separa las preguntas de las aprobaciones de herramientas. Una aprobación de Bash nunca aparece como formulario. El puente usa stdio privado. No necesita otro puerto.
 
 Para responder se requiere al menos Supervised, la sesión, el turno y el ID de la pregunta activa. Cada clave es el texto exacto de la pregunta. Envía una etiqueta ofrecida o, para multiselección, una lista sin duplicados. Por ejemplo, `{"Color?":"Blue"}`. No se admiten respuestas libres. El SDK recibe las preguntas originales y las respuestas en `updatedInput`. El estado `submitted` indica envío. Solo se registra la respuesta tras recibir un resultado satisfactorio de la herramienta con el mismo ID.
 

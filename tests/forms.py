@@ -40,6 +40,14 @@ class OpenCode(BaseHTTPRequestHandler):
                 self.close_connection = True
                 return
             self.data(dict(id=server.message, sessionID=server.session["id"], type="user"))
+        elif self.path == server.path + "/permission/per_trial/reply":
+            if getattr(server, 'fail_reply', False):
+                server.fail_reply = False
+                self.send_error(503)
+                return
+            server.approved = True
+            self.send_response(204)
+            self.end_headers()
         elif self.path == server.path + "/form/frm_color/reply":
             server.state = dict(status="answered", answer=body["answer"])
             self.send_response(204)
@@ -56,7 +64,7 @@ class OpenCode(BaseHTTPRequestHandler):
         if self.path == server.path:
             self.data(server.session)
         elif self.path == server.path + "/permission":
-            self.data([dict(id="per_trial",sessionID=sid)] if server.state["status"]=="pending" else [])
+            self.data([dict(id="per_trial",sessionID=sid,action="edit",resources=["a.txt"],save=["*.txt"])] if not getattr(server,"approved",False) and server.state["status"]=="pending" else [])
         elif self.path == server.path + "/form":
             server.polls += 1
             self.data([form] if server.polls > 1 and server.state["status"] == "pending" else [])
@@ -194,7 +202,12 @@ class Forms(unittest.TestCase):
                 policy.write_text("{")
                 self.assertTrue(call("list_sessions", {})[0])
 
-    def exercise_question(self, native_status, watermark=False, lose_ack=False):
+    def test_opencode_approval_and_question_are_independent(self):
+        for choice in ['once', 'always', 'reject']:
+            with self.subTest(choice=choice):
+                self.exercise_question(None, approval=choice)
+
+    def exercise_question(self, native_status, watermark=False, lose_ack=False, approval=None):
         with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(("127.0.0.1", 0), OpenCode) as server:
             server.watermark = watermark
             server.lose_ack = lose_ack
@@ -218,6 +231,40 @@ class Forms(unittest.TestCase):
                 row = self.wait_for(call, ids, "pending")
                 self.assertEqual(row["question"]["questions"][0]["question"], "Which color?")
                 self.assertTrue(row["permission_pending"])
+                if approval:
+                    ref = dict(session_id=ids['session_id'])
+                    request, = call('list_approvals', ref)[1]['approvals']
+                    self.assertEqual(request['action']['resources'], ['a.txt'])
+                    response = dict(ids, request_id=request['request_id'], decision=approval)
+                    body = dict(decision=approval)
+                    if approval == 'reject':
+                        response['reason'] = body['message'] = 'Keep original'
+                    policy.write_text(json.dumps(dict(runtimeModeCeiling='read-only')))
+                    self.assertTrue(call('respond_approval', response)[0])
+                    policy.write_text(json.dumps(dict(runtimeModeCeiling='supervised')))
+                    http_events.register(state)
+                    if approval == 'once':
+                        server.fail_reply = True
+                        self.assertEqual(call('respond_approval', response), (True, dict(status='approval_delivery_failed')))
+                        for _ in range(50):
+                            waiting = call('list_approvals', ref)[1]['approvals']
+                            if waiting: break
+                            time.sleep(.05)
+                        retry, = waiting
+                        self.assertNotEqual(retry['request_id'],response['request_id'])
+                        response['request_id'] = retry['request_id']
+                    self.assertEqual(call('respond_approval', response), (False, dict(status='resolved', reasonDelivered=approval=='reject')))
+                    self.assertEqual(server.posts[2:], [(server.path+'/permission/per_trial/reply', body)] * (2 if approval == 'once' else 1))
+                    self.assertTrue(call('respond_approval', response)[0])
+                    self.assertEqual(call('inspect_session', ids)[1]['question'], row['question'])
+                    self.assertFalse(call('answer_question', dict(ref,request_id='frm_color',answer={'color':'red'}))[0])
+                    for _ in range(70):
+                        final = call('inspect_session', ids)[1]
+                        if final['status'] == 'completed': break
+                        time.sleep(.05)
+                    self.assertEqual(final['status'], 'completed', final)
+                    self.assertEqual(call('list_approvals',ref), (False, {'approvals':[]}))
+                    return
                 self.assertTrue(call("answer_question",dict(ids,request_id="per_trial",answer={"allow":True}))[0])
                 reply = dict(session_id=ids["session_id"], request_id="frm_color", answer={"color": "red"})
                 policy.write_text(json.dumps(dict(runtimeModeCeiling='read-only')))

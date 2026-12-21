@@ -53,6 +53,7 @@ async function permission(name, input, id) {
   const request_id = randomUUID();
   send({ type: "control_request", request_id, request: {
     subtype: "can_use_tool", tool_name: name, input, tool_use_id: id,
+    ...(name==='Edit'?{permission_suggestions:[{type:'addRules',behavior:'allow',destination:'session',rules:[{toolName:'Edit',ruleContent:'a.txt'}]}]}:{}),
   } });
   const reply = await receive();
   assert.equal(reply.type, "control_response");
@@ -68,7 +69,15 @@ function result(id, content, is_error) {
 
 const denied = await permission("Bash", { command: "echo forbidden" }, "toolu_bash");
 assert.equal(denied.behavior, "deny");
+assert.equal(denied.message, "Keep original");
 result("toolu_bash", "Denied", true);
+const edit = {file_path:'a.txt',old_string:'a',new_string:'b'};
+const allowed = await permission('Edit',edit,'toolu_edit');
+assert.equal(allowed.behavior,'allow');
+assert.deepEqual(allowed.updatedInput,edit);
+if(resumed) assert.deepEqual(allowed.updatedPermissions,[{type:'addRules',behavior:'allow',destination:'session',rules:[{toolName:'Edit',ruleContent:'a.txt'}]}]);
+else assert.equal(allowed.updatedPermissions,undefined);
+result('toolu_edit','Edited',false);
 const questions = [{
   question: "Color?", header: "Color", multiSelect: resumed,
   options: ["Blue", "Red"].map(label => ({ label, description: "Choose " + label })),

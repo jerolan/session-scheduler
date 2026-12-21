@@ -20,6 +20,7 @@ pub(crate) fn configured() -> bool {
 }
 struct Server {
     child: Child,
+    writer: std::sync::Arc<std::sync::Mutex<std::process::ChildStdin>>,
     input: Receiver<Value>,
 }
 impl Drop for Server {
@@ -73,7 +74,8 @@ impl Server {
                 break;
             }
         });
-        let mut server = Self { child, input };
+        let writer = std::sync::Arc::new(std::sync::Mutex::new(child.stdin.take().unwrap()));
+        let mut server = Self { child, input, writer };
         server.call(
             1,
             "initialize",
@@ -83,7 +85,7 @@ impl Server {
         Ok(server)
     }
     fn send(&mut self, msg: Value) -> Result<(), String> {
-        writeln!(self.child.stdin.as_mut().unwrap(), "{msg}").map_err(|_| RECOVER.into())
+        writeln!(self.writer.lock().unwrap(), "{msg}").map_err(|_| RECOVER.into())
     }
     fn next(&self, deadline: Instant) -> Result<Value, String> {
         let msg = self
@@ -95,7 +97,7 @@ impl Server {
             return Err(if msg["method"] == "item/tool/requestUserInput" {
                 "codex_question_unavailable"
             } else {
-                "codex_approval_unavailable"
+                RECOVER
             }
             .into());
         }
@@ -127,16 +129,66 @@ impl Server {
             }
         }
     }
-    fn follow(&self, thread: &str, turn: &str) -> Result<String, String> {
+    fn follow(&self, thread: &str, turn: &str, mut emit: impl FnMut(Value) -> bool) -> Result<String, String> {
         let deadline = Instant::now() + Duration::from_secs(3600);
         let mut answer = None;
+        let mut changes = std::collections::BTreeMap::new();
+        let mut pending = std::collections::BTreeMap::new();
         loop {
-            let event = self.next(deadline)?;
+            let event = self.input.recv_timeout(deadline.saturating_duration_since(Instant::now())).map_err(|_| RECOVER)?;
             let p = &event["params"];
             if p["threadId"] != thread {
                 continue;
             }
+            if event["method"].is_string() && !event["id"].is_null() {
+                if p["turnId"] != turn { return Err(RECOVER.into()); }
+                let mut action = p.clone();
+                let mut decisions = vec!["once","reject"];
+                let permissions = event["method"] == "item/permissions/requestApproval";
+                match event["method"].as_str() {
+                    Some("item/tool/requestUserInput") => return Err("codex_question_unavailable".into()),
+                    Some("item/commandExecution/requestApproval") => {
+                        if p["availableDecisions"].as_array().is_none_or(|a| a.iter().any(|v| v == "acceptForSession")) {
+                            decisions.push("always");
+                        }
+                    }
+                    Some("item/fileChange/requestApproval") => {
+                        action["kind"] = json!("fileChange");
+                        if let Some(files) = changes.get(&p["itemId"].to_string()) {
+                            action["changes"] = Value::clone(files);
+                        }
+                        decisions.push("always");
+                    }
+                    Some("item/permissions/requestApproval") if p["permissions"].is_object() => {
+                        action["kind"] = json!("permissions");
+                        decisions.push("always");
+                    }
+                    _ => return Err(RECOVER.into()),
+                }
+                let writer = self.writer.clone();
+                let id = event["id"].clone();
+                let key = id.to_string();
+                let requested = p["permissions"].clone();
+                let request = crate::approvals::Request::open(action, decisions, move |choice, _| {
+                    let decision = match choice { "once" => "accept", "always" => "acceptForSession", _ => "decline" };
+                    let result = if permissions {
+                        let grants = if choice == "reject" { json!({}) } else { requested };
+                        let scope = if choice == "always" { "session" } else { "turn" };
+                        json!({"permissions":grants,"scope":scope})
+                    } else { json!({"decision":decision}) };
+                    let reply = json!({"id":id,"result":result});
+                    writeln!(writer.lock().unwrap(), "{reply}").map_err(|_| "approval_delivery_failed")?;
+                    Ok(false)
+                });
+                if !emit(request.patch()) { return Err(RECOVER.into()); }
+                pending.insert(key, request);
+                continue;
+            }
             match event["method"].as_str() {
+                Some("item/started") if p["turnId"] == turn && p["item"]["type"] == "fileChange" => {
+                    changes.insert(p["item"]["id"].to_string(), p["item"]["changes"].clone());
+                }
+                Some("serverRequest/resolved") => { pending.remove(&p["requestId"].to_string()); }
                 Some("item/completed")
                     if p["turnId"] == turn
                         && p["item"]["type"] == "agentMessage"
@@ -266,7 +318,7 @@ impl Ready {
         if !emit(json!({"native_run_id":turn})) {
             return Err(RECOVER.into());
         }
-        self.server.follow(thread, turn)
+        self.server.follow(thread, turn, emit)
     }
 }
 

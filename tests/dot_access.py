@@ -1,4 +1,4 @@
-import json, tempfile, unittest
+import json, tempfile, time, unittest
 from pathlib import Path
 import http_events
 
@@ -15,6 +15,18 @@ class DotAccess(unittest.TestCase):
             error,ids = call('follow_up',dict(ids,prompt='permission',runtimeMode='auto'))
             self.assertFalse(error, ids)
             self.assertEqual(ids['runtimeMode'], 'supervised')
+            ref = dict(session_id=ids['session_id'])
+            for _ in range(100):
+                pending = call('list_approvals', ref)[1]['approvals']
+                if pending: break
+                time.sleep(.02)
+            request, = pending
+            response = dict(ref, turn_id=ids['turn_id'], request_id=request['request_id'], decision='reject')
+            self.policy.write_text('{"runtimeModeCeiling":"read-only"}')
+            self.assertEqual(call('list_approvals',ref), (False,dict(approvals=pending)))
+            self.assertEqual(call('respond_approval',response), (True,dict(status='read_only')))
+            self.policy.write_text('{"runtimeModeCeiling":"supervised"}')
+            self.assertEqual(call('respond_approval',response), (False,dict(status='resolved',reasonDelivered=False)))
             self.assertEqual(http_events.HttpEvents.workspace_session(self,call,ids,'completed')['runtimeMode'],'supervised')
 
         with self.workspace_mcp(self.state, '', extra=self.extra) as (_,call):
