@@ -123,34 +123,19 @@ pub fn change_workspace(tool: &str, args: &Value) -> Value {
     let Ok(Registration { path, name }) = serde_json::from_value(args.clone()) else {
         return result(json!({"status":"invalid_workspace"}), true);
     };
-    let remove = tool == "remove_workspace";
-    if !path.is_absolute() || (remove && name.is_some()) {
-        return result(json!({"status":"invalid_workspace"}), true);
-    }
-    // A missing directory can still be removed using its listed path.
-    let path = if remove {
-        path
-    } else if let Some(folder) = path.canonicalize().ok().filter(|p| p.is_dir()) {
-        folder
-    } else {
-        return result(json!({"status":"invalid_workspace"}), true);
+    use workspaces::Change::*;
+    let Some(dir) = env::var_os("SESSION_SCHEDULER_STATE_DIR") else {
+        return result(json!({"status":"workspace_registry_unavailable"}), true);
     };
-    let saved = env::var_os("SESSION_SCHEDULER_STATE_DIR").and_then(|dir| {
-        workspaces::update(Path::new(&dir), |entries| {
-            let index = entries.iter().position(|w| w.path == path);
-            if remove { return index.map(|i| entries.remove(i)); }
-            if let Some(i) = index { return Some(entries[i].clone()); }
-            let name = name.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
-                path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
-            });
-            let entry = workspaces::Workspace { name, path };
-            entries.push(entry.clone());
-            Some(entry)
-        }).ok()
-    });
+    let saved = match tool {
+        "remove_workspace" if name.is_none() => workspaces::remove(Path::new(&dir), &path),
+        "register_workspace" => workspaces::register(Path::new(&dir), &path, name),
+        _ => return result(json!({"status":"invalid_workspace"}), true),
+    };
     match saved {
-        Some(Some(entry)) => result(json!(entry), false),
-        Some(None) => result(json!({"status":"workspace_not_registered"}), true),
-        None => result(json!({"status":"workspace_registry_unavailable"}), true),
+        Ok((_, Added(entry) | Existing(entry) | Removed(entry))) => result(json!(entry), false),
+        Ok((_, Missing)) => result(json!({"status":"workspace_not_registered"}), true),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => result(json!({"status":"invalid_workspace"}), true),
+        Err(_) => result(json!({"status":"workspace_registry_unavailable"}), true),
     }
 }

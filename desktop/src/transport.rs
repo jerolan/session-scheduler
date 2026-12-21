@@ -69,38 +69,27 @@ impl Transport {
         transport
     }
 
-    fn edit_registry(&mut self, edit: impl FnOnce(&mut Vec<Workspace>) -> Result<(), &'static str>) -> Result<(), &'static str> {
-        let (entries, result) = workspaces::update(&self.directory.join("state"), |entries| {
-            let result = edit(entries);
-            (entries.clone(), result)
-        }).map_err(|_| "No se pudo guardar el registro de workspaces.")?;
+    fn apply_registry(&mut self, saved: std::io::Result<(Vec<Workspace>, workspaces::Change)>) -> Result<(), &'static str> {
+        let (entries, change) = saved.map_err(|error| match error.kind() {
+            std::io::ErrorKind::InvalidInput => "Indica un nombre y la ruta absoluta de una carpeta existente.",
+            _ => "No se pudo guardar el registro de workspaces.",
+        })?;
         self.workspaces = entries;
-        result
+        match change {
+            workspaces::Change::Existing(_) => Err("La carpeta ya está registrada."),
+            workspaces::Change::Missing => Err("El workspace ya no está registrado."),
+            _ => Ok(()),
+        }
     }
 
     pub fn add_workspace(&mut self, name: &str, folder: &str) -> Result<(), &'static str> {
-        let path = PathBuf::from(folder.trim());
         let name = name.trim();
-        if name.is_empty() || !path.is_absolute() || !path.is_dir() {
-            return Err("Indica un nombre y la ruta absoluta de una carpeta existente.");
-        }
-        let path = path.canonicalize().map_err(|_| "No se pudo abrir la carpeta.")?;
-        self.edit_registry(|entries| {
-            if entries.iter().any(|entry| entry.path == path) {
-                return Err("La carpeta ya está registrada.");
-            }
-            entries.push(Workspace { name: name.to_owned(), path });
-            Ok(())
-        })
+        if name.is_empty() { return Err("Indica un nombre y la ruta absoluta de una carpeta existente."); }
+        self.apply_registry(workspaces::register(&self.directory.join("state"), std::path::Path::new(folder.trim()), Some(name.to_owned())))
     }
 
     pub fn remove_workspace(&mut self, path: &std::path::Path) -> Result<(), &'static str> {
-        self.edit_registry(|entries| {
-            let index = entries.iter().position(|entry| entry.path == path)
-                .ok_or("El workspace ya no está registrado.")?;
-            entries.remove(index);
-            Ok(())
-        })
+        self.apply_registry(workspaces::remove(&self.directory.join("state"), path))
     }
 
     fn save_policy(&self, policy: &Value) -> std::io::Result<()> {
