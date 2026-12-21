@@ -1,5 +1,4 @@
 //! Packaged Agent SDK with separate question and permission callbacks. Standalone cores
-//! without the SDK retain the non-interactive print adapter.
 use serde_json::{json, Value};
 use std::{
     io::Write,
@@ -28,7 +27,7 @@ fn executable() -> Option<PathBuf> {
 }
 
 pub(crate) fn configured() -> bool {
-    executable().is_some()
+    executable().is_some() && sdk_paths().is_some()
 }
 
 pub(crate) fn run(
@@ -51,8 +50,8 @@ pub(crate) fn run(
         Auto => "auto",
         FullAccess => "bypassPermissions",
     };
-    let sdk = sdk_paths();
-    let mut cmd = Command::new(sdk.as_ref().map(|(node, _)| node).unwrap_or(&exe));
+    let (node, script) = sdk_paths().ok_or(UNAVAILABLE)?;
+    let mut cmd = Command::new(node);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -71,70 +70,13 @@ pub(crate) fn run(
     if !emit(json!({"native_session_id":id})) {
         return Err("claude_cancelled".into());
     }
-    if let Some((_, script)) = sdk {
-        cmd.env_remove("NODE_OPTIONS")
-            .env_remove("NODE_PATH")
-            .arg(script);
-        return sdk_turn(
-            cmd,
-            json!({"session":id,"permissionMode":permission,"executable":exe,"resume":native.is_some(),"prompt":prompt}),
-            turn_id,
-            emit,
-        );
-    }
-    cmd.args([
-        "-p",
-        "--output-format",
-        "json",
-        "--tools",
-        "Read,Glob,Grep,Edit,Write,Bash",
-        "--permission-mode",
-        permission,
-        "--strict-mcp-config",
-        "--disallowedTools",
-        "mcp__*",
-        "--disable-slash-commands",
-    ])
-    .args([
-        if native.is_some() {
-            "--resume"
-        } else {
-            "--session-id"
-        },
-        id,
-    ]);
-    let mut child = cmd.spawn().map_err(|_| UNAVAILABLE)?;
-    if child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(prompt.as_bytes())
-        .is_err()
-    {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(RECOVER.into());
-    }
-    let out = child.wait_with_output().map_err(|_| RECOVER)?;
-    let result: Value = serde_json::from_slice(&out.stdout).map_err(|_| RECOVER)?;
-    if result["type"] == "result" && result["session_id"] == id && result["is_error"] == true {
-        return Err("claude_failed".into());
-    }
-    if !out.status.success()
-        || result["type"] != "result"
-        || result["session_id"] != id
-        || result["subtype"] != "success"
-        || result["is_error"] != false
-    {
-        return Err(RECOVER.into());
-    }
-    if result["permission_denials"]
-        .as_array()
-        .is_some_and(|denials| denials.iter().any(|d| d["tool_name"] == "AskUserQuestion"))
-    {
-        return Err("claude_question_unavailable".into());
-    }
-    Ok(result["result"].as_str().ok_or(RECOVER)?.to_owned())
+    cmd.env_remove("NODE_OPTIONS").env_remove("NODE_PATH").arg(script);
+    sdk_turn(
+        cmd,
+        json!({"session":id,"permissionMode":permission,"executable":exe,"resume":native.is_some(),"prompt":prompt}),
+        turn_id,
+        emit,
+    )
 }
 
 use std::{
@@ -154,10 +96,6 @@ fn sdk_paths() -> Option<(PathBuf, PathBuf)> {
             .join("claude/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs")
             .is_file())
     .then_some((node, script))
-}
-
-pub(crate) fn interactive() -> bool {
-    sdk_paths().is_some()
 }
 
 struct Pending {

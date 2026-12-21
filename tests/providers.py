@@ -101,37 +101,23 @@ class Providers(unittest.TestCase):
                 rpc('tools/call', {'name': 'list_providers', 'arguments': {}}, authenticated=False)
                 rows = self.catalog(call)
                 self.assertEqual(set(rows), PROVIDERS - {'acp'})
-                self.assertTrue(all(rows[a]['configured'] for a in PROVIDERS - {'acp'}))
+                self.assertTrue(all(rows[a]['configured'] for a in PROVIDERS - {'acp','claude'}))
                 self.assertEqual(rows['claude']['verification'], 'unverified')
                 self.assertNotIn('catalog-password-sentinel', json.dumps(rows))
                 self.denied(call, 'delegate', self.delegate_args(workspace))
                 self.assertEqual(self.success(call, 'list_sessions', {}), [])
                 self.assertEqual(self.wire(log), [])
 
-    def test_claude_runtime_modes(self):
+    def test_claude_requires_packaged_sdk(self):
         with self.harness() as (state, workspace, log, env, _):
-            cli = workspace / 'claude'
-            cli.write_text("""#!/usr/bin/python3
-import json, sys
-from pathlib import Path
-args = sys.argv[1:]
-Path('args.json').write_text(json.dumps(args))
-flag = '--resume' if '--resume' in args else '--session-id'
-print(json.dumps(dict(type='result', subtype='success', session_id=args[args.index(flag)+1], result='ok', is_error=False)))
-""")
-            cli.chmod(0o700)
-            env.update(SESSION_SCHEDULER_CLAUDE_COMMAND=str(cli), SESSION_SCHEDULER_RUNTIME_MODE_CEILING='full-access')
             with self.workspace_mcp(state, workspace, extra=env) as (_, call):
-                ids = None
-                for mode, permission in [('supervised','default'), ('auto-accept-edits','acceptEdits'),
-                                         ('auto','auto'), ('full-access','bypassPermissions')]:
-                    args = self.session_ref(ids) if ids else dict(agent='claude', workspace=str(workspace))
-                    ids = self.success(call, 'follow_up' if ids else 'delegate', dict(args, prompt='edit', runtimeMode=mode))
-                    self.assertEqual(ids['runtimeMode'], mode)
-                    self.assertEqual(self.completed(call, ids)['runtimeMode'], mode)
-                    argv = json.loads((workspace / 'args.json').read_text())
-                    self.assertEqual(argv[argv.index('--permission-mode')+1], permission)
-                    self.assertIn('Edit', argv[argv.index('--tools')+1].split(','))
+                row = self.catalog(call)['claude']
+                self.assertFalse(row['configured'])
+                self.assertEqual(row['adapter'], 'agent-sdk')
+                error = self.denied(call, 'delegate', dict(agent='claude', workspace=str(workspace), prompt='edit'))
+                self.assertEqual(error['status'], 'claude_unavailable')
+                self.assertIn('Agent SDK', error['message'])
+                self.assertEqual(self.success(call,'list_sessions',{}), [])
 
     def test_acp_approval_uses_offered_option(self):
         with self.harness() as (state, workspace, log, env, _):

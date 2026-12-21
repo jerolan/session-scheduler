@@ -14,7 +14,7 @@ Configura en el proceso que inicia Session Scheduler únicamente los agentes de 
 
 - OpenCode V2 usa `SCHEDULER_DESKTOP_V2_URL` con la raíz HTTP de un servidor existente en 127.0.0.1 o [::1] y `SCHEDULER_DESKTOP_V2_PASSWORD` con su secreto local. Usa el usuario opencode. No publiques este puerto. La API 2.6.4 puede entregar solo la marca de sincronización del log. El adaptador consulta también los mensajes desde el ID enviado hasta el siguiente cierre y reconcilia los formularios de la sesión. Se admiten campos simples y multiselección. Dot responde los permisos de herramientas mediante `respond_approval`. Los formularios externos, ocultos o condicionales no se contestan.
 - Codex usa `SCHEDULER_DESKTOP_CODEX_COMMAND` con la ruta absoluta de codex.exe. El adaptador nativo comprueba la carpeta, identidad, modelo y proveedor. Antes de continuar, coteja los ajustes con los observados al importar. El adaptador ACP incluido sigue disponible para sesiones propias.
-- Claude Code usa `SCHEDULER_DESKTOP_CLAUDE_COMMAND` con la ruta absoluta de claude.exe. El paquete incluye el Agent SDK de TypeScript. El core sin SDK conserva el modo de impresión sin preguntas. No se pueden adjuntar hilos ajenos.
+- Claude Code usa `SCHEDULER_DESKTOP_CLAUDE_COMMAND` con la ruta absoluta de claude.exe. El paquete incluye el Agent SDK de TypeScript. Sin el SDK, el core devuelve `claude_unavailable`. No se pueden adjuntar hilos ajenos.
 
 ### Importar un hilo Codex
 

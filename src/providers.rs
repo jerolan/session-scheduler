@@ -47,7 +47,7 @@ impl Provider {
         match self {
             Self::Codex => { caps.attach = true; caps.reconnect = true; }
             Self::Opencode => { caps.answer = access::managed(); caps.reconnect = true; }
-            Self::Claude => caps.answer = claude::interactive(),
+            Self::Claude => caps.answer = claude::configured(),
             Self::Acp => caps.follow = false, // granted only to a negotiated, live session
         }
         caps
@@ -60,8 +60,7 @@ impl Provider {
                 let (adapter, verification) = match p {
                     Self::Codex => ("app-server", "observed"),
                     Self::Opencode => ("api-v2", "observed"),
-                    Self::Claude if claude::interactive() => ("agent-sdk", "unverified"),
-                    Self::Claude => ("print", "unverified"),
+                    Self::Claude => ("agent-sdk", "unverified"),
                     Self::Acp => ("acp-stdio", "unverified"),
                 };
                 let negotiated = p == Self::Acp;

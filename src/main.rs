@@ -799,7 +799,7 @@ impl State {
         let Some(provider) = args.get("agent").map(Provider::parse).unwrap_or(Some(Provider::Codex)) else {
             return (result(json!({"status":"unknown_provider"}), true), None);
         };
-        if provider.configured() {
+        if provider == Provider::Claude || provider.configured() {
             return self.native_turn(args, false);
         }
         let Some(kind) = provider.legacy() else {
@@ -1312,7 +1312,7 @@ impl State {
                     json!({"name":"respond_approval","description":"Resolve one pending tool approval. Use only an offered decision. reasonDelivered indicates whether the harness received the rejection reason.",
                         "inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"turn_id":{"type":"string"},"request_id":{"type":"string"},"decision":{"enum":["once","always","reject"],"type":"string"},"reason":{"type":"string"}},"required":["session_id","turn_id","request_id","decision"],"additionalProperties":false}}),
                 ]);
-                if access::managed() || claude::interactive() {
+                if access::managed() || claude::configured() {
                     catalog["tools"][0]["inputSchema"]["properties"]["agent"]["enum"] =
                         json!(["codex", "opencode", "claude"]);
                     catalog["tools"].as_array_mut().unwrap().push(json!({

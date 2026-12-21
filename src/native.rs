@@ -36,6 +36,10 @@ impl State {
             .as_str()
             .unwrap_or("codex");
         let Some(provider) = Provider::parse(&json!(agent)).filter(|p| p.configured()) else {
+            if agent == "claude" {
+                return (result(json!({"status":"claude_unavailable",
+                    "message":"Claude sessions require a configured Claude executable, Node.js and the packaged Claude Agent SDK."}), true), None);
+            }
             return denied("adapter_unavailable");
         };
         let Some(workspace) = resolve_workspace(previous.as_ref().unwrap_or(args)) else {
@@ -161,7 +165,7 @@ impl State {
             row[key] = Value::Null;
         }
         if row["agent"] == "claude" {
-            row["capabilities"]["answer"] = json!(claude::interactive());
+            row["capabilities"]["answer"] = json!(true);
         }
         row["turn_id"] = json!(tid);
         row["status"] = json!("running");

@@ -1,5 +1,7 @@
 # Session Scheduler
 
+Todas las sesiones de Claude, tanto por Dot como por stdio, requieren el ejecutable de Claude configurado y el paquete con Node.js y Claude Agent SDK. Si faltan, `delegate` y `follow_up` devuelven `claude_unavailable`.
+
 Consulta el [alta de Dot](desktop/README.md) y la [guía de agentes](docs/dot-windows.md) para configurar Codex, OpenCode y Claude Code en Windows. La [matriz de proveedores](docs/proveedores.md) explica qué admite cada integración y cómo añadir un agente ACP local opcional. Dot usa el mismo MCP y recibe `turn.completed` cuando Scheduler confirma el desenlace del turno.
 
 ## Acceso al entorno

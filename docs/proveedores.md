@@ -27,7 +27,7 @@ Dot elige `runtimeMode` en cada `delegate` y `follow_up`. Primero se comprueba e
 | --- | --- | --- | --- | --- |
 | Codex app-server | `readOnly`, `untrusted`, usuario | `workspaceWrite`, `on-request`, usuario | `workspaceWrite`, `on-request`, `auto_review` | `dangerFullAccess`, `never` |
 | OpenCode API V2 | Consulta para editar, ejecutar comandos o salir del directorio | Permite editar y consulta para comandos y directorios externos | Supervised | Permite todas las acciones |
-| Claude SDK y CLI | `default` | `acceptEdits` | `auto` | `bypassPermissions` |
+| Claude Agent SDK | `default` | `acceptEdits` | `auto` | `bypassPermissions` |
 | ACP genérico y comandos ACP heredados | Consulta para cambios | Acepta ediciones con rutas verificables dentro del workspace | Supervised | Selecciona la opción de permitir |
 
 En ACP, **Supervised depende de que el agente solicite permiso** mediante `session/request_permission`. Una solicitud de edición pendiente aparece como `permission_pending: true`. El agente puede actuar sin consultar al cliente. Scheduler no interpreta los nombres de los modos propios de un ejecutable. En Full access prefiere `allow_once`; si solo se ofrece `allow_always`, el agente puede conservar ese permiso. Usa una sesión nueva si necesitas descartar permisos que el agente haya guardado y revisa sus reglas persistentes.
@@ -42,7 +42,7 @@ Read-only permite consultar. Desde Supervised, `respond_approval` recibe los tre
 | --- | --- | --- |
 | Codex app-server | `acceptForSession` para archivos y comandos compatibles. En solicitudes de permisos, alcance de sesión; `once` se limita al turno. | No. `decline` permite continuar. Para permisos se devuelve un conjunto vacío. |
 | OpenCode V2 | Guarda en el proyecto los patrones `save` si existen. Revisa esos patrones antes de aceptar. | Sí, mediante `message`. El rechazo también alcanza las solicitudes paralelas del mismo mensaje. |
-| Claude Agent SDK | Solo cuando el SDK propone reglas de autorización para esa herramienta. Las reglas se aplican a la sesión. | Sí, mediante `message` en el callback. El CLI en modo `print` carece de callback interactivo. |
+| Claude Agent SDK | Solo cuando el SDK propone reglas de autorización para esa herramienta. Las reglas se aplican a la sesión. | Sí, mediante `message` en el callback. |
 | ACP local y heredado | Solo si el agente ofrece `allow_always`. El agente decide cuánto dura. | No. Se selecciona `reject_once` o se cancela la solicitud si falta esa opción. |
 
 La respuesta `status: resolved` incluye `reasonDelivered`: solo vale `true` cuando se entregó el motivo al proveedor. Scheduler nunca añade el motivo como otro mensaje del usuario. Espera `turn.completed` para conocer el desenlace. `answer_question` sigue reservado a formularios.
@@ -55,7 +55,7 @@ La respuesta `status: resolved` incluye `reasonDelivered`: solo vale `true` cuan
 | --- | --- | --- | --- |
 | Codex App Server, versión no comunicada | Configuración nativa | Mismo hilo, con identidad y último turno verificados | Modelo y esfuerzo si constan. Sin escritura. Inicio y continuidad observados en #31. |
 | OpenCode API V2 y SSE, versión del binario desconocida | Configuración nativa | Misma sesión. Preguntas desde Supervised | Sin lectura fiable de opciones ni escritura. Flujo de preguntas observado en #31. |
-| Claude Agent SDK, versión desconocida | Configuración nativa | Misma sesión. Preguntas solo en modo interactivo desde Supervised | Sin lectura fiable ni escritura. Contrato implementado, no verificado con cuenta real. El modo `print` no ofrece preguntas. |
+| Claude Agent SDK, versión desconocida | Configuración nativa | Misma sesión. Preguntas solo en modo interactivo desde Supervised | Sin lectura fiable ni escritura. Contrato implementado, no verificado con cuenta real. Sin el ejecutable configurado, Node.js o el SDK del paquete, `delegate` y `follow_up` devuelven `claude_unavailable` en Dot y stdio. |
 | ACP local, OpenCode 2.6.4 con ACP v1 observado. ACP v2 probado con un doble | Hereda del agente o acepta `options.model` si lo ofrece | Conserva el modelo o acepta un cambio antes del siguiente prompt | Modelo actual y lista `models` si los informa. Cambio observado entre turnos. No se presupone para otro ejecutable. |
 
 En `effective_options`, `null` indica un valor desconocido. Omitir `options` conserva la configuración, no la restablece. El campo `options` no permite modificar el esfuerzo, el perfil, el sandbox, las herramientas ni las aprobaciones. Usa `runtimeMode` fuera de `options` al iniciar cada turno. Una respuesta a una pregunta nativa no concede permisos de ejecución.
