@@ -717,7 +717,7 @@ mod tests {
             let command: Value = serde_json::from_slice(&output.stdout).unwrap();
             assert_eq!(command["action"], "check");
             transport.receive(result);
-            assert_eq!(transport.health.stages()[index], Status::Healthy);
+            assert_eq!(transport.health.stages()[index], (stage, Status::Healthy));
             assert_eq!(transport.health.first_failure(), None);
         }
     }

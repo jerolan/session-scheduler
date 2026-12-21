@@ -39,7 +39,7 @@ pub struct Health {
 }
 
 impl Health {
-    pub fn stages(&self) -> [Status; 4] {
+    pub fn stages(&self) -> [(Stage, Status); 4] {
         let dot = if self.access_problem.is_some() {
             Status::Failed
         } else if self.read_verified {
@@ -47,12 +47,12 @@ impl Health {
         } else {
             Status::Pending
         };
-        [self.local, self.tunnel, self.route, dot]
+        [(Stage::Local, self.local), (Stage::Tunnel, self.tunnel),
+            (Stage::Route, self.route), (Stage::Dot, dot)]
     }
 
     pub fn first_failure(&self) -> Option<Stage> {
-        [Stage::Local, Stage::Tunnel, Stage::Route, Stage::Dot].into_iter()
-            .zip(self.stages()).find(|(_, status)| *status == Status::Failed)
+        self.stages().into_iter().find(|(_, status)| *status == Status::Failed)
             .map(|(stage, _)| stage)
     }
 

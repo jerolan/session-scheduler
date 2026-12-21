@@ -12,12 +12,13 @@ pub fn diagnostics(state: &State, transport: Option<&Transport>) -> El {
         }
     };
     let first = health.first_failure();
-    let stages = [
-        (Stage::Local, "service", "Servicio local"),
-        (Stage::Tunnel, "tunnel", "Túnel"),
-        (Stage::Route, "route", "Ruta (HTTPS)"),
-        (Stage::Dot, "dot", "Dot"),
-    ].into_iter().zip(health.stages()).map(|((stage, key, name), status)| {
+    let stages = health.stages().into_iter().map(|(stage, status)| {
+        let (key, name) = match stage {
+            Stage::Local => ("service", "Servicio local"),
+            Stage::Tunnel => ("tunnel", "Túnel"),
+            Stage::Route => ("route", "Ruta (HTTPS)"),
+            Stage::Dot => ("dot", "Dot"),
+        };
         let status = match status {
             Status::Failed if first == Some(stage) => badge("Primer fallo", false),
             Status::Failed => badge("Falló", false),

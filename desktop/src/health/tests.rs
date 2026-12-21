@@ -11,7 +11,7 @@ fn connection(mode: &'static str) -> Transport {
 #[test]
 fn fresh_open_has_no_problem() {
     let app = connection("secure");
-    assert_eq!(app.health.stages(), [Status::Pending; 4]);
+    assert_eq!(app.health.stages().map(|(_, status)| status), [Status::Pending; 4]);
     assert_eq!(app.health.first_failure(), None);
     assert!(app.health.problems().is_empty());
 }
@@ -28,7 +28,7 @@ fn secure_readyz_down() {
     assert_eq!(SecureDisconnected.classification(), Transient);
     assert_eq!(app.health.first_failure(), Some(Stage::Tunnel));
     app.receive("connected");
-    assert_eq!(app.health.stages(), [Pending, Healthy, Pending, Pending]);
+    assert_eq!(app.health.stages().map(|(_, status)| status), [Pending, Healthy, Pending, Pending]);
     assert!(app.health.problems().is_empty());
 }
 
@@ -53,7 +53,7 @@ fn own_https_failed() {
         assert_eq!(HttpsFailed.classification(), Permanent);
         assert_eq!(app.health.first_failure(), Some(Stage::Route));
         app.receive("verified");
-        assert_eq!(app.health.stages(), [Pending, Pending, Healthy, Pending]);
+        assert_eq!(app.health.stages().map(|(_, status)| status), [Pending, Pending, Healthy, Pending]);
         assert!(app.health.problems().is_empty());
     }
 }
@@ -89,15 +89,15 @@ fn core_rejected() {
 fn dot_requires_read() {
     let mut app = connection("open");
     app.receive("authorized");
-    assert_eq!(app.health.stages()[3], Pending);
+    assert_eq!(app.health.stages()[3].1, Pending);
     app.receive("accepted");
     app.receive("read_verified");
     app.receive("accepted");
-    assert_eq!(app.health.stages()[3], Healthy);
+    assert_eq!(app.health.stages()[3].1, Healthy);
     assert!(app.health.read_verified);
     app.receive("revoked");
     app.receive("read_verified");
-    assert_eq!(app.health.stages()[3], Pending);
+    assert_eq!(app.health.stages()[3].1, Pending);
     assert!(!app.health.read_verified);
 }
 
@@ -127,7 +127,7 @@ fn local_failure_precedes_tunnel() {
     assert_eq!(app.health.first_failure(), Some(Stage::Local));
     let snapshot = serde_json::from_str(r#"{"sessions":[]}"#).unwrap();
     app.health.snapshot(Some(&snapshot), now);
-    assert_eq!(app.health.stages(), [Healthy, Failed, Pending, Pending]);
+    assert_eq!(app.health.stages().map(|(_, status)| status), [Healthy, Failed, Pending, Pending]);
     assert_eq!(app.health.first_failure(), Some(Stage::Tunnel));
 }
 
@@ -170,7 +170,7 @@ fn https_recovers_after_exit() {
     app.health.exited();
     app.receive("verified");
     assert!(app.health.problems().is_empty());
-    assert_eq!(app.health.stages(), [Pending, Pending, Healthy, Pending]);
+    assert_eq!(app.health.stages().map(|(_, status)| status), [Pending, Pending, Healthy, Pending]);
 }
 
 #[test]
