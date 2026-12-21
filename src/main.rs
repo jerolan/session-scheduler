@@ -241,8 +241,8 @@ fn finish_turn(
                 if let Some(turn) = turn_state_mut(record, &turn_id) {
                     turn["status"] = json!(status);
                     turn["stop_reason"] = stop_reason;
-                    if record["turn_id"] == turn_id && status == "failed" {
-                        record["queue_pause"] = json!("provider_failed");
+                    if record["turn_id"] == turn_id {
+                        queue::confirmed(record, status);
                     }
                     if !queue::waiting(record).is_empty() { sessions.wake_queue(); }
                     if let Some(ids) = record
@@ -273,6 +273,7 @@ fn require_recovery(sessions: &Sessions, events: Option<&events::Events>, id: &s
             update(&sessions, &id, |record| {
                 if record["turn_id"] == turn_id && record["status"] == "recovering" {
                     record["status"] = json!("unknown");
+                    record["queue_pause"] = json!("recovery_required");
                 }
             })
         }
@@ -438,11 +439,13 @@ impl State {
                         ids.retain(|id| id != &turn_id);
                     }
                     if record["turn_id"] == turn_id && record["status"] == "pending_confirmation" {
-                        record["status"] = json!(match reason.as_str() {
+                        let status = match reason.as_str() {
                             "end_turn" => "completed",
                             "cancelled" => "cancelled",
                             _ => "failed",
-                        });
+                        };
+                        record["status"] = json!(status);
+                        queue::confirmed(record, status);
                         record["stop_reason"] = if reason == "failed" {
                             Value::Null
                         } else {
@@ -778,6 +781,7 @@ impl State {
         if target == original["turn_id"] {
             record["status"] = json!(status);
             record["stop_reason"] = json!(reason);
+            queue::confirmed(record, status);
         }
         record["restart_blocked"] = json!(
             record["status"] == "pending_confirmation"

@@ -333,6 +333,7 @@ for line in sys.stdin:
                 error, original = call('delegate', {'workspace': str(project), 'prompt': 'recover_late'})
                 self.assertFalse(error, original)
                 self.workspace_session(call, original, 'unknown')
+                self.assertEqual(call('queue', dict(original, action='resume')), (False, dict(resumed=True)))
                 follow = {'session_id': original['session_id'], 'prompt': 'cancelled'}
                 error, latest = call('follow_up', follow)
                 self.assertFalse(error, latest)
@@ -872,6 +873,19 @@ for line in sys.stdin:
             ids.append(reply['message_id'])
         return first['session_id'], ids
 
+    def test_pause_until_recovered(self):
+        with self.recovery_mcp() as (root, call, event, receiver):
+            _, first = call('delegate', dict(workspace=root, prompt='recover_manual'))
+            _, second = call('follow_up', dict(first, prompt='B'))
+            event('turn.recovery_required', first, 'outcome_unknown')
+            row = self.workspace_session(call, first, 'unknown')
+            self.assertEqual(row['queue_pause'], 'recovery_required')
+            Path(root, 'outcome-ready').touch()
+            self.assertFalse(call('reconnect_session', first)[0])
+            event('turn.completed', first, 'end_turn')
+            event('turn.completed', dict(session_id=first['session_id'], turn_id=second['message_id']), 'end_turn')
+            self.assertIsNone(self.wait_queue_end(call, second)['queue_pause'])
+
     def test_pause_empty_accepts_follow_up(self):
         with tempfile.TemporaryDirectory() as root, self.workspace_mcp(root, root) as (_, call):
             _, first = call('delegate', dict(workspace=root, prompt='error'))
@@ -1133,7 +1147,7 @@ for line in sys.stdin:
             completed = expect_event('turn.completed', original, 'end_turn')
             self.assertNotEqual(completed, notice)
             _, resolved = call('inspect_session', original)
-            self.assertEqual(resolved, dict(unresolved, status='completed', stop_reason='end_turn'))
+            self.assertEqual(resolved, dict(unresolved, status='completed', stop_reason='end_turn', queue_pause=None))
             self.assertEqual(Path(state, 'invocations').read_text(), 'x')
             self.assertTrue(call('reconnect_session', original)[0])
             error, follow_up = call('follow_up', dict(original, prompt='recall'))
@@ -1156,6 +1170,7 @@ for line in sys.stdin:
             with self.assertRaises(queue.Empty):
                 receiver.messages.get(timeout=1.2)
 
+            self.assertEqual(call('queue', dict(original, action='resume')), (False, dict(resumed=True)))
             error, follow_up = call('follow_up', dict(original, prompt='recall'))
             self.assertFalse(error)
             self.assertEqual(follow_up['session_id'], original['session_id'])
@@ -1350,6 +1365,7 @@ for line in sys.stdin:
             wait_for_acknowledgement()
 
             self.assertEqual(call('inspect_session', original)[1]['status'], 'unknown')
+            self.assertEqual(call('queue', dict(original, action='resume')), (False, dict(resumed=True)))
             error, newer = call('follow_up', dict(original, prompt='explicit follow-up'))
             self.assertFalse(error)
             self.assertEqual(newer['session_id'], original['session_id'])

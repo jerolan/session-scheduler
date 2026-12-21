@@ -151,7 +151,7 @@ class Acceptance(unittest.TestCase):
         failed = self.finish('disconnect')
         self.assertEqual(failed['status'], 'unknown')
         self.assertTrue(self.call('archive_session', {'session_id':failed['session_id']})['isError'])
-        self.assertTrue(self.call('follow_up', {'session_id':failed['session_id'], 'prompt':'recall'})['isError'])
+        self.assertEqual(json.loads(self.call('follow_up', {'session_id':failed['session_id'], 'prompt':'recall'})['content'][0]['text'])['delivery'], 'queued')
 
     def test_scheduler_credentials_are_not_inherited_by_agent(self):
         self.assertEqual(self.finish('check_scheduler_environment')['status'], 'completed')
@@ -255,7 +255,7 @@ class Acceptance(unittest.TestCase):
     def test_disconnected_turn_is_unknown_and_never_repeated(self):
         created = json.loads(self.call('delegate', {'workspace':self.tmp.name, 'prompt':'disconnect'})['content'][0]['text'])
         self.wait_for_status(created, 'unknown')
-        self.assertTrue(self.call('follow_up', dict(created, prompt='recall'))['isError'])
+        self.assertEqual(json.loads(self.call('follow_up', dict(created, prompt='recall'))['content'][0]['text'])['delivery'], 'queued')
         time.sleep(.2)
         self.assertEqual(Path(self.tmp.name, 'invocations').read_text(), 'x')
     def test_uncertain_turn_keeps_loaded_context_for_explicit_follow_up(self):
@@ -268,6 +268,7 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(self.wait_for_status(ids, 'unknown'), original)
         self.assertEqual(json.loads(Path(self.tmp.name, 'interrupted.json').read_text())['loads'], 4)
 
+        self.assertFalse(self.call('queue', dict(ids, action='resume'))['isError'])
         response = self.call('follow_up', dict(ids, prompt='recall'))
         self.assertFalse(response['isError'], response['content'])
         follow_up = json.loads(response['content'][0]['text'])
