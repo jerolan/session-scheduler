@@ -55,7 +55,7 @@ fn detail(state: &State, health: &Health) -> Vec<El> {
     }).unwrap_or(if health.read_verified { "Comprobada" } else { IDLE });
     let subscription = match health.subscription {
         Subscription::Unchecked => IDLE,
-        Subscription::Subscribed => "Activa",
+        Subscription::Subscribed => "Última suscripción aceptada",
         Subscription::Removed => "Cancelada",
         Subscription::Failed => "Falló la suscripción",
     };

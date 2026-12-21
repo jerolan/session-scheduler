@@ -825,7 +825,7 @@ mod tests {
         for event in ["connected", "read_verified", "subscribed"] { transport.receive(event); }
         let text = labels(&diagnostics(&state, Some(&transport)));
         for expected in [["Túnel", "Operativo"], ["Dot", "Operativo"], ["Lectura MCP", "Comprobada"],
-            ["Suscripción de finalización", "Activa"], ["Comprobar ahora", "OpenTunnel informa de su estado automáticamente."]] {
+            ["Suscripción de finalización", "Última suscripción aceptada"], ["Comprobar ahora", "OpenTunnel informa de su estado automáticamente."]] {
             assert!(text.windows(2).any(|pair| pair == expected), "{expected:?}");
         }
         let view = diagnostics(&state, Some(&transport));

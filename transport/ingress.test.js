@@ -65,3 +65,28 @@ test('only a successful session listing proves Dot can read; the admin endpoint 
   await send('confirm_event')
   assert.equal(reports.at(-1),'acknowledged')
 })
+
+test('only completion subscriptions change the completion diagnostic', async t => {
+  const config = {resource:'secure',clientId:'dot',subject:'owner'}
+  const reports = []
+  const claims = {active:true,client_id:'dot',sub:'owner',aud:'secure',token_type:'bearer',scope:'mcp',exp:Math.floor(Date.now()/1000)+30}
+  let result = {id:'sub'}
+  const server = ingress(config, async()=>claims, async()=>Response.json({result}), event=>reports.push(event))
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
+  t.after(()=>server.close())
+  async function send(method, name) {
+    await fetch(`http://127.0.0.1:${server.address().port}/mcp`, {
+      method:'POST', headers:{authorization:'Bearer test','content-type':'application/json'},
+      body:JSON.stringify({jsonrpc:'2.0',id:1,method,params:{name}})
+    })
+    return reports.splice(0)
+  }
+  for (const name of ['approval.requested','question.asked','question.resolved','turn.recovery_required']) {
+    result = {id:'sub'}
+    assert.deepEqual(await send('events/subscribe', name), ['accepted'])
+    assert.deepEqual(await send('events/unsubscribe', name), ['accepted'])
+    result = null
+    assert.deepEqual(await send('events/subscribe', name), ['accepted'])
+  }
+  assert.deepEqual(await send('events/subscribe','turn.completed'), ['accepted','subscription_failed'])
+})
