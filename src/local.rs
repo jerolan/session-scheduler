@@ -2,6 +2,7 @@
 //! even with loadSession support, is not evidence of exclusive ownership.
 use super::*;
 use local_acp::Client;
+use crate::mode::RuntimeMode;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -66,8 +67,8 @@ pub fn refresh(pool: &Pool, row: &mut Value) {
     row["options_source"] = json!("last_observed");
 }
 
-pub fn applied_mode(requested: &Value) -> Value {
-    if requested == "auto" { json!("supervised") } else { requested.clone() }
+pub fn applied_mode(requested: RuntimeMode) -> RuntimeMode {
+    if requested == RuntimeMode::Auto { RuntimeMode::Supervised } else { requested }
 }
 
 pub struct Pending {
@@ -75,7 +76,7 @@ pub struct Pending {
     pool: Pool,
     prompt: String,
     model: Option<String>,
-    mode: Value,
+    mode: RuntimeMode,
     workspace: PathBuf,
 }
 
@@ -116,7 +117,7 @@ impl Pending {
         }
         row["native_session_id"] = info["session_id"].clone();
         describe(row, &info, true);
-        Ok(Self { client, pool:pool.clone(), prompt:args["prompt"].as_str().unwrap().to_owned(), model, mode:args["runtimeMode"].clone(), workspace:workspace.to_owned() })
+        Ok(Self { client, pool:pool.clone(), prompt:args["prompt"].as_str().unwrap().to_owned(), model, mode:serde_json::from_value(args["runtimeMode"].clone()).map_err(|_| "invalid_runtime_mode")?, workspace:workspace.to_owned() })
     }
 
     pub fn register(&self, id: &str) {
@@ -141,12 +142,12 @@ impl Pending {
                 update(&job.sessions,id,|row| describe(row,&client.info(),true));
             }
             if !allowed() { return Err("access_denied"); }
-            let applied = applied_mode(&self.mode);
+            let applied = applied_mode(self.mode);
             let writer = client.permission_writer()?;
             let mut approvals = Permissions::new(job.events.as_deref(), id, tid);
             client.prompt(&self.prompt, &mut sent, |frame| {
                 let writer = writer.clone();
-                approvals.handle(&applied, &self.workspace, frame, move |reply| writer.try_send(reply).is_ok())
+                approvals.handle(applied, &self.workspace, frame, move |reply| writer.try_send(reply).is_ok())
             })
         })();
         let live = outcome.is_ok() && client.alive();
@@ -193,7 +194,7 @@ impl<'a> Permissions<'a> {
         Self { events, session, turn, requests: Vec::new() }
     }
 
-    pub fn handle(&mut self, mode: &Value, workspace: &Path, frame: &Value,
+    pub fn handle(&mut self, mode: RuntimeMode, workspace: &Path, frame: &Value,
                   send: impl FnOnce(Value) -> bool + Send + 'static) -> Option<Value> {
         let params = &frame["params"];
         if let Some(outcome) = permission(mode, workspace, params) { return Some(outcome); }
@@ -235,16 +236,16 @@ impl<'a> Permissions<'a> {
 }
 
 // Only Full access may automatically choose a persistent grant.
-fn permission(mode: &Value, workspace: &Path, params: &Value) -> Option<Value> {
+fn permission(mode: RuntimeMode, workspace: &Path, params: &Value) -> Option<Value> {
     let tool = &params["toolCall"];
     let kind = tool["kind"].as_str();
-    let allow = mode == "full-access" || matches!(kind, Some("read" | "search" | "think"))
-        || (mode == "auto-accept-edits" && kind == Some("edit") && workspace_edit(workspace, tool));
+    let allow = mode == RuntimeMode::FullAccess || matches!(kind, Some("read" | "search" | "think"))
+        || (mode == RuntimeMode::AutoAcceptEdits && kind == Some("edit") && workspace_edit(workspace, tool));
     if allow {
         for kind in ["allow_once", "allow_always"] {
             if let Some(option) = params["options"].as_array().and_then(|options| options.iter().find(|o|
                 o["kind"] == kind && o["optionId"].as_str().is_some_and(|id| !id.is_empty()))) {
-                if kind == "allow_always" && mode != "full-access" { return None; }
+                if kind == "allow_always" && mode != RuntimeMode::FullAccess { return None; }
                 return Some(json!({"outcome":"selected","optionId":option["optionId"]}));
             }
         }

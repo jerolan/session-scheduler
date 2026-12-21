@@ -768,7 +768,7 @@ impl AcpJob {
             acp_id,
             &connection.input,
         );
-        let mode = self.sessions.lock().unwrap()[&self.id]["runtimeMode"].clone();
+        let mode = serde_json::from_value(self.sessions.lock().unwrap()[&self.id]["runtimeMode"].clone())?;
         let input = connection.input.clone();
         let mut approvals = crate::local::Permissions::new(self.events.as_deref(), &self.id, &turn.id);
         let response = connection.response_with_permissions(&json!(turn.id), |params| {
@@ -778,7 +778,7 @@ impl AcpJob {
         }, |frame| {
             if frame["params"]["sessionId"] != acp_id { return Some(json!({"outcome":"cancelled"})); }
             let writer = input.clone();
-            approvals.handle(&mode, &self.workspace, frame, move |reply| send(&mut *writer.lock().unwrap(), reply).is_ok())
+            approvals.handle(mode, &self.workspace, frame, move |reply| send(&mut *writer.lock().unwrap(), reply).is_ok())
         });
         drop(approvals);
         update(&self.sessions, &self.id, |row| row["permission_pending"] = json!(false));

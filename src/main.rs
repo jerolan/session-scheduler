@@ -820,7 +820,7 @@ impl State {
             return (result(json!({"status":"workspace_not_registered","workspace":workspace}), true), None);
         }
 
-        self.start_delegate(workspace, kind, executable, prompt.to_owned(), local::applied_mode(&args["runtimeMode"]))
+        self.start_delegate(workspace, kind, executable, prompt.to_owned(), json!(local::applied_mode(serde_json::from_value(args["runtimeMode"].clone()).expect("authorized runtime mode"))))
     }
     fn start_delegate(
         &self,
@@ -1102,7 +1102,7 @@ impl State {
         {
             return (result(json!("Session is not available"), true), None);
         }
-        let mode = local::applied_mode(&args["runtimeMode"]);
+        let mode = json!(local::applied_mode(serde_json::from_value(args["runtimeMode"].clone()).expect("authorized runtime mode")));
         let sender = self.workers.lock().unwrap().get(id).cloned();
         let Some(sender) = sender else {
             let original = record.clone();
