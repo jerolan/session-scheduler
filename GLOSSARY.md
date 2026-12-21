@@ -24,7 +24,12 @@ Sesión delegada que deja de aparecer en el listado activo y conserva su histori
 
 **Workspace**
 
-Entorno de trabajo de un proyecto en el que se abren y se agrupan sus sesiones delegadas.
+Carpeta de código en la que se abren y se agrupan sus sesiones delegadas.
+_Evitar_: proyecto
+
+**Entorno**
+
+Instalación de Session Scheduler en un equipo, con sus workspaces y su ruta. Dot se conecta a un entorno, no a un workspace concreto.
 
 **Ruta**
 
@@ -37,3 +42,7 @@ Restablecimiento del acceso a una sesión delegada existente para inspeccionar s
 **Recuperación requerida**
 
 Estado de un turno cuyo desenlace sigue indeterminado después de agotar los intentos automáticos de recuperación.
+
+**Mensaje en cola**
+
+Encargo de Dot para una sesión delegada ocupada que espera a que termine el turno delegado en curso y después empieza como turno nuevo de la misma sesión.
