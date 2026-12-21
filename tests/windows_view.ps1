@@ -119,13 +119,18 @@ try {
         if ($labels -contains "Túnel · Reconectando" -and $labels -contains "La comprobación de la ruta falló") {
             throw "OpenTunnel reconnection reported as a failure"
         }
-        if ($labels -contains 'Reintentar ruta' -and $labels -notcontains 'La comprobación de la ruta falló') {
-            throw 'Unexpected route retry'
-        }
+        if ($labels -contains 'Reintentar ruta') { throw 'Obsolete route retry' }
         $route = $labels -contains 'OpenTunnel integrado' -or $labels -contains 'URL HTTPS propia' -or
             $labels -contains 'Secure MCP Tunnel'
         if ($route -and $labels -notcontains 'Solo local' -and $labels -notcontains 'Reintentar limpieza') {
             $secure = $labels -contains 'Secure MCP Tunnel'
+            if ($secure -and $labels -contains 'Retirar conexión') {
+                # A revoked Secure grant hides the bearer until the connection is set up again.
+                if ($labels -notcontains 'No autorizado' -or $labels -contains 'Bearer MCP' -or
+                    $labels -contains 'Abrir ChatGPT') { throw 'Unexpected revoked Secure connection' }
+                ConvertTo-Json -InputObject @($labels) | Set-Content -LiteralPath $Tree -Encoding utf8
+                return
+            }
             $credential = if ($secure) { 'Bearer MCP' } else { 'URL MCP' }
             if ($labels -notcontains $credential) { throw "Missing $credential row" }
             $states = @($labels | Where-Object { $_ -in 'Autorizado','No autorizado','Solicitud pendiente' })
