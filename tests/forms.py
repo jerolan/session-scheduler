@@ -33,7 +33,13 @@ class OpenCode(BaseHTTPRequestHandler):
             server.session = body
             server.path = "/api/session/" + body["id"]
             self.data(body)
+        elif self.path == server.path + '/interrupt':
+            server.state = dict(status='interrupted')
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"interrupted":true}')
         elif self.path == server.path + "/prompt":
+            if body.get('text') == 'replacement': server.state = dict(status='answered')
             if body.get('delivery') == 'steer':
                 server.steer = body
                 self.data(dict(id=body['id'], sessionID=server.session['id'], type='user',delivery='steer'))
@@ -89,7 +95,8 @@ class OpenCode(BaseHTTPRequestHandler):
                 return
             kinds = ["execution.started", "inbox.delivered"]
             if hasattr(server,'steer'): kinds.append('inbox.delivered')
-            if server.state["status"] != "pending":
+            if server.state['status'] == 'interrupted': kinds.append('execution.interrupted')
+            elif server.state["status"] != "pending":
                 kinds.extend(["text.ended", "execution.succeeded"])
             for seq, kind in enumerate(kinds, 1):
                 event = dict(type="session." + kind, id=f"evt_{seq}", durable=dict(seq=seq),
@@ -136,6 +143,29 @@ class Forms(unittest.TestCase):
                 self.assertEqual(server.steer,dict(text='change',id='msg_'+receipt['message_id'],delivery='steer',resume=False))
                 row = http_events.HttpEvents.workspace_session(self,call,first,'completed')
                 self.assertEqual(row['turn_id'],first['turn_id'])
+
+    def test_opencode_restart(self):
+        with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(('127.0.0.1', 0), OpenCode) as server:
+            state = Path(root, 'state')
+            state.mkdir(mode=0o700)
+            server.posts, server.polls = [], 0
+            server.watermark = server.lose_ack = False
+            server.state = dict(status='pending')
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.shutdown)
+            env = dict(SESSION_SCHEDULER_V2_URL=f'http://127.0.0.1:{server.server_port}',
+                       SESSION_SCHEDULER_V2_PASSWORD='test', SESSION_SCHEDULER_RUNTIME_MODE_CEILING='full-access')
+            with self.workspace_mcp(state, root, extra=env) as (_, call):
+                _, first = call('delegate',dict(agent='opencode',workspace=root,prompt='work'))
+                for _ in range(100):
+                    row = call('inspect_session', first)[1]
+                    if row.get('native_run_id'): break
+                    time.sleep(.02)
+                error, receipt = call('follow_up',dict(session_id=first['session_id'],prompt='replacement',mode='restart'))
+                self.assertFalse(error,receipt)
+                self.assertEqual(receipt['delivery'],'restarted')
+                http_events.HttpEvents.wait_queue_end(self, call, receipt)
+                self.assertEqual([url for url,_ in server.posts],['/api/session',server.path+'/prompt',server.path+'/interrupt',server.path+'/prompt'])
 
     def test_opencode_runtime_modes(self):
         with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(('127.0.0.1', 0), OpenCode) as server:

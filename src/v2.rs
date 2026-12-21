@@ -144,6 +144,12 @@ impl Api {
     }
 }
 
+pub(crate) fn interrupt(session: &str) -> bool {
+    let Ok(api) = Api::new() else { return false };
+    let Ok(response) = api.request(&format!("/api/session/{session}/interrupt"), Some(json!({}))) else { return false };
+    serde_json::from_reader::<_, Value>(response.take(4096)).is_ok_and(|v| v["interrupted"] == true)
+}
+
 pub(crate) fn steer(session: &str, inbox: &str, text: &Value) -> Result<(), &'static str> {
     let api = Api::new().map_err(|_| "steer_unsupported")?;
     let ack = api.data(&format!("/api/session/{session}/prompt"), Some(json!({

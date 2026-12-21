@@ -105,32 +105,44 @@ pub fn steer(state: &State, mut sessions: session_registry::SessionGuard<'_>, ar
 
 // Reserve the next dispatch before requesting cancellation. The normal worker
 // waits for durable publication of A and rechecks the grant before starting B.
-pub fn restart(state: &State, row: &mut Value, args: &Value, grant: &Value) -> Value {
+pub fn restart(state: &State, mut sessions: session_registry::SessionGuard<'_>, args: &Value, grant: &Value) -> Value {
+    let id = args["session_id"].as_str().unwrap();
+    let row = sessions.get_mut(id).unwrap();
     if row["status"] != "running" { return result(json!({"status":"no_running_turn"}), true); }
     if !row["queue_pause"].is_null() || access::authorize("follow_up", args, Some(grant)).is_err() {
         return result(json!({"status":"restart_blocked"}), true);
     }
-    let id = row["session_id"].as_str().unwrap();
-    let tid = row["turn_id"].as_str().unwrap();
-    if row["native_adapter"] == true {
-        let sent = match row["agent"].as_str() {
-            Some("codex") => codex::interrupt(tid),
-            Some("claude") => claude::interrupt(tid),
-            Some("acp") => local::interrupt(tid, &row["native_session_id"]),
-            _ => false,
-        };
-        if !sent { return result(json!({"status":"turn_not_ready"}), true); }
-    } else if let Some(slot) = state.cancel_writers.lock().unwrap().get(id).cloned() {
-        schedule_cancel(slot, state.sessions.clone(), id.to_owned(), tid.to_owned());
-    } else {
-        return result(json!({"status":"turn_not_ready"}), true);
-    };
+    let tid = row["turn_id"].as_str().unwrap().to_owned();
+    let adapter = (row["native_adapter"] == true).then(|| row["agent"].clone());
+    let session = row["native_session_id"].clone();
     row["status"] = json!("cancelling");
     let next = Uuid::new_v4();
     let receipt = json!({"delivery":"restarted","session_id":row["session_id"],"message_id":next,"turn_id":next});
     if !row["queue"].is_array() { row["queue"] = json!([]); }
     row["queue"].as_array_mut().unwrap().insert(0, json!({"args":args,"receipt":receipt,"grant":grant}));
     remember(row, args, &receipt);
+    drop(sessions);
+    let sent = match adapter.as_ref().and_then(Value::as_str) {
+        Some("codex") => codex::interrupt(&tid),
+        Some("claude") => claude::interrupt(&tid),
+        Some("acp") => local::interrupt(&tid, &session),
+        Some("opencode") => session.as_str().is_some_and(v2::interrupt),
+        Some(_) => false,
+        None => state.cancel_writers.lock().unwrap().get(id).cloned().is_some_and(|slot| {
+            schedule_cancel(slot, state.sessions.clone(), id.to_owned(), tid);
+            true
+        }),
+    };
+    if !sent {
+        // Admission still excludes a competing reservation or queue edit.
+        let mut sessions = state.sessions.lock().unwrap();
+        let row = sessions.get_mut(id).unwrap();
+        if row["status"] == "cancelling" { row["status"] = json!("running"); }
+        row["queue"].as_array_mut().unwrap().remove(0);
+        if let Some(key) = args["clientRequestId"].as_str() { row["receipts"].as_object_mut().unwrap().remove(key); }
+        state.sessions.wake_queue();
+        return result(json!({"status":"turn_not_ready"}), true);
+    }
     result(receipt, false)
 }
 

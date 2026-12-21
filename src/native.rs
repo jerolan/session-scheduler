@@ -109,7 +109,7 @@ impl State {
             if let Source::FollowUp(grant) = source {
                 let record = sessions.get_mut(args["session_id"].as_str().unwrap()).unwrap();
                 if args["mode"] == "restart" {
-                    return (queue::restart(self, record, args, grant), None);
+                    return (queue::restart(self, sessions, args, grant), None);
                 }
                 if args["mode"] == "steer" || (provider.capabilities().steer && record["status"] == "running"
                     && args["mode"] != "queue" && record["runtimeMode"] == args["runtimeMode"]) {

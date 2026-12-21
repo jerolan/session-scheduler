@@ -1124,7 +1124,7 @@ impl State {
         }
         if let Source::FollowUp(grant) = source {
             if args["mode"] == "restart" {
-                return (queue::restart(self, record, args, grant), None);
+                return (queue::restart(self, sessions, args, grant), None);
             }
             if let Some(reply) = queue::enqueue(record, args, grant) { return (reply, None); }
         }
