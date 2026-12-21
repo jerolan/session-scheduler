@@ -98,14 +98,28 @@ try {
         if ($labels -contains 'Reintentar ruta' -and $labels -notcontains 'La comprobación de la ruta falló') {
             throw 'Unexpected route retry'
         }
-        if ($labels -contains 'URL MCP' -or $labels -contains 'Bearer MCP') {
+        $route = $labels -contains 'OpenTunnel integrado' -or $labels -contains 'URL HTTPS propia' -or
+            $labels -contains 'Secure MCP Tunnel'
+        if ($labels -contains 'Workspace local' -or
+            ($route -and $labels -notcontains 'Solo local' -and $labels -notcontains 'Reintentar limpieza')) {
+            $secure = $labels -contains 'Secure MCP Tunnel'
+            $credential = if ($secure) { 'Bearer MCP' } else { 'URL MCP' }
+            if ($labels -notcontains $credential) { throw "Missing $credential row" }
             $states = @($labels | Where-Object { $_ -in 'Autorizado','No autorizado','Solicitud pendiente' })
             if ($labels -notcontains 'Dot' -or $states.Count -ne 1) { throw 'Expected one Dot status' }
             if (($labels -contains 'Abrir ChatGPT') -ne ($states[0] -eq 'No autorizado')) {
                 throw 'Unexpected ChatGPT action'
             }
-            if ($labels -notcontains 'Esperando la URL MCP…') {
-                $copyId = if ($labels -contains 'Bearer MCP') { 'dot-copy-bearer' } else { 'dot-copy-url' }
+            # A pending request can coexist with an existing grant.
+            $granted = $states[0] -eq 'Autorizado' -or
+                ($states[0] -eq 'Solicitud pendiente' -and $labels -contains 'Entrega de eventos')
+            $action = if ($granted) { 'Revocar' } else { 'Cancelar' }
+            if ($labels -notcontains $action -or ($labels -contains 'Revocar acceso') -ne $granted -or
+                ($labels -contains 'Cancelar conexión') -eq $granted) {
+                throw 'Unexpected connection management action'
+            }
+            if ($secure -or $labels -notcontains 'Esperando la URL MCP…') {
+                $copyId = if ($secure) { 'dot-copy-bearer' } else { 'dot-copy-url' }
                 $copy = Wait-RuneElement -Id $copyId
                 if (!$copy.Current.IsEnabled -or $copy.Current.Name -ne 'Copiar') { throw 'Missing MCP copy action' }
             }

@@ -107,9 +107,16 @@ try {
             }
             $labels=$root.FindAll([TreeScope]::Descendants,[Condition]::TrueCondition).Current.Name
             if ($labels -match 'HTTPS verificado') {break}
-            if (!$retried -and (Element 'dot-retry')) {
-                Button dot-retry
-                $retried=$true
+            if (!$retried) {
+                $retry=Element 'dot-retry'
+                try {
+                    if ($retry -and $retry.Current.IsEnabled) {
+                        $retry.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+                        $retried=$true
+                    }
+                } catch [ElementNotAvailableException] {
+                    # Recovery can remove the button before invocation. Read the next probe.
+                }
             }
             Start-Sleep -Milliseconds 350
         } while ([datetime]::UtcNow -lt $until)
