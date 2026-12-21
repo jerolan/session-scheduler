@@ -184,7 +184,7 @@ for line in sys.stdin:
             result = {'stopReason': 'cancelled' if prompt == 'wait_cancel' else 'end_turn'}
             print(json.dumps({'jsonrpc':'2.0','id':msg['id'],'result':result}), flush=True)
             continue
-        if prompt == 'error':
+        if prompt == 'error' or (prompt == 'hold_turn' and Path('fail-turn').exists()):
             print(json.dumps({'jsonrpc':'2.0','id':msg['id'],'error':{'code':-32603,'message':'fixture failure'}}), flush=True)
             continue
         if prompt.startswith('recover_'):

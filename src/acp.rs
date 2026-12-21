@@ -939,13 +939,7 @@ impl AcpJob {
             let outcome = self.prompt(&mut connection, &acp_id, &turn, &cancel);
             *cancel.lock().unwrap() = None;
             match outcome {
-                Ok(Some(reason)) => self.finish(&turn.id, Some(&reason)),
-                Ok(None) => {
-                    drop(connection);
-                    self.retire();
-                    self.finish(&turn.id, None);
-                    return;
-                }
+                Ok(reason) => self.finish(&turn.id, reason.as_deref()),
                 Err(_) => {
                     drop(connection);
                     update(&self.sessions, &self.id, |record| {

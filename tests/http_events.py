@@ -872,6 +872,18 @@ for line in sys.stdin:
             ids.append(reply['message_id'])
         return first['session_id'], ids
 
+    def test_pause_provider_failure(self):
+        with tempfile.TemporaryDirectory() as root, self.workspace_mcp(root, root) as (_, call):
+            sid, [mid] = self.queued(call, root, 'B')
+            Path(root, 'fail-turn').touch()
+            Path(root, 'release-turn').touch()
+            args = dict(session_id=sid)
+            self.workspace_session(call, call('inspect_session', args)[1], 'failed')
+            self.assertEqual(call('inspect_session', args)[1]['queue_pause'], 'provider_failed')
+            self.assertEqual(Path(root, 'reconciliation-prompts').read_text().splitlines(), ['hold_turn'])
+            self.assertEqual(call('queue', dict(args, action='resume')), (False, dict(resumed=True)))
+            self.assertEqual(self.dispatched(root, call, sid, mid), ['hold_turn', 'B'])
+
     def test_manage_list_in_dispatch_order(self):
         with tempfile.TemporaryDirectory() as root, self.workspace_mcp(root, root) as (rpc, call):
             sid, ids = self.queued(call, root, 'B', 'C', 'D')
@@ -963,7 +975,7 @@ for line in sys.stdin:
                     time.sleep(.02)
             # Seed an idle paused session offline; pause triggers belong to #66.
             with sqlite3.connect(next(Path(root).rglob('sessions.sqlite'))) as db:
-                db.execute("UPDATE sessions SET metadata=json_set(metadata, '$.status','idle', '$.stop_reason','end_turn', '$.queue_pause','paused') WHERE id=?", (sid,))
+                db.execute("UPDATE sessions SET metadata=json_set(metadata, '$.status','idle', '$.stop_reason','end_turn', '$.queue_pause','provider_failed') WHERE id=?", (sid,))
             Path(root, 'reconciliation-state').write_text('idle')
             with self.workspace_mcp(root, root) as (_, call):
                 self.assertEqual(call('queue', dict(session_id=sid, action='resume')), (False, dict(resumed=True)))

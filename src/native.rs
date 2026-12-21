@@ -110,7 +110,7 @@ impl State {
                 let record = sessions.get_mut(args["session_id"].as_str().unwrap()).unwrap();
                 if let Some(reply) = queue::enqueue(record, args, grant) { return (reply, None); }
             }
-            if !matches!(old["status"].as_str(), Some("completed" | "idle" | "cancelled"))
+            if !matches!(old["status"].as_str(), Some("completed" | "idle" | "cancelled" | "failed"))
                 || !old["native_session_id"].is_string()
             {
                 return denied("session_unavailable");

@@ -14,7 +14,7 @@ impl Source<'_> {
         let Self::Head(head) = self else { return true };
         waiting(row).first() == Some(head)
             && row["queue_pause"].is_null()
-            && matches!(row["status"].as_str(), Some("completed" | "cancelled" | "idle"))
+            && matches!(row["status"].as_str(), Some("completed" | "failed" | "cancelled" | "idle"))
             && access::authorize("follow_up", &head["args"], Some(&head["grant"])).is_ok()
     }
 }
@@ -85,7 +85,7 @@ fn drain(weak: std::sync::Weak<State>) {
                 let head = waiting(row).first()?;
                 if !row["queue_pause"].is_null() { return None; }
                 match row["status"].as_str()? {
-                    "completed" | "cancelled" | "idle" => Some((false, row["native_adapter"] == true, head.clone())),
+                    "completed" | "failed" | "cancelled" | "idle" => Some((false, row["native_adapter"] == true, head.clone())),
                     "pending_confirmation" if row["native_adapter"] != true => Some((true, false, head.clone())),
                     _ => None,
                 }
@@ -154,7 +154,7 @@ pub fn manage(state: &State, args: &Value, grant: &Value) -> Value {
         return result(json!({"messages":messages,"next_offset":(next < items.len()).then_some(next)}), false);
     }
     if args["action"] == "resume" {
-        if row["queue_pause"].is_null() { return result(json!({"resumed":false}), false); }
+        if row["queue_pause"] != "provider_failed" { return result(json!({"resumed":false}), false); }
         if let Some(head) = items.first() {
             if let Err(status) = access::authorize("follow_up", &head["args"], Some(grant)) {
                 return result(json!({"status":status}), true);

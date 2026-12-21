@@ -241,6 +241,9 @@ fn finish_turn(
                 if let Some(turn) = turn_state_mut(record, &turn_id) {
                     turn["status"] = json!(status);
                     turn["stop_reason"] = stop_reason;
+                    if record["turn_id"] == turn_id && status == "failed" {
+                        record["queue_pause"] = json!("provider_failed");
+                    }
                     if !queue::waiting(record).is_empty() { sessions.wake_queue(); }
                     if let Some(ids) = record
                         .get_mut("unresolved_turn_ids")
