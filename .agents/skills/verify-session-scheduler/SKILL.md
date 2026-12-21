@@ -1,6 +1,6 @@
 ---
 name: verify-session-scheduler
-description: Verifica Session Scheduler por MCP y en Rune para Windows. Úsala para probar proveedores ACP, opciones, permisos, turnos, importación de Codex, preguntas de OpenCode o Claude, recuperación, avisos de Dot y acuses.
+description: Verifica Session Scheduler por MCP y en Rune para Windows. Úsala para probar la pantalla Conexión, proveedores ACP, opciones, consentimiento, vencimiento, workspaces, modos de ejecución, aprobaciones MCP, turnos, importación de Codex, preguntas de OpenCode o Claude, recuperación, avisos de Dot y acuses.
 ---
 
 # Verificar Session Scheduler
@@ -28,11 +28,11 @@ El script verifica **HEAD**, no cambios de producto sin commit. Exporta ese árb
 
 `doctor.log` debe mostrar `HttpEvents.test_authenticated_discovery` y `OK`. Comprueba `initialize`, catálogo de eventos, rechazo de credencial incorrecta y protocolo. El script guarda revisión y huella del ejecutable. Cada arranque HTTP del recorrido Node espera `ping` autenticado del core hijo. Tras cualquier fallo revisa el log, corrige el requisito y vuelve a empezar en limpio.
 
-Para un perfil Windows autorizado, comprueba ruta y versión del ejecutable, ACL privada, PID dueño del puerto loopback y lectura autenticada en Conexión. En el cliente configurado verifica `initialize`, `tools/list`, `events/list` y `list_sessions`. Una lista vacía vale. El perfil limitado de #31 debe ofrecer `answer_question` y `confirm_event`. Si la interfaz queda atascada, restablece solo el ensayo y repite el diagnóstico.
+Para un perfil Windows autorizado, comprueba ruta y versión del ejecutable, ACL privada, PID dueño del puerto loopback y lectura autenticada en Conexión. En el cliente configurado verifica `initialize`, `tools/list`, `events/list` y `list_sessions`. Una lista vacía vale. Comprueba que el catálogo ofrece `answer_question`, `confirm_event`, `list_approvals` y `respond_approval`. Con Read-only puedes consultar aprobaciones y confirmar eventos; responder preguntas o aprobaciones exige al menos Supervised. Si la interfaz queda atascada, restablece solo el ensayo y repite el diagnóstico.
 
 ## Drive
 
-- Local: `scripts/local.sh` ejecuta los [recorridos](features/README.md) en serie. El nombre `windows_dot31.mjs` no implica una prueba de Windows: sin argumentos de proveedor simula V2 y el receptor. No pases credenciales ni un CLI real a esa variante.
+- Local: `scripts/local.sh` ejecuta los recorridos del core en serie. Ejecuta aparte la prueba de [Conexión](features/connections.md). El nombre `windows_dot31.mjs` no implica una prueba de Windows: sin argumentos de proveedor simula V2 y el receptor. No pases credenciales ni un CLI real a esa variante.
 - Windows: en un entorno de pruebas ya preparado, define `$desktopExe` como la ruta absoluta del candidato y `$trial` como directorio privado nuevo. Desde la raíz del árbol de pruebas, `pwsh -NoProfile -File tests/windows_rune_smoke.ps1 -DesktopExe $desktopExe -EvidenceDir $trial` abre Rune con perfil propio. Para comprobar el historial real usa el perfil del ensayo con un solo propietario. No arranques otro core contra ese estado. Recorre Sesiones, Sesiones con Mostrar archivadas y Conexión en serie.
 - Para Codex Desktop verifica el registro, el helper de headers y la aprobación local. Para Dot verifica cuenta, app, permisos y [ruta de conexión](../../../README.md#registro-de-la-mcp-app-en-chatgpt-y-dot). Sigue el [procedimiento de Windows](../../../docs/dot-windows.md). No redirijas Secure Tunnel ni arranques otro consumidor de su cola. Si solo hay acceso de lectura, termina en Doctor para ese destino.
 

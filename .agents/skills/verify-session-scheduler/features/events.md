@@ -11,10 +11,10 @@ Desde la app de ensayo habilitada en Dot, consulta `events/list`. Ese catálogo 
 ## Driving it with MCP Events
 
 1. Registra cuenta, alcance, ID y `refreshBefore` por suscripción. Distingue challenge HTTPS firmado y devuelto, validación previa en caché y challenge no observado. Renovar la misma combinación puede alterar una suscripción existente.
-2. `windows_dot31.mjs` corta la primera entrega antes del 2xx. En el log deben aparecer dos intentos de `question.asked` con el mismo `eventId`, una resolución y un cierre. Son tres eventos distintos. El receptor verifica firmas. El lector local no tiene `confirmed_event` hasta el acuse simulado.
+2. En modo fixture, `windows_dot31.mjs` corta la primera entrega antes del 2xx. En el log deben aparecer dos intentos de `question.asked` con el mismo `eventId`, una resolución y un cierre. Son tres eventos distintos. El receptor verifica firmas. El lector local no tiene `confirmed_event` hasta el acuse simulado. Después coteja `receipt` con `session_id`, `turn_id` y `event_id` del cierre.
 3. En Dot usa el [recorrido de pregunta](questions.md). Exige avisos espontáneos, no respuestas a consultas. Coteja sesión y turno en los tres, `request_id` en ambos avisos de pregunta y `reason: end_turn` al cerrar. Para un encargo simple autorizado pide `pong` y comprueba si Dot lo comunica sin otro mensaje. Un fallo confirmado requiere otro ensayo autorizado con `reason: failed`.
 4. Solo después de observar el cierre, Dot llama a `confirm_event` con `session_id` y `event_id` igual al `eventId` recibido. Exige `confirmed: true`. Antes de retirar la suscripción, comprueba el ID exacto en Conexión, en “Último aviso confirmado en Dot”.
 
 ## Gotchas
 
-Un HTTP 2xx acredita aceptación del callback, no reacción de Dot. Cada suscripción activa conserva hasta 32 entregas aceptadas pendientes de acuse. Confirmar consume el ID: repetirlo devuelve `confirmed: false`. `turn.recovery_required` no confirma un cierre. Si falta un aviso, separa DNS/TLS, challenge, entrega, reacción y acuse.
+Un HTTP 2xx acredita aceptación del callback, no reacción de Dot. Cada suscripción activa conserva hasta 32 entregas aceptadas pendientes de acuse. Confirmar consume el ID: repetirlo devuelve `confirmed: false` con `isError: true`. `turn.recovery_required` no confirma un cierre. Si falta un aviso, separa DNS/TLS, challenge, entrega, reacción y acuse.
