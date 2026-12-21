@@ -1293,7 +1293,7 @@ for line in sys.stdin:
                              (False, dict(turn_ref(original), status='recovering')))
             expect_event('turn.completed', original, 'end_turn')
             _, after = call('inspect_session', original)
-            self.assertEqual(after, dict(before, status='completed', stop_reason='end_turn'))
+            self.assertEqual(after, dict(before, status='completed', stop_reason='end_turn', queue_pause=None))
             self.assertEqual(Path(state, 'invocations').read_text(), 'x')
             with self.assertRaises(queue.Empty):
                 receiver.messages.get(timeout=.3)

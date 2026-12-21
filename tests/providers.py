@@ -372,10 +372,13 @@ class Providers(unittest.TestCase):
                 ids = self.success(call, 'delegate', args)
                 ref = self.session_ref(ids)
                 row = self.await_value(lambda: self.success(call, 'inspect_session', ref),
-                                       lambda row: row['status'] not in ('running', 'starting', 'queued'))
-                self.assertNotEqual(row['status'], 'completed')
+                                       lambda row: row['status'] == 'unknown')
+                self.assertEqual(row['queue_pause'], 'recovery_required')
                 self.assertFalse(row['capabilities']['continue'])
-                self.denied(call, 'follow_up', dict(ref, prompt='must not run'))
+                receipt = self.success(call, 'follow_up', dict(ref, prompt='must not run'))
+                self.assertEqual(receipt['delivery'], 'queued')
+                queued = self.success(call, 'queue', dict(ref, action='list'))
+                self.assertEqual([m['message_id'] for m in queued['messages']], [receipt['message_id']])
                 self.denied(call, 'reconnect_session', ref)
                 retry_error, retry = call('delegate', args)
                 if not retry_error:
