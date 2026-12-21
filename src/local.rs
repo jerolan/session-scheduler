@@ -242,9 +242,9 @@ fn permission(mode: &Value, workspace: &Path, params: &Value) -> Option<Value> {
         || (mode == "auto-accept-edits" && kind == Some("edit") && workspace_edit(workspace, tool));
     if allow {
         for kind in ["allow_once", "allow_always"] {
-            if kind == "allow_always" && mode != "full-access" { break; }
             if let Some(option) = params["options"].as_array().and_then(|options| options.iter().find(|o|
                 o["kind"] == kind && o["optionId"].as_str().is_some_and(|id| !id.is_empty()))) {
+                if kind == "allow_always" && mode != "full-access" { return None; }
                 return Some(json!({"outcome":"selected","optionId":option["optionId"]}));
             }
         }

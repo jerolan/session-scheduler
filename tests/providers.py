@@ -149,6 +149,18 @@ print(json.dumps(dict(type='result', subtype='success', session_id=args[args.ind
                     self.assertEqual([m['result']['outcome'] for m in self.wire(log) if m.get('id') == 80][-1],
                                      dict(outcome='selected',optionId=option))
 
+    def test_persistent_only_edit_requires_approval(self):
+        with self.harness() as (state, workspace, log, env, _):
+            env['SESSION_SCHEDULER_RUNTIME_MODE_CEILING'] = 'auto-accept-edits'
+            with self.workspace_mcp(state, workspace, extra=env) as (_, call):
+                ids = self.success(call, 'delegate', self.delegate_args(workspace, 'edit always', runtimeMode='auto-accept-edits'))
+                request, = self.await_value(lambda: self.success(call,'list_approvals',self.session_ref(ids))['approvals'], bool)
+                self.assertCountEqual(request['decisions'], ['always','reject'])
+                self.success(call,'respond_approval',dict(ids,request_id=request['request_id'],decision='always'))
+                self.completed(call, ids)
+                self.assertEqual([m['result']['outcome'] for m in self.wire(log) if m.get('id') == 80],
+                                 [dict(outcome='selected',optionId='persistent')])
+
     def test_acp_runtime_modes(self):
         with self.harness() as (state, workspace, log, env, _):
             env['SESSION_SCHEDULER_RUNTIME_MODE_CEILING'] = 'full-access'
