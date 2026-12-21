@@ -270,6 +270,9 @@ try {
     Assert ($message.subscription -eq $noticeSubscriptionId -and $notice.name -eq 'turn.recovery_required' -and $notice.data.session_id -eq $unknown.session_id -and $notice.data.turn_id -eq $unknown.turn_id) 'Unknown turn notice IDs did not match'
     $beforeFollowUp = Inspect $unknown.session_id
     Assert ($beforeFollowUp.status -eq 'unknown' -and $null -eq $beforeFollowUp.stop_reason) 'Unconfirmed original turn acquired a terminal outcome'
+    Assert ($beforeFollowUp.queue_pause -eq 'recovery_required') 'Recovery did not pause the queue'
+    $resume = Rpc 'tools/call' @{name='queue';arguments=@{session_id=$unknown.session_id;action='resume'}}
+    Assert (-not $resume.result.isError -and ($resume.result.content[0].text | ConvertFrom-Json).resumed) 'Explicit resume failed'
     $followUp = Check-Turn 'What was the interrupted response?' 'end_turn' $unknown.session_id
     $afterFollowUp = Inspect $unknown.session_id
     Assert ($followUp.ids.turn_id -ne $unknown.turn_id -and $afterFollowUp.acp_session_id -eq $beforeFollowUp.acp_session_id -and $afterFollowUp.result -ceq 'pong') 'Explicit follow-up did not reuse loaded context with a new turn'

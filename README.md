@@ -73,8 +73,8 @@ Para un encargo adicional, llama a `follow_up` con `session_id`, `runtimeMode`
 y `prompt`. Usa un `clientRequestId` único por mensaje en la sesión. Si repites
 el ID, recibes la respuesta original incluso si el turno ya terminó.
 
-Con `mode: "auto"` (predeterminado) o `"queue"`, una sesión libre inicia el
-turno (`delivery: "started"`). Si está ocupada, el mensaje espera en orden de
+Con `mode: "auto"` (predeterminado) o `"queue"`, una sesión libre con la cola activa inicia el
+turno (`delivery: "started"`). Si está ocupada o la cola está pausada, el mensaje espera en orden de
 llegada (`delivery: "queued"`). Ambos resultados incluyen `session_id` y
 `message_id`; este último será el `turn_id` del nuevo turno. `steer` y
 `restart` devuelven `unsupported_follow_up_mode`.
