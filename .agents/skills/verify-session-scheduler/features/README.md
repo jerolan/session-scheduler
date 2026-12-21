@@ -5,10 +5,10 @@ Ejecuta [la verificación local](../SKILL.md) desde la raíz. Cada ficha indica 
 | Recorrido | Evidencia local | Comprobación adicional |
 | --- | --- | --- |
 | [Acceso, workspaces y revocación](access.md) | `dot_access`, `revocation`, `acceptance` (stdio) | Consentimiento y vencimiento en Conexión |
-| [Conexión en Rune](connections.md) | `cargo test --locked --offline` en `desktop/` por separado | Filas y acciones en Windows con publicación de ensayo |
+| [Conexión y Diagnóstico en Rune](connections.md) | Pruebas de `desktop/` y `desktop_delivery.py` por separado | Filas y acciones en Windows con publicación de ensayo |
 | [Turnos e historial](sessions.md) | `acceptance`, `http_events` | Sesiones en Rune, con y sin archivadas |
 | [Importación de Codex](codex.md) | `native_codex` | Hilo persistente liberado por su propietario |
 | [Aprobaciones](providers.md#aprobaciones) | `native_codex`, `forms`, `providers`, `acceptance` | Edición real y rechazo con motivo |
 | [Preguntas nativas](questions.md) | `forms`, `windows_dot31` | OpenCode V2 y Claude autenticados por separado |
-| [Avisos y acuse](events.md) | `windows_dot31` | Aviso automático en Dot y acuse en Conexión |
+| [Avisos y acuse](events.md) | `windows_dot31` | Aviso automático en Dot y acuse en Diagnóstico |
 | [Proveedores y ACP local](providers.md) | `providers`, `local_acp` en Rust | Agente real, continuidad, cambio de modelo y aviso a Dot |
