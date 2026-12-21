@@ -10,6 +10,7 @@ Desde `desktop/` ejecuta `cargo test --locked --offline`. Conserva la salida y c
 - **URL MCP**: en OpenTunnel y HTTPS, comprueba **Copiar** con la misma URL antes y después de autorizar. Si cae la ruta, conserva la última URL hasta recibir otra. Mientras espera la primera URL no hay nada que copiar. Secure Tunnel muestra **Bearer MCP** con **Copiar**. No registres el secreto.
 - **Dot**: exige un solo estado. **Solicitud pendiente** tiene prioridad. Sin solicitud, espera **Autorizado** o **No autorizado** según el acceso vigente. Solo **No autorizado** ofrece **Abrir ChatGPT**.
 - Con acceso vigente, incluso durante otra solicitud, busca **Revocar acceso**. Sin acceso vigente, busca **Cancelar conexión**.
+- Excepción: tras revocar el acceso de Secure MCP Tunnel, exige **No autorizado** y **Retirar conexión**, sin bearer ni **Abrir ChatGPT**. Observa esta variante directamente: `windows_view.ps1` presupone el bearer cuando detecta una publicación segura.
 
 ## Diagnóstico
 
