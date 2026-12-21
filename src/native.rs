@@ -249,7 +249,7 @@ pub(super) fn execute(
             ready.and_then(|ready| ready.send(prompt, mode, emit))
         }
         Some("claude") if !recover => claude::run(workspace, native, prompt, &tid, mode, emit),
-        Some("opencode") => v2::run(workspace, native, prompt, &tid, mode, emit),
+        Some("opencode") => v2::run(workspace, native, prompt, &tid, mode, || can_dispatch(&row), emit),
         _ => Err("adapter_unavailable".into()),
     };
     // A lost acknowledgement can follow an accepted prompt. Only observe the

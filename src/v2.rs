@@ -73,16 +73,17 @@ impl Api {
         path: &str,
         body: Option<Value>,
     ) -> Result<reqwest::blocking::Response, String> {
-        self.request_with_method(path, body, false)
+        let method = if body.is_some() { reqwest::Method::POST } else { reqwest::Method::GET };
+        self.request_with_method(path, body, method)
     }
 
-    fn request_with_method(&self, path: &str, body: Option<Value>, patch: bool) -> Result<reqwest::blocking::Response, String> {
+    fn request_with_method(&self, path: &str, body: Option<Value>, method: reqwest::Method) -> Result<reqwest::blocking::Response, String> {
         let url = self.base.join(path).map_err(|_| INVALID)?;
         let request = match body {
-            Some(v) => (if patch { self.client.patch(url) } else { self.client.post(url) })
+            Some(v) => self.client.request(method, url)
                 .header("Content-Type", "application/json")
                 .body(v.to_string()),
-            None => self.client.get(url),
+            None => self.client.request(method, url),
         };
         let response = request
             .basic_auth("opencode", Some(&self.password))
@@ -149,17 +150,19 @@ pub(crate) fn run(
     prompt: &str,
     turn_id: &str,
     mode: RuntimeMode,
+    authorized: impl FnOnce() -> bool,
     mut emit: impl FnMut(Value) -> bool,
 ) -> Result<String, String> {
     let api = Api::new()?;
     let session = api.session(workspace, native, turn_id, mode)?;
     let message = format!("msg_{turn_id}");
-    if native.is_some() {
-        api.request_with_method(&format!("/api/session/{session}"), Some(json!({"permissions":rules(mode)})), true)
-            .map_err(|_| INVALID)?;
-    }
     if !emit(json!({"native_session_id":session,"native_message_id":message})) {
         return Err(CANCELLED.into());
+    }
+    if native.is_some() {
+        api.request_with_method(&format!("/api/session/{session}"), Some(json!({"permissions":rules(mode)})), reqwest::Method::PATCH)
+            .map_err(|_| INVALID)?;
+        if !authorized() { return Err(CANCELLED.into()); }
     }
     let ack = api.data(
         &format!("/api/session/{session}/prompt"),
