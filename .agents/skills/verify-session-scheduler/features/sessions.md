@@ -18,4 +18,4 @@ En el cliente MCP autorizado, llama a `delegate` con `workspace`, `agent`, `runt
 
 Con `agent: acp`, sigue el [recorrido local](providers.md). No admite cancelar, archivar, reconciliar ni reconectar. Al reiniciar se pierde la autoridad para continuar, aunque quede historial.
 
-Rune muestra mensajes con el perfil de acceso configurado. El lector sin ese perfil devuelve metadatos de sesión. En ACP heredado compara los mensajes antes de reiniciar: el registro restaura el historial y el resultado vacíos. Un turno incierto no equivale a un fallo confirmado. No deduzcas que se puede continuar a partir de una lista vacía.
+Consulta los mensajes con `inspect_session` en el perfil autorizado. En ACP heredado compara los mensajes antes de reiniciar: el registro restaura el historial y el resultado vacíos. Un turno incierto no equivale a un fallo confirmado. No deduzcas que se puede continuar a partir de una lista vacía.
