@@ -198,7 +198,15 @@ pub fn manage(state: &State, args: &Value, grant: &Value) -> Value {
                 return result(json!({"status":status}), true);
             }
         }
-        sessions.get_mut(id).unwrap()["queue_pause"] = Value::Null;
+        let row = sessions.get_mut(id).unwrap();
+        // The native adapter still has to verify ownership before reservation.
+        // A restart awaiting confirmation or a lost live-only lease stays blocked.
+        if row["queue_pause"] == "recovery_required" && row["status"] == "unknown"
+            && row["native_adapter"] == true && row["agent"] != "acp"
+        {
+            row["restart_blocked"] = json!(false);
+        }
+        row["queue_pause"] = Value::Null;
         state.sessions.wake_queue();
         return result(json!({"resumed":true}), false);
     }

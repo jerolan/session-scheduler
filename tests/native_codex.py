@@ -5,6 +5,24 @@ import http_events
 class NativeCodex(unittest.TestCase):
     workspace_mcp = http_events.HttpEvents.workspace_mcp
 
+    def test_pause_native_recovery_resume_checks_thread(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root, 'state')
+            state.mkdir(mode=0o700)
+            scenario = Path(root, 'codex-scenario')
+            scenario.write_text('other-head')
+            env = dict(SESSION_SCHEDULER_CODEX_COMMAND=str(Path(__file__).with_name('codex_fixture.py').resolve()))
+            with self.workspace_mcp(state, root, extra=env) as (_, call):
+                _, first = call('delegate', dict(agent='codex', workspace=root, prompt='disconnect'))
+                row = http_events.HttpEvents.workspace_session(self, call, first, 'unknown')
+                self.assertEqual(row['queue_pause'], 'recovery_required')
+                _, second = call('follow_up', dict(first, prompt='B'))
+                self.assertEqual(second['delivery'], 'queued')
+                scenario.write_text('own-thread')
+                self.assertEqual(call('queue', dict(first, action='resume')), (False, dict(resumed=True)))
+                http_events.HttpEvents.wait_queue_end(self, call, second)
+                self.assertEqual(Path(root, 'prompts').read_text().splitlines(), ['B'])
+
     def test_pause_native_failure(self):
         with tempfile.TemporaryDirectory() as root:
             state = Path(root, 'state')
