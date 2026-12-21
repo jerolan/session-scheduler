@@ -1113,11 +1113,8 @@ impl State {
             if let Some(reply) = queue::retry(record, args) { return (reply, None); }
         }
         if record["archiving"] == true
-            || record["restart_blocked"] == true
-            || session_has_status(
-                record,
-                &["completion_pending", "recovering"],
-            )
+            || (record["queue_pause"].is_null() && (record["restart_blocked"] == true
+                || session_has_status(record, &["completion_pending", "recovering"])))
             || record["archived"] == true
         {
             return (result(json!("Session is not available"), true), None);
@@ -1370,7 +1367,7 @@ impl State {
                 }
                 for tool in catalog["tools"].as_array_mut().unwrap() {
                     if tool["name"] == "follow_up" {
-                        tool["description"] = json!("Start a turn or queue it if busy. Returns delivery and message_id (the future turn_id). Reuse clientRequestId for retries within this session.");
+                        tool["description"] = json!("Start a turn or queue it if busy or paused. Returns delivery and message_id (the future turn_id). Reuse clientRequestId for retries within this session.");
                         tool["inputSchema"]["properties"]["mode"] = json!({"type":"string","enum":["auto","queue"],"default":"auto"});
                         tool["inputSchema"]["properties"]["clientRequestId"] = json!({"type":"string","minLength":1,"maxLength":128});
                     }

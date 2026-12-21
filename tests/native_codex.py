@@ -5,6 +5,23 @@ import http_events
 class NativeCodex(unittest.TestCase):
     workspace_mcp = http_events.HttpEvents.workspace_mcp
 
+    def test_pause_native_failure(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root, 'state')
+            state.mkdir(mode=0o700)
+            Path(root, 'codex-scenario').write_text('own-thread')
+            env = dict(SESSION_SCHEDULER_CODEX_COMMAND=str(Path(__file__).with_name('codex_fixture.py').resolve()))
+            with self.workspace_mcp(state, root, extra=env) as (_, call):
+                _, first = call('delegate', dict(agent='codex', workspace=root, prompt='fail'))
+                row = http_events.HttpEvents.workspace_session(self, call, first, 'failed')
+                self.assertEqual(row['queue_pause'], 'provider_failed')
+                _, second = call('follow_up', dict(first, prompt='B'))
+                self.assertEqual(second['delivery'], 'queued')
+                self.assertEqual(call('queue', dict(first, action='resume')), (False, dict(resumed=True)))
+                row = http_events.HttpEvents.wait_queue_end(self, call, second)
+                self.assertIsNone(row.get('unavailable_reason'))
+                self.assertEqual(Path(root, 'prompts').read_text().splitlines(), ['fail', 'B'])
+
     def test_queue_fifo_while_waiting_for_approval(self):
         with tempfile.TemporaryDirectory() as root:
             state = Path(root, 'state')

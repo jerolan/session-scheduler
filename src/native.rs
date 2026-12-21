@@ -98,7 +98,7 @@ impl State {
         let mut row = if let Some(old) = &previous {
             if old["native_adapter"] != true
                 || old["archived"] == true
-                || old["restart_blocked"] == true
+                || (old["restart_blocked"] == true && old["queue_pause"].is_null())
                 || old["unresolved_turn_ids"]
                     .as_array()
                     .is_some_and(|ids| !ids.is_empty())
@@ -110,7 +110,7 @@ impl State {
                 let record = sessions.get_mut(args["session_id"].as_str().unwrap()).unwrap();
                 if let Some(reply) = queue::enqueue(record, args, grant) { return (reply, None); }
             }
-            if !matches!(old["status"].as_str(), Some("completed" | "idle" | "cancelled" | "failed"))
+            if !matches!(old["status"].as_str(), Some("completed" | "idle" | "cancelled" | "failed" | "unknown"))
                 || !old["native_session_id"].is_string()
             {
                 return denied("session_unavailable");
@@ -194,6 +194,10 @@ impl State {
         }
         if row["agent"] == "claude" {
             row["capabilities"]["answer"] = json!(true);
+        }
+        if row["status"] == "failed" {
+            row["unavailable_reason"] = Value::Null;
+            row["capabilities"]["continue"] = json!(true);
         }
         row["turn_id"] = json!(tid);
         row["status"] = json!("running");
@@ -349,6 +353,7 @@ pub(super) fn execute(
             Err(e) if e.ends_with("cancelled") => ("cancelled", "cancelled"),
             Err(error) => {
                 update(&sessions, &id, |r| {
+                    r["restart_blocked"] = json!(false);
                     r["unavailable_reason"] = json!(error);
                     r["capabilities"]["continue"] = json!(false)
                 });

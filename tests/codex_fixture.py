@@ -139,6 +139,9 @@ for line in sys.stdin:
         raise AssertionError(method)
     send(id=req["id"],result=result)
     if method == "turn/start":
+        if prompt == "fail":
+            send(method="turn/completed",params=dict(threadId=thread["id"],turn=dict(id="native-turn",status="failed")))
+            continue
         if prompt == "hold":
             sys.stdin.read()
             break
