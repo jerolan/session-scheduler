@@ -26,25 +26,33 @@ pub fn policy() -> Value {
         return json!({"runtimeModeCeiling":*LOCAL});
     };
     let path = PathBuf::from(path);
-    std::fs::read(&path).ok()
-        .and_then(|data| serde_json::from_slice::<Value>(&data).ok())
-        .and_then(|route| {
-            let config = &route["connection"];
-            let secure_idle = config["mode"] == "secure" && config["idleExpiry"] == true;
-            if !secure_idle && !matches!(config["mode"].as_str(), Some("open" | "https")) { return Some(route); }
-            if route["revoked"] == true { return None; }
-            let data = std::fs::read(path.with_file_name("oauth-grant.json")).ok()?;
-            let grant: Value = serde_json::from_slice(&data).ok()?;
-            if secure_idle && !grant["expiresAt"].is_i64() { return None; }
-            if !grant["expiresAt"].is_null() && grant["expiresAt"].as_i64()? <= chrono::Utc::now().timestamp() {
-                return None;
-            }
-            (grant["generation"].is_string() && grant["generation"] == config["generation"]
-                && grant["grant"].is_string()).then_some(grant)
-        })
-        .filter(|v| v.get("revoked").is_none_or(|r| r == false)
-            && serde_json::from_value::<Ceiling>(v["runtimeModeCeiling"].clone()).is_ok())
-        .unwrap_or_else(|| json!({"revoked":true}))
+    read_policy(&path).unwrap_or(Value::Null)
+}
+
+// Missing or malformed policy denies requests but cannot retire subscriptions.
+fn read_policy(path: &Path) -> Option<Value> {
+    let route: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    if route["revoked"] == true { return Some(json!({"revoked":true})); }
+    let config = &route["connection"];
+    let secure_idle = config["mode"] == "secure" && config["idleExpiry"] == true;
+    let policy = if secure_idle || matches!(config["mode"].as_str(), Some("open" | "https")) {
+        let data = std::fs::read(path.with_file_name("oauth-grant.json")).ok()?;
+        let grant: Value = serde_json::from_slice(&data).ok()?;
+        if grant["revoked"] == true { return Some(json!({"revoked":true})); }
+        if !grant["generation"].is_string() || !grant["grant"].is_string() { return None; }
+        if grant["generation"] != config["generation"] {
+            config["generation"].as_str()?;
+            return Some(json!({"revoked":true}));
+        }
+        if (secure_idle || !grant["expiresAt"].is_null())
+            && grant["expiresAt"].as_i64()? <= chrono::Utc::now().timestamp() {
+            return Some(json!({"revoked":true}));
+        }
+        grant
+    } else { route };
+    if policy.get("revoked").is_some_and(|r| r != false) { return None; }
+    serde_json::from_value::<Ceiling>(policy["runtimeModeCeiling"].clone()).ok()?;
+    Some(policy)
 }
 
 pub fn authorize(name: &str, args: &Value, caller: Option<&Value>) -> Result<(), &'static str> {
@@ -74,7 +82,7 @@ pub fn permits(name: &str, args: &Value) -> bool {
 }
 
 pub fn active() -> bool {
-    policy()["revoked"] != true
+    policy()["runtimeModeCeiling"].is_string()
 }
 
 pub fn snapshot() -> Value {

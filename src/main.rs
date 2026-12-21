@@ -1225,7 +1225,7 @@ impl State {
             return (None, None);
         };
         let method = request["method"].as_str().unwrap_or("");
-        if access::managed() && method.starts_with("events/") && access::policy()["revoked"] == true
+        if access::managed() && method.starts_with("events/") && !access::active()
         {
             return (
                 Some(

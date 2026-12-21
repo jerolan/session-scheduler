@@ -261,6 +261,25 @@ class Revocation(unittest.TestCase):
                 self.assertFalse(error, ids)
                 return ids
 
+            grant(allowed)
+            sub = rpc('events/subscribe', subscription)
+            held = delegate(allowed, 'hold_turn')
+            queued = delegate(allowed, 'hello')
+            expect_delivery(503, sub, queued)
+            policy.write_text('{')
+            receiver.recovered.set()
+            (allowed / 'release-turn').touch()
+            with self.assertRaises(queue.Empty):
+                receiver.attempts.get(timeout=2.2)
+            self.assertEqual({event['turn_id'] for event in json.loads((state / 'pending-events.json').read_text())},
+                             {queued['turn_id'], held['turn_id']})
+            grant(allowed)
+            delivered = [receiver.attempts.get(timeout=6) for _ in range(2)]
+            self.assertCountEqual([event['data']['turn_id'] for status, _, _, event, signed in delivered if signed and status == 200],
+                                  [queued['turn_id'], held['turn_id']])
+            receiver.recovered.clear()
+            (allowed / 'release-turn').unlink()
+
             # Removing a workspace preserves its active turn and history.
             grant(other)
             outside = delegate(other, 'hold_turn')

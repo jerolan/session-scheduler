@@ -933,7 +933,7 @@ impl Events {
         request: Option<&str>,
         publish: impl FnOnce() + Send + 'static,
     ) -> io::Result<()> {
-        if !crate::access::active() {
+        if crate::access::policy()["revoked"] == true {
             publish();
             return Ok(());
         }
@@ -1072,7 +1072,9 @@ impl Events {
                     finished.insert(event.event_id);
                     continue;
                 }
-                if !crate::access::active() {
+                let policy = crate::access::policy();
+                if policy.is_null() { continue; }
+                if policy["revoked"] == true {
                     finished.insert(event.event_id);
                     continue;
                 }
@@ -1100,12 +1102,12 @@ impl Events {
                         .session_id
                         .as_ref()
                         .is_some_and(|id| *id != event.session_id)
-                    || !crate::access::active()
                 {
                     finished.insert(event.event_id);
                     *self.last_delivery.lock().unwrap() = Some("authorization_required");
                     continue;
                 }
+                if !crate::access::active() { continue; }
                 let result = self.send(&sub, &event.event_id, &event.body());
                 *self.last_delivery.lock().unwrap() = Some(match &result {
                     Ok(_) => "callback_accepted",
