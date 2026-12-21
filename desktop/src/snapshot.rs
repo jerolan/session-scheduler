@@ -9,6 +9,8 @@ pub struct Session {
     pub workspace: String,
     pub status: String,
     pub archived: bool,
+    #[serde(default)]
+    queued_count: usize,
     pub stop_reason: Option<String>,
     pub created_at: Option<String>,
     question: Option<Question>,
@@ -59,6 +61,10 @@ struct Access {
 }
 
 impl Session {
+    pub fn queue_label(&self) -> Option<String> {
+        (self.queued_count > 0).then(|| format!("{} en cola", self.queued_count))
+    }
+
     pub fn project(&self) -> &str {
         Path::new(&self.workspace)
             .file_name()
@@ -150,6 +156,16 @@ mod tests {
     fn row(id: &str, created: Option<&str>, archived: bool) -> String {
         let created = created.map_or("null".into(), |at| format!("\"{at}\""));
         format!(r#"{{"session_id":"{id}","agent":"acp","workspace":"/w/{id}","status":"idle","archived":{archived},"created_at":{created}}}"#)
+    }
+
+    #[test]
+    fn session_row_shows_waiting_count() {
+        let view: Snapshot = serde_json::from_str(r#"{"sessions":[
+            {"session_id":"a","agent":"codex","workspace":"w","archived":false,"status":"running","queued_count":3},
+            {"session_id":"b","agent":"codex","workspace":"w","archived":false,"status":"idle","queued_count":0}
+        ]}"#).unwrap();
+        assert_eq!(view.sessions[0].queue_label().as_deref(), Some("3 en cola"));
+        assert_eq!(view.sessions[1].queue_label(), None);
     }
 
     #[test]
