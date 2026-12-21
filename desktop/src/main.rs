@@ -77,12 +77,12 @@ impl State {
         self.transport_wake = now + 0.25;
         tx.wake_at_key(TRANSPORT_WAKE, self.transport_wake);
 
-        // Drain child stdout locally. Read the private snapshot only on a new receipt.
+        // Drain child stdout locally. Refresh the private snapshot when authorization or delivery changes.
         let transport = &mut server.transport;
         let before = transport_status(transport);
         transport.refresh();
         let consent_changed = self.connections.sync_consent(transport.consent.as_deref());
-        if std::mem::take(&mut transport.receipt_changed) {
+        if std::mem::take(&mut transport.snapshot_changed) {
             self.rows = server.list();
             return true;
         }

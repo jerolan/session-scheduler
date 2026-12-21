@@ -1,136 +1,79 @@
-// One local policy per desktop connection. Never accept grants from MCP arguments.
 use super::*;
 use std::sync::LazyLock;
-static WORKSPACES: LazyLock<Mutex<BTreeMap<String, PathBuf>>> = LazyLock::new(Mutex::default);
-pub fn scoped() -> bool {
-    env::var_os("SESSION_SCHEDULER_ACCESS_FILE").is_some()
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "kebab-case")]
+pub enum RuntimeMode {
+    Supervised,
+    AutoAcceptEdits,
+    Auto,
+    FullAccess,
 }
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+pub enum Ceiling {
+    #[serde(rename = "read-only")]
+    ReadOnly,
+    #[serde(untagged)]
+    Mode(RuntimeMode),
+}
+
+pub fn managed() -> bool {
+    env::var_os("SESSION_SCHEDULER_ENVIRONMENT_FILE").is_some()
+}
+
+static LOCAL: LazyLock<Ceiling> = LazyLock::new(|| {
+    env::var("SESSION_SCHEDULER_RUNTIME_MODE_CEILING").ok()
+        .and_then(|v| serde_json::from_value(json!(v)).ok())
+        .unwrap_or(Ceiling::ReadOnly)
+});
+
 pub fn policy() -> Value {
-    let Some(path) = env::var_os("SESSION_SCHEDULER_ACCESS_FILE") else {
-        return json!({"revoked":true});
+    let Some(path) = env::var_os("SESSION_SCHEDULER_ENVIRONMENT_FILE") else {
+        return json!({"runtimeModeCeiling":*LOCAL});
     };
-    let contents = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let paths = env::var_os("SESSION_SCHEDULER_WORKSPACES").unwrap_or_default();
-            let workspaces: Vec<_> = env::split_paths(&paths)
-                .filter(|p| p.is_absolute())
-                .filter_map(|p| p.into_os_string().into_string().ok())
-                .collect();
-            return json!({"workspaces":workspaces});
-        }
-        Err(_) => return json!({"revoked":true}),
-    };
-    serde_json::from_slice::<Value>(&contents)
-        .ok()
-        .filter(|p| p.is_object() && p.get("revoked").is_none_or(|v| v == false))
+    let path = PathBuf::from(path);
+    std::fs::read(&path).ok()
+        .and_then(|data| serde_json::from_slice::<Value>(&data).ok())
+        .and_then(|route| {
+            let config = &route["connection"];
+            if !matches!(config["mode"].as_str(), Some("open" | "https")) { return Some(route); }
+            if route["revoked"] == true { return None; }
+            let data = std::fs::read(path.with_file_name("oauth-grant.json")).ok()?;
+            let grant: Value = serde_json::from_slice(&data).ok()?;
+            (grant["generation"].is_string() && grant["generation"] == config["generation"]
+                && grant["grant"].is_string()).then_some(grant)
+        })
+        .filter(|v| v.get("revoked").is_none_or(|r| r == false)
+            && serde_json::from_value::<Ceiling>(v["runtimeModeCeiling"].clone()).is_ok())
         .unwrap_or_else(|| json!({"revoked":true}))
 }
-pub fn index(record: &Value) {
-    if let (Some(id), Some(path)) = (record["session_id"].as_str(), record["workspace"].as_str()) {
-        WORKSPACES.lock().unwrap().insert(id.into(), path.into());
+
+pub fn authorize(name: &str, args: &Value, caller: Option<&Value>) -> Result<(), &'static str> {
+    let policy = policy();
+    if let Some(id) = caller {
+        if policy["grant"].is_string() && policy["grant"] != *id { return Err("access_denied"); }
     }
+    let ceiling: Ceiling = serde_json::from_value(policy["runtimeModeCeiling"].clone())
+        .map_err(|_| "access_denied")?;
+    if matches!(name, "list_workspaces" | "list_sessions" | "inspect_session" | "list_providers" | "confirm_event") {
+        return Ok(());
+    }
+    let Ceiling::Mode(maximum) = ceiling else { return Err("read_only"); };
+    if matches!(name, "delegate" | "follow_up") {
+        let requested = args.get("runtimeMode").ok_or("runtime_mode_required")?;
+        let mode: RuntimeMode = serde_json::from_value(requested.clone()).map_err(|_| "invalid_runtime_mode")?;
+        if mode > maximum { return Err("runtime_mode_exceeds_ceiling"); }
+    }
+    Ok(())
 }
-pub fn allows_workspace(policy: &Value, path: &Path) -> bool {
-    policy["workspaces"].as_array().is_some_and(|paths| {
-        paths
-            .iter()
-            .filter_map(Value::as_str)
-            .map(Path::new)
-            .any(|p| {
-                p.is_absolute()
-                    && p.canonicalize()
-                        .is_ok_and(|canonical| canonical == path && canonical.is_dir())
-            })
-    })
-}
-pub fn allows_session(id: &str) -> bool {
-    !scoped()
-        || WORKSPACES
-            .lock()
-            .unwrap()
-            .get(id)
-            .is_some_and(|p| allows_workspace(&policy(), p))
-}
+
 pub fn permits(name: &str, args: &Value) -> bool {
-    if !scoped() {
-        return true;
-    }
-    let grant = policy();
-    if grant["revoked"] == true {
-        return false;
-    }
-    let session = || args["session_id"].as_str().is_some_and(allows_session);
-    match name {
-        "list_sessions" | "list_providers" => true,
-        "confirm_event" | "inspect_session" => session(),
-        "import_session" if args["agent"] == "codex" => {
-            args["native_session_id"].as_str().is_some_and(|id| {
-                resolve_workspace(args).is_some_and(|path| handoff_in(&grant, id, &path).is_some())
-            })
-        }
-        "delegate" | "import_session" => {
-            grant["start"] == true
-                && resolve_workspace(args).is_some_and(|p| allows_workspace(&grant, &p))
-        }
-        "follow_up" | "reconcile_session" | "reconnect_session" => {
-            grant["continue"] == true && session()
-        }
-        "answer_question" => grant["answer"] == true && session(),
-        "archive_session" => grant["archive"] == true && session(),
-        "cancel_turn" => grant["cancel"] == true && session(),
-        _ => false,
-    }
-}
-// Only the local operator can attest release by the previous owner. MCP
-// input and a generic workspace grant cannot supply this evidence.
-#[derive(Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct CodexHandoff {
-    workspace: PathBuf,
-    pub turn_id: String,
-    pub settings: Value,
-    continue_session_id: Option<String>,
+    authorize(name, args, None).is_ok()
 }
 
-fn handoff_in(grant: &Value, thread: &str, workspace: &Path) -> Option<CodexHandoff> {
-    let release: CodexHandoff =
-        serde_json::from_value(grant["codex_handoffs"][thread].clone()).ok()?;
-    if grant["revoked"] == true
-        || !allows_workspace(grant, workspace)
-        || !release.workspace.is_absolute()
-        || release.workspace.canonicalize().ok()? != workspace
-        || release.turn_id.trim().is_empty()
-        // Reject old, partial or unrecognized baselines before opening Codex.
-        || codex::settings(&release.settings).ok()? != release.settings
-    {
-        return None;
-    }
-    Some(release)
-}
-
-pub fn codex_handoff(thread: &str, workspace: &Path) -> Option<CodexHandoff> {
-    handoff_in(&policy(), thread, workspace)
-}
-
-// Only a trusted registry row can bind the second, local grant to a session.
-// Never interpret thread IDs or settings supplied with follow_up as authority.
-pub fn released_session(row: &Value) -> bool {
-    if row["native_adapter"] != true || row["agent"] != "codex" || row["codex_created"] == true {
-        return false;
-    }
-    let (Some(id), Some(thread), Some(workspace)) = (
-        row["session_id"].as_str(),
-        row["native_session_id"].as_str(),
-        row["workspace"].as_str(),
-    ) else {
-        return false;
-    };
-    codex_handoff(thread, Path::new(workspace)).is_some_and(|release| {
-        release.continue_session_id.as_deref() == Some(id)
-            && row["codex_handoff"] == release.turn_id
-            && release.settings == row["native_settings"]
-    })
+pub fn active() -> bool {
+    policy()["revoked"] != true
 }
 
 pub fn snapshot() -> Value {
@@ -139,5 +82,26 @@ pub fn snapshot() -> Value {
         .into_iter()
         .filter(|name| Provider::parse(&json!(name)).is_some_and(Provider::configured))
         .collect();
-    json!({"start":p["start"]==true,"continue":p["continue"]==true,"answer":p["answer"]==true,"revoked":p["revoked"]==true,"harnesses":harnesses})
+    json!({"runtimeModeCeiling":p["runtimeModeCeiling"],"revoked":p["revoked"]==true,"harnesses":harnesses})
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Workspace {
+    name: String,
+    path: PathBuf,
+}
+
+pub fn registry() -> Vec<Workspace> {
+    env::var_os("SESSION_SCHEDULER_STATE_DIR")
+        .and_then(|dir| std::fs::read(PathBuf::from(dir).join("workspaces.json")).ok())
+        .and_then(|data| serde_json::from_slice(&data).ok())
+        .unwrap_or_default()
+}
+
+pub fn registered(path: &Path) -> bool {
+    path.is_absolute() && path.is_dir() && registry().iter().any(|entry| {
+        // Rust returns verbatim paths on Windows, including for ordinary drive paths.
+        entry.path == path || (cfg!(windows) && entry.path.is_absolute()
+            && entry.path.canonicalize().is_ok_and(|p| p == path))
+    })
 }

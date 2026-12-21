@@ -4,7 +4,7 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { createHmac, randomBytes } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -53,10 +53,11 @@ test('OpenTunnel route discovers, subscribes and receives a signed completion fr
   const key = randomBytes(32).toString('hex')
   const readKey = randomBytes(32).toString('hex')
   const [port,guardPort,readPort] = await reservePorts()
+  await writeFile(join(directory,'workspaces.json'),JSON.stringify([{name:'local',path:directory}]))
   const core = spawn(binary,[],{cwd:directory,env:{
     PATH:'/usr/bin:/bin', SESSION_SCHEDULER_HTTP_PORT:String(port),
     SESSION_SCHEDULER_BEARER_TOKEN:key, SESSION_SCHEDULER_ACCOUNT:'test',
-    SESSION_SCHEDULER_STATE_DIR:directory, SESSION_SCHEDULER_WORKSPACES:directory,
+    SESSION_SCHEDULER_STATE_DIR:directory, SESSION_SCHEDULER_RUNTIME_MODE_CEILING:'supervised',
     SESSION_SCHEDULER_ACP_COMMAND:fileURLToPath(new URL('../tests/acp_fixture.py',import.meta.url)),
     SESSION_SCHEDULER_LOCAL_READ_PORT:String(readPort), SESSION_SCHEDULER_LOCAL_READ_TOKEN:readKey,
     SESSION_SCHEDULER_DELIVERY_PORT:String(guardPort),
@@ -165,7 +166,7 @@ test('OpenTunnel route discovers, subscribes and receives a signed completion fr
   assert.ok(id && challenge.signed && challenge.event.challenge)
   assert.equal(challenge.id,id)
   assert.equal(reports.at(-1),'subscribed')
-  const ids = await call('delegate',{workspace:directory,prompt:'hello'})
+  const ids = await call('delegate',{workspace:directory,runtimeMode:'supervised',prompt:'hello'})
   const receipt = await completion.promise
   assert.equal(receipt.signed,true)
   assert.equal(receipt.id,id)
@@ -207,7 +208,7 @@ test('OpenTunnel route discovers, subscribes and receives a signed completion fr
     credentials.set(access,Math.ceil(Date.now()/1000)+60)
     assert.ok((await call('list_sessions',{})).some(row=>row.session_id===ids.session_id))
     completion = Promise.withResolvers()
-    const next = await call('delegate',{workspace:directory,prompt:'renewed'})
+    const next = await call('delegate',{workspace:directory,runtimeMode:'supervised',prompt:'renewed'})
     const notice = await completion.promise
     assert.equal(notice.id,id)
     assert.equal(notice.signed,true)
@@ -227,7 +228,7 @@ test('OpenTunnel route discovers, subscribes and receives a signed completion fr
 
   retry = true
   completion = Promise.withResolvers()
-  const pending = await call('delegate',{workspace:directory,prompt:'retry'})
+  const pending = await call('delegate',{workspace:directory,runtimeMode:'supervised',prompt:'retry'})
   const attempt = await completion.promise
   assert.equal(attempt.id,subscription.id)
   assert.equal(attempt.event.data.turn_id,pending.turn_id)
@@ -245,7 +246,7 @@ test('OpenTunnel route discovers, subscribes and receives a signed completion fr
     await assertEventually(async()=> (await snapshot()).delivery==='authorization_required')
     assert.equal(notices.length,count)
     // Run directly through the isolated core, independent of the revoked route.
-    const later = await call('delegate',{workspace:directory,prompt:'after'},key,'http://127.0.0.1:'+port)
+    const later = await call('delegate',{workspace:directory,runtimeMode:'supervised',prompt:'after'},key,'http://127.0.0.1:'+port)
     await assertEventually(async()=> (await snapshot()).sessions.some(
       row=>row.turn_id===later.turn_id && row.stop_reason==='end_turn'))
     // Observe multiple delivery checks after completion, not just a quiet receiver.

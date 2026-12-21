@@ -1,6 +1,6 @@
 ---
 name: verify-session-scheduler
-description: Verifica Session Scheduler por MCP y en Rune para Windows. Úsala para probar proveedores ACP, opciones, permisos, turnos, cesión de Codex, preguntas de OpenCode o Claude, recuperación, avisos de Dot y acuses.
+description: Verifica Session Scheduler por MCP y en Rune para Windows. Úsala para probar proveedores ACP, opciones, permisos, turnos, importación de Codex, preguntas de OpenCode o Claude, recuperación, avisos de Dot y acuses.
 ---
 
 # Verificar Session Scheduler

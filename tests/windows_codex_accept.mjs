@@ -12,7 +12,6 @@ import { basename, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
 function admitted({status, session_id, turn_id}) {
-  if (status === 'approval_required') throw Error('approval_required')
   const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/
   assert.ok(uuid.test(session_id) && uuid.test(turn_id))
   return {session_id, turn_id}
@@ -58,7 +57,7 @@ async function withCore(action) {
       SESSION_SCHEDULER_HTTP_PORT: String(port),
       SESSION_SCHEDULER_BEARER_TOKEN: token,
       SESSION_SCHEDULER_STATE_DIR: state,
-      SESSION_SCHEDULER_WORKSPACES: workspace,
+      SESSION_SCHEDULER_RUNTIME_MODE_CEILING: 'supervised',
       SESSION_SCHEDULER_ACP_COMMAND: adapter
     },
     windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'], timeout: 150000
@@ -90,6 +89,7 @@ async function withCore(action) {
     }
     const {result} = await (await call(token, 'events/list')).json()
     assert.ok(result.events.some(event => event.name === 'turn.completed'))
+    await writeFile(join(state,'workspaces.json'), JSON.stringify([{name:'Orchard',path:workspace}]))
     return await action(tool)
   } finally {
     child.stdin.end()
@@ -116,7 +116,7 @@ async function run() {
     assert.equal((await readdir(workspace)).length, 0)
     stage = 'delegate'
     const prompt = 'Respond exactly RUNE_OK. Do not use tools, files, or commands.'
-    const ids = admitted(await tool('delegate', {agent: 'codex', workspace, prompt}))
+    const ids = admitted(await tool('delegate', {runtimeMode:'supervised',agent: 'codex', workspace, prompt}))
     await writeFile(join(profile, 'evidence.json'), JSON.stringify({...ids, status: 'accepted'}))
     const deadline = Date.now() + 120000
     stage = 'waiting for completion'
@@ -163,6 +163,6 @@ async function run() {
 try {
   await run()
 } catch (error) {
-  console.error('FAIL', error.message === 'approval_required' ? 'approval_required' : stage)
+  console.error('FAIL', stage)
   process.exitCode = 1
 }

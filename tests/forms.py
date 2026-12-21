@@ -116,9 +116,10 @@ class Forms(unittest.TestCase):
             self.addCleanup(receiver.shutdown)
             state = Path(root, "state")
             state.mkdir(mode=0o700)
-            policy = Path(root, "access.json")
+            policy = Path(root, "environment.json")
+            policy.write_text(json.dumps(dict(runtimeModeCeiling='read-only')))
             callback = f"http://127.0.0.1:{receiver.server_port}/callback"
-            env = dict(SESSION_SCHEDULER_ACCESS_FILE=str(policy),
+            env = dict(SESSION_SCHEDULER_ENVIRONMENT_FILE=str(policy),
                        SESSION_SCHEDULER_CALLBACK_URL=callback,
                        SESSION_SCHEDULER_TEST_LOOPBACK_CALLBACK="1")
             ids = dict(session_id="session", turn_id="turn")
@@ -153,7 +154,7 @@ class Forms(unittest.TestCase):
                     saved = json.loads(db.execute("SELECT metadata FROM sessions").fetchone()[0])
                     self.assertNotIn("question_event_pending", saved)
             with self.workspace_mcp(state, "", extra=env) as (_, call):
-                self.assertEqual(call("list_sessions", {}), (False, []))
+                self.assertFalse(call("inspect_session", ids)[0])
                 policy.write_text("{")
                 self.assertTrue(call("list_sessions", {})[0])
 
@@ -169,8 +170,9 @@ class Forms(unittest.TestCase):
             state = Path(root, "state")
             state.mkdir(mode=0o700)
             policy = Path(root, "grant.json")
-            policy.write_text(json.dumps(dict(workspaces=[root], start=True)))
-            env = dict(SESSION_SCHEDULER_ACCESS_FILE=str(policy),
+            http_events.register(state, root)
+            policy.write_text(json.dumps(dict(runtimeModeCeiling='supervised')))
+            env = dict(SESSION_SCHEDULER_ENVIRONMENT_FILE=str(policy),
                        SESSION_SCHEDULER_V2_URL=f"http://127.0.0.1:{server.server_port}",
                        SESSION_SCHEDULER_V2_PASSWORD="fixture")
             args = dict(agent="opencode", workspace=root, prompt="Choose", request_id="start")
@@ -182,23 +184,25 @@ class Forms(unittest.TestCase):
                 self.assertTrue(row["permission_pending"])
                 self.assertTrue(call("answer_question",dict(ids,request_id="per_trial",answer={"allow":True}))[0])
                 reply = dict(session_id=ids["session_id"], request_id="frm_color", answer={"color": "red"})
-                self.assertTrue(call("answer_question", reply)[0])
+                policy.write_text(json.dumps(dict(runtimeModeCeiling='read-only')))
+                self.assertTrue(call('answer_question', reply)[0])
             with sqlite3.connect(state / "registry" / "sessions.sqlite") as db:
                 saved = json.loads(db.execute("SELECT metadata FROM sessions").fetchone()[0])
-                self.assertEqual(saved["requests"]["start"], dict(turn_id=ids["turn_id"], follow=False))
+                self.assertEqual(saved["requests"]["start"], dict(turn_id=ids["turn_id"], follow=False, runtimeMode="supervised"))
             if native_status:
                 server.state = dict(status=native_status)
             with self.workspace_mcp(state, "", extra=env) as (_, call):
                 if native_status:
-                    policy.write_text(json.dumps(dict(workspaces=[root], answer=True)))
+                    policy.write_text(json.dumps(dict(runtimeModeCeiling='supervised')))
                     self.wait_for(call, ids, native_status)
                     self.assertTrue(call("answer_question", reply)[0])
                     self.assertEqual(len(server.posts), 2)
                     return
-                self.assertEqual(call("delegate", args), (False, ids))
+                policy.write_text(json.dumps(dict(runtimeModeCeiling='supervised')))
+                self.assertEqual(call('delegate', args), (False, ids))
                 recovered = self.wait_for(call, ids, "pending")
                 self.assertEqual(recovered["question"], row["question"])
-                policy.write_text(json.dumps(dict(workspaces=[root], start=True, answer=True)))
+                http_events.register(state)
                 for change in [dict(session_id="elsewhere"), dict(request_id="frm_other"),
                                dict(answer={"other": "red"}), dict(answer={"color": "blue"}),
                                dict(answer={"color": True}), dict(answer={})]:

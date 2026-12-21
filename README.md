@@ -2,50 +2,27 @@
 
 Consulta el [alta de Dot](desktop/README.md) y la [guía de agentes](docs/dot-windows.md) para configurar Codex, OpenCode y Claude Code en Windows. La [matriz de proveedores](docs/proveedores.md) explica qué admite cada integración y cómo añadir un agente ACP local opcional. Dot usa el mismo MCP y recibe `turn.completed` cuando Scheduler confirma el desenlace del turno.
 
-## Confianza del workspace por MCP
+## Acceso al entorno
 
-En el MCP HTTP autenticado, `delegate` recibe una ruta absoluta a una carpeta
-existente. Si todavía no es de confianza, devuelve `approval_required`, la
-ruta efectiva y un `attempt_id`, sin iniciar una sesión. El solicitante muestra
-esa ruta y pide un único «sí» explícito en el chat. Tras recibirlo, llama a
-`approve_workspace` con el `attempt_id`; la herramienta guarda la confianza y
-continúa el encargo original. Ante una negativa o ausencia de respuesta no se
-llama a la herramienta. Una ruta inválida o inaccesible devuelve
-`invalid_workspace`.
+Vuelve a autorizar a Dot en **Conexión**. El registro empieza vacío. En **Workspaces → Agregar**, indica el nombre y la ruta absoluta de cada carpeta. Dot consulta `list_workspaces` y usa el `path` devuelto como `workspace`. Los cambios se ven en la siguiente llamada.
 
-La confianza se guarda en el directorio privado de estado y se aplica solo a
-la carpeta efectiva exacta. En HTTP, las rutas de
-`SESSION_SCHEDULER_WORKSPACES` se consideran de confianza por defecto.
+Elige el máximo al aprobar OAuth o antes de publicar Secure MCP Tunnel. Read-only es la selección inicial: permite consultar sesiones y recibir avisos, pero rechaza encargos y cambios. Los demás niveles, de menor a mayor, son Supervised, Auto-accept edits, Auto y Full access.
 
-Para retirar la confianza, pide en el chat que se revoque la carpeta. El
-solicitante llama a `revoke_workspace` con la ruta absoluta en `workspace`.
-El resultado `revoked` confirma la ruta efectiva. La revocación surte efecto
-sin reiniciar, se conserva tras reiniciar y prevalece incluso si esa
-carpeta sigue en `SESSION_SCHEDULER_WORKSPACES`. Las otras carpetas conservan
-sus permisos.
+En `delegate` y `follow_up` incluye `runtimeMode`: `supervised`, `auto-accept-edits`, `auto` o `full-access`. Si falta, el core responde `runtime_mode_required`; si supera el máximo, `runtime_mode_exceeds_ceiling`. El control limita la solicitud. Cada agente mantiene sus propios controles de ejecución.
 
-El turno activo puede terminar y el historial disponible se puede consultar
-con `inspect_session`. Una nueva delegación devuelve `approval_required`.
-`follow_up` y `reconnect_session` devuelven `workspace_not_trusted` cuando
-el workspace de la sesión ya no es de confianza.
+```json
+{"workspace":"/home/dev/Orchard","prompt":"Revisa los cambios","runtimeMode":"supervised"}
+```
 
-Para volver a autorizar la carpeta, usa el flujo de aprobación de una nueva
-delegación. Tras el «sí» explícito, `approve_workspace` registra la confianza,
-continúa ese encargo y vuelve a habilitar el seguimiento y la reconexión de
-las sesiones que sigan disponibles. La revocación invalida los intentos
-pendientes anteriores de esa carpeta. Repetir la aprobación de un intento
-que ya se inició devuelve los IDs originales sin ejecutar otro turno ni
-restaurar la confianza. Los intentos solo viven durante el proceso.
+**Quitar** conserva el historial y los avisos de los turnos activos. Dot puede contestar una pregunta pendiente, cancelar o archivar si el agente lo admite. Para delegar, continuar o recuperar una sesión vuelve a registrar la carpeta. Una carpeta ajena al registro devuelve `workspace_not_registered`. **Revocar** corta el acceso al entorno y conserva el registro.
 
-La aprobación y la revocación se aplican al Scheduler que sirve el MCP HTTP
-autenticado. Dot se conecta exclusivamente a ese endpoint `/mcp` a través
-de la MCP App de ChatGPT. Un proceso iniciado por separado con stdio usa su
-propia lista de workspaces al arrancar, al margen de las decisiones de
-confianza de HTTP.
+### MCP local por stdio
+
+Apunta `SESSION_SCHEDULER_STATE_DIR` al mismo directorio privado `state` del perfil de Rune. HTTP y stdio consultan su `workspaces.json` en cada operación. Configura `SESSION_SCHEDULER_RUNTIME_MODE_CEILING` antes de iniciar stdio con `read-only` o uno de los cuatro valores de `runtimeMode`. Si falta o es inválido se aplica `read-only`. Reinicia stdio para cambiar el máximo. La autorización OAuth pertenece a Dot.
 
 ## Selección de agente por MCP
 
-La herramienta `delegate` recibe `workspace`, `prompt` y el campo opcional
+La herramienta `delegate` recibe `workspace`, `runtimeMode`, `prompt` y el campo opcional
 `agent`. Usa `"agent": "opencode"` para elegir OpenCode. Al enviar
 `"agent": "codex"` u omitir el campo, el scheduler usa Codex CLI.
 `inspect_session` incluye el agente elegido y el ID de sesión ACP cuando se
@@ -53,8 +30,7 @@ ha abierto.
 
 Configura `SESSION_SCHEDULER_OPENCODE_COMMAND` en el proceso del scheduler
 con la ruta al ejecutable de OpenCode. El scheduler le pasa el argumento
-`acp` y abre la sesión en el workspace exacto autorizado por configuración o por el MCP
-HTTP autenticado. OpenCode usa la política de permisos
+`acp` y abre la sesión en el workspace registrado. OpenCode usa la política de permisos
 del entorno que lo ejecuta. El scheduler cancela las solicitudes ACP de
 permiso interactivo de ambos agentes. Codex sigue usando
 `SESSION_SCHEDULER_ACP_COMMAND`.
@@ -63,7 +39,7 @@ permiso interactivo de ambos agentes. Codex sigue usando
 
 En el MCP HTTP autenticado, llama a `import_session` con `agent` (`codex` u
 `opencode`), `native_session_id` (el ID de una sesión existente) y `workspace`
-(la ruta absoluta de un workspace de confianza). El Scheduler devuelve el
+(la ruta absoluta de un workspace registrado). El Scheduler devuelve el
 mismo `session_id` para el mismo agente, ID nativo y workspace efectivo, incluso
 después de reiniciar.
 
@@ -71,15 +47,15 @@ Consulta el registro con `list_sessions` e `inspect_session`. Si el Scheduler ya
 conoce la sesión, conserva su estado. Antes de guardar una referencia nueva,
 el Scheduler pide al proveedor evidencia de que el ID existe en el workspace.
 Si el proveedor no puede verificar ambos, la importación devuelve un error.
-Una referencia verificada queda en `pending_confirmation` hasta comprobar el
+En Codex nativo, un hilo verificado queda en `idle`. En ACP, una referencia verificada queda en `pending_confirmation` hasta comprobar el
 estado de la sesión. Mientras tanto, se bloquean los envíos y la reconexión.
 La importación no abre otra sesión ni envía un mensaje.
 
 ## Encargo de seguimiento por MCP
 
 Para un encargo adicional explícito del usuario, llama a `follow_up` con el
-`session_id` y el nuevo `prompt`. La sesión debe estar libre y el workspace
-debe seguir siendo de confianza. Si el proceso se reinició, el Scheduler
+`session_id`, `runtimeMode` y el nuevo `prompt`. La sesión debe estar libre y el workspace
+debe seguir registrado. Si el proceso se reinició, el Scheduler
 vuelve a comprobar que la sesión nativa está libre antes de enviar el
 encargo en esa misma sesión. `follow_up` devuelve el mismo `session_id` y
 un nuevo `turn_id`.
@@ -194,7 +170,7 @@ es `acp_session_load`.
 
 `inspect_session` incluye la fuente, el turno y la fecha de la observación.
 Reconciliar no envía prompts ni emite eventos. `follow_up` vuelve a verificar
-la evidencia, comprueba la confianza vigente del workspace y rechaza una
+la evidencia, comprueba que el workspace siga registrado y rechaza una
 observación que contradiga el último desenlace confirmado. El turno nuevo
 tiene su propio evento de finalización.
 

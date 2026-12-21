@@ -18,7 +18,7 @@ const fixture=!provider
 const root=await mkdtemp(join(tmpdir(),'scheduler31-'))
 const workspace=join(root,'trial')
 await mkdir(workspace)
-const access=join(root,'access.json')
+const access=join(root,'environment.json')
 const token=randomBytes(32).toString('hex'), password=randomBytes(32).toString('hex')
 const key=randomBytes(32), events=[]
 const subscriptions=new Map(), attempts=[]
@@ -109,7 +109,7 @@ async function start(){
   generation++
   core=spawn(scheduler,[],{...opts,env:{...isolated,SESSION_SCHEDULER_HTTP_PORT:port,
     SESSION_SCHEDULER_STATE_DIR:join(root,'state'),SESSION_SCHEDULER_ACCOUNT:'trial',
-    SESSION_SCHEDULER_ACCESS_FILE:access,SESSION_SCHEDULER_BEARER_TOKEN:token,
+    SESSION_SCHEDULER_ENVIRONMENT_FILE:access,SESSION_SCHEDULER_BEARER_TOKEN:token,
     SESSION_SCHEDULER_LOCAL_READ_PORT:localPort,SESSION_SCHEDULER_LOCAL_READ_TOKEN:password+'-reader',
     SESSION_SCHEDULER_V2_URL:url,SESSION_SCHEDULER_V2_PASSWORD:password,
     SESSION_SCHEDULER_TEST_LOOPBACK_CALLBACK:'1',SESSION_SCHEDULER_CALLBACK_URL:callback}})
@@ -148,11 +148,12 @@ try{
     native=createServer(fake).listen(apiPort,'127.0.0.1')
     await once(native,'listening')
   }
-  await writeFile(access,JSON.stringify({workspaces:[workspace]}))
+  await writeFile(access,JSON.stringify({runtimeModeCeiling:'read-only'}))
   await start()
-  const args={workspace,agent:cli??'opencode',prompt:'Reply OK only. Do not use tools.',request_id:'trial'}
+  await writeFile(join(root,'state','workspaces.json'),JSON.stringify([{name:'Trial',path:workspace}]))
+  const args={runtimeMode:'supervised',workspace,agent:cli??'opencode',prompt:'Reply OK only. Do not use tools.',request_id:'trial'}
   await call('delegate',args,true)
-  await writeFile(access,JSON.stringify({workspaces:[workspace],start:true,continue:true,answer:true}))
+  await writeFile(access,JSON.stringify({runtimeModeCeiling:'supervised'}))
   await call('delegate',{...args,workspace:root},true)
   for(const name of ['turn.completed','question.asked','question.resolved']){
     const sub=await rpc('events/subscribe',{name,arguments:{},delivery:{mode:'webhook',url:callback,secret:'whsec_'+key.toString('base64')}})

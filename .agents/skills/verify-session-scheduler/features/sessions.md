@@ -6,11 +6,11 @@ Delegar, continuar, recuperar, cancelar y archivar. Consultar la misma sesión d
 
 ## How to get to it (user POV)
 
-En el cliente MCP autorizado, llama a `delegate` con `workspace`, `agent` y `prompt`. Abre Sesiones en Rune, pulsa Actualizar y busca el `session_id`. Tras el cierre, revisa estado y desenlace en la misma lista. Si archivas la sesión, marca Mostrar archivadas.
+En el cliente MCP autorizado, llama a `delegate` con `workspace`, `agent`, `runtimeMode: supervised` y `prompt`. Abre Sesiones en Rune, pulsa Actualizar y busca el `session_id`. Tras el cierre, revisa estado y desenlace en la misma lista. Si archivas la sesión, marca Mostrar archivadas.
 
 ## Driving it with MCP y Rune
 
-- `acceptance.py`: sigue el turno con `inspect_session`. Tras el cierre, `follow_up` con `session_id` y otro `prompt` conserva el contexto y añade un turno. Compara estado y desenlace con Sesiones en Rune cuando haya un perfil Windows de ensayo. Rune ya no muestra la conversación.
+- `acceptance.py`: sigue el turno con `inspect_session`. Tras el cierre, `follow_up` con `session_id`, `runtimeMode: supervised` y otro `prompt` conserva el contexto y añade un turno. Compara estado y desenlace con Sesiones en Rune cuando haya un perfil Windows de ensayo. Rune ya no muestra la conversación.
 - En el ACP heredado de Codex y OpenCode, `cancel_turn` exige sesión y turno. Durante `cancelling` la sesión sigue visible y `archive_session` falla. Espera el resultado confirmado, incluso si ganó la finalización normal. Archiva por sesión: desaparece de `list_sessions`, pero `inspect_session` conserva historial y motivo.
 - `http_events.py`: en el mismo recorrido heredado, tras interrumpir el core, busca el turno original. Si falta confirmación, sigue la [reconciliación](../../../../README.md#reconciliar-una-sesión-por-confirmar). Comprueba que la recuperación no repite el encargo ni sustituye un resultado posterior.
 

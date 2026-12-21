@@ -43,8 +43,9 @@ fn codex_retains_the_native_thread_and_filters_events_by_turn() {
 #[test]
 fn attach_reads_history_and_refuses_policy_drift_before_dispatch() {
     let workspace = fixture();
-    let (messages, settings) =
+    let (messages, settings, head) =
         codex::inspect(&workspace, "native-thread", |head| head == "finished").unwrap();
+    assert_eq!(head, "finished");
     assert_eq!(
         messages,
         vec![

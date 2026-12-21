@@ -158,7 +158,7 @@ async function main() {
             SESSION_SCHEDULER_CALLBACK_URL: callback,
             SESSION_SCHEDULER_CALLBACK_IP: "127.0.0.1",
             SESSION_SCHEDULER_TEST_LOOPBACK_CALLBACK: "1",
-            SESSION_SCHEDULER_WORKSPACES: [workspace, otherWorkspace].join(path.delimiter),
+            SESSION_SCHEDULER_RUNTIME_MODE_CEILING: "supervised",
             SESSION_SCHEDULER_OPENCODE_COMMAND: openCodeExe,
         };
         let scheduler = start(schedulerExe, [], environment);
@@ -187,7 +187,11 @@ async function main() {
                 }
             }, "Scheduler was unavailable");
         }
+        await ready();
+        const registry = path.join(state, "workspaces.json");
+        await fs.writeFile(registry, JSON.stringify([workspace,otherWorkspace].map(folder => ({name:path.basename(folder),path:folder}))));
         async function call(name, args) {
+            if (["delegate", "follow_up"].includes(name)) args = {...args, runtimeMode:"supervised"};
             let result;
             try { result = await rpc("tools/call", { name, arguments: args }); }
             catch (error) {
@@ -201,7 +205,6 @@ async function main() {
         const delegate = prompt => call("delegate", { workspace, agent: "opencode", prompt });
         const follow = (id, prompt) => call("follow_up", { session_id: id, prompt });
         const reconcile = (id, turn) => call("reconcile_session", { session_id: id, turn_id: turn });
-        await ready();
         const external = start(openCodeExe, ["acp", "--hostname", "127.0.0.1", "--port", "0", "--no-mdns"],
             { OPENCODE_SERVER_PASSWORD: randomUUID() });
         const replies = require("node:readline").createInterface({ input: external.stdout });
@@ -390,11 +393,10 @@ async function main() {
         releaseCounterpart();
         await deadline(async () => !(await reconcile(otherId, other.value.turn_id)).error,
             "Counterpart did not become idle after its model was released");
-        const revoked = await call("revoke_workspace", { workspace });
-        assert(!revoked.error);
+        await fs.writeFile(registry, "[]");
         const revokedFollowUp = await follow(id, "forbidden-after-revocation");
         assert(revokedFollowUp.error);
-        assert.equal(revokedFollowUp.value.status, "workspace_not_trusted");
+        assert.equal(revokedFollowUp.value.status, "workspace_not_registered");
         for (const sessionId of [id, otherId]) {
             const archived = await call("archive_session", { session_id: sessionId });
             assert(!archived.error, JSON.stringify(archived));

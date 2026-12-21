@@ -107,7 +107,7 @@ export async function clearIssuerGrant(resource, generation, vault) {
   }
 }
 
-export async function createIssuer({config, vault, report = () => {}}) {
+export async function createIssuer({config, vault, publishGrant = async () => {}, report = () => {}}) {
   const {resource, generation} = config
   const entry = vault(issuerEntryName(resource, generation))
   const origin = new URL(resource).origin
@@ -132,6 +132,7 @@ export async function createIssuer({config, vault, report = () => {}}) {
     const next = {...state, ...change}
     await entry.setPassword(JSON.stringify(next))
     state = next
+    if (Object.hasOwn(change, "grant")) await publishGrant(state.grant)
   }
 
   function serialize(operation) {
@@ -279,13 +280,15 @@ export async function createIssuer({config, vault, report = () => {}}) {
     const headers = {'set-cookie': `${consentCookie(handle)}=; Max-Age=0${cookieOptions}`}
     if (request.decision === 'denied') return redirect(res, request, {error: 'access_denied'}, headers)
     const code = secret()
-    codes.set(digest(code), {client: request.client, challenge: request.challenge, expires: now() + codeLifetime})
+    codes.set(digest(code), {runtimeModeCeiling: request.runtimeModeCeiling, client: request.client, challenge: request.challenge, expires: now() + codeLifetime})
     redirect(res, request, {code}, headers)
   }
 
-  function decide(handle, decision) {
+  function decide(handle, decision, ceiling) {
+    if (decision === 'approved' && !['read-only','supervised','auto-accept-edits','auto','full-access'].includes(ceiling)) return false
     const request = pending.get(handle)
     if (!request || request.expires <= now() || request.decision) return false
+    request.runtimeModeCeiling = ceiling
     request.decision = decision
     return true
   }
@@ -358,7 +361,7 @@ export async function createIssuer({config, vault, report = () => {}}) {
           !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier) || digest(verifier) !== authorizationCode.challenge) {
         throw new OAuthError('invalid_grant')
       }
-      await issue(res, newGrant(), null)
+      await issue(res, {...newGrant(), runtimeModeCeiling: authorizationCode.runtimeModeCeiling}, null)
       codes.delete(codeHash)
       return
     }
@@ -396,7 +399,7 @@ export async function createIssuer({config, vault, report = () => {}}) {
     if (!access || access.expires <= now()) return {active: false}
     return {
       active: true, iss: origin, sub: config.subject, aud: resource, client_id: config.clientId,
-      token_type: 'Bearer', scope: 'mcp', exp: access.expires, grant_id: grant.id
+      token_type: 'Bearer', scope: 'mcp', exp: access.expires, grant_id: grant.id, runtimeModeCeiling: grant.runtimeModeCeiling
     }
   }
 
@@ -455,6 +458,7 @@ export async function createIssuer({config, vault, report = () => {}}) {
     return true
   }
 
+  await publishGrant(liveGrant())
   return {
     handle, introspect,
     grantId: async () => {
@@ -462,7 +466,7 @@ export async function createIssuer({config, vault, report = () => {}}) {
       return liveGrant()?.id
     },
     active: () => Boolean(liveGrant()),
-    approve: async handle => decide(handle, 'approved'),
+    approve: async (handle, ceiling) => decide(handle, 'approved', ceiling),
     deny: async handle => decide(handle, 'denied')
   }
 }

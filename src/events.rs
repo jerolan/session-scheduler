@@ -226,10 +226,6 @@ fn valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
 }
 
-fn allowed(session: &str) -> bool {
-    !crate::access::scoped() || crate::access::allows_session(session)
-}
-
 fn invalid() -> Value {
     json!({"code":-32602,"message":"Invalid params"})
 }
@@ -520,7 +516,7 @@ impl Events {
             .map_err(|_| io::Error::other("subscription lock poisoned"))?;
         let now = Utc::now();
         let mut next = lock.clone();
-        if crate::access::scoped() && crate::access::policy()["revoked"] == true {
+        if crate::access::managed() && crate::access::policy()["revoked"] == true {
             next.clear();
         }
         next.retain(|s| s.expires > now);
@@ -627,8 +623,8 @@ impl Events {
         else {
             return false;
         };
-        if !crate::access::scoped()
-            || !allowed(session)
+        if !crate::access::managed()
+            || !crate::access::active()
             || (self.delivery_port.is_some() && grant.is_none())
         {
             return false;
@@ -704,7 +700,7 @@ impl Events {
             1 => Some(
                 args.get("session_id")
                     .and_then(Value::as_str)
-                    .filter(|id| valid_id(id) && (method == "events/unsubscribe" || allowed(id)))
+                    .filter(|id| valid_id(id) && (method == "events/unsubscribe" || crate::access::active()))
                     .ok_or_else(invalid)?
                     .to_owned(),
             ),
@@ -929,7 +925,7 @@ impl Events {
         request: Option<&str>,
         publish: impl FnOnce() + Send + 'static,
     ) -> io::Result<()> {
-        if !allowed(session_id) {
+        if !crate::access::active() {
             publish();
             return Ok(());
         }
@@ -1068,7 +1064,7 @@ impl Events {
                     finished.insert(event.event_id);
                     continue;
                 }
-                if !allowed(&event.session_id) {
+                if !crate::access::active() {
                     finished.insert(event.event_id);
                     continue;
                 }
@@ -1096,7 +1092,7 @@ impl Events {
                         .session_id
                         .as_ref()
                         .is_some_and(|id| *id != event.session_id)
-                    || !allowed(&event.session_id)
+                    || !crate::access::active()
                 {
                     finished.insert(event.event_id);
                     *self.last_delivery.lock().unwrap() = Some("authorization_required");
@@ -1108,7 +1104,7 @@ impl Events {
                     Err("transient" | "timeout") => "retrying",
                     Err(_) => "failed",
                 });
-                if result.is_ok() && (event.request_id.is_some() || crate::access::scoped()) {
+                if result.is_ok() && (event.request_id.is_some() || crate::access::managed()) {
                     // Persist before deleting the pending copy so a restart can reconcile both.
                     let mut lock = self
                         .subscriptions
@@ -1119,7 +1115,7 @@ impl Events {
                         if event.request_id.is_some() {
                             current.delivered_questions.insert(event.event_id.clone());
                         }
-                        if crate::access::scoped() {
+                        if crate::access::managed() {
                             let accepted = if event.event == TurnEvent::Completed {
                                 AcceptedEvent::Completion(Receipt {
                                     session_id: event.session_id.clone(),
@@ -1262,13 +1258,9 @@ mod tests {
         let workspace = PathBuf::from(env::var_os("SESSION_SCHEDULER_STATE_DIR").unwrap())
             .canonicalize()
             .unwrap();
-        let policy = workspace.join("test-access.json");
-        env::set_var("SESSION_SCHEDULER_ACCESS_FILE", &policy);
-        crate::access::index(&json!({"session_id":"one","workspace":workspace}));
-        std::fs::write(&policy, json!({"workspaces":[workspace]}).to_string()).unwrap();
-        events
-            .queue_question("two", "turn", "out_of_scope", false)
-            .unwrap();
+        let policy = workspace.join("environment.json");
+        env::set_var("SESSION_SCHEDULER_ENVIRONMENT_FILE", &policy);
+        std::fs::write(&policy, json!({"runtimeModeCeiling":"read-only"}).to_string()).unwrap();
         events
             .queue_question("one", "turn", "in_scope", false)
             .unwrap();
@@ -1282,7 +1274,7 @@ mod tests {
             .unwrap();
         std::fs::write(
             &policy,
-            json!({"workspaces":[workspace],"revoked":true}).to_string(),
+            json!({"revoked":true}).to_string(),
         )
         .unwrap();
         events.deliver_pending().unwrap();

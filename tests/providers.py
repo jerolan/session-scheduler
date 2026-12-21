@@ -38,11 +38,10 @@ class Providers(unittest.TestCase):
                 'SESSION_SCHEDULER_V2_URL': 'http://127.0.0.1:1/',
                 'SESSION_SCHEDULER_V2_PASSWORD': 'catalog-password-sentinel',
             }
-            policy = Path(root, 'access.json')
+            policy = Path(root, 'environment.json')
             if scoped:
-                env['SESSION_SCHEDULER_ACCESS_FILE'] = str(policy)
-                policy.write_text(json.dumps({'workspaces': [str(workspace)], 'start': True,
-                                              'continue': True, 'answer': True}))
+                env['SESSION_SCHEDULER_ENVIRONMENT_FILE'] = str(policy)
+                policy.write_text(json.dumps(dict(runtimeModeCeiling='supervised')))
             yield state, workspace, log, env, policy
 
     def success(self, call, tool, args):

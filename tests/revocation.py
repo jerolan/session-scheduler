@@ -17,6 +17,23 @@ class Revocation(unittest.TestCase):
     workspace_mcp = http_events.HttpEvents.workspace_mcp
     workspace_session = http_events.HttpEvents.workspace_session
 
+    def test_removal_keeps_completion_delivery_for_an_active_turn(self):
+        with self.granted_core() as (start, receiver, guard, _, subscription, workspace, state):
+            grant = 'a' * 64
+            guard.permitted.add(grant)
+            receiver.recovered.set()
+            with start() as (rpc, call):
+                sub = rpc('events/subscribe', dict(subscription, _schedulerGrant=grant))
+                error, ids = call('delegate', dict(workspace=str(workspace),prompt='hold_turn'))
+                self.assertFalse(error, ids)
+                http_events.register(state)
+                (workspace / 'release-turn').touch()
+                code, _, recipient, event, signed = receiver.attempts.get(timeout=5)
+                self.assertEqual((code, recipient, signed), (200, sub['id'], True))
+                self.assertEqual(event['data'], dict(ids, reason='end_turn'))
+                self.assertFalse(call('archive_session',ids)[0])
+                self.assertTrue(call('inspect_session',ids)[1]['archived'])
+
     def test_private_snapshot_correlates_only_the_exact_acknowledged_turn_after_restart(self):
         with self.granted_core() as (start, receiver, guard, request, subscription, workspace, _):
             grant, other = 'a' * 64, 'b' * 64
@@ -158,11 +175,11 @@ class Revocation(unittest.TestCase):
             state, workspace = root / 'state', root / 'workspace'
             state.mkdir(mode=0o700)
             workspace.mkdir()
-            policy = root / 'access.json'
-            policy.write_text(json.dumps({'workspaces': [str(workspace)], 'start': True, 'continue': True}))
+            policy = root / 'environment.json'
+            policy.write_text(json.dumps(dict(runtimeModeCeiling='supervised')))
             callback = f'http://127.0.0.1:{receiver.server_port}/callback'
             extra = {
-                'SESSION_SCHEDULER_ACCESS_FILE': str(policy),
+                'SESSION_SCHEDULER_ENVIRONMENT_FILE': str(policy),
                 'SESSION_SCHEDULER_CALLBACK_URL': callback,
                 'SESSION_SCHEDULER_TEST_LOOPBACK_CALLBACK': '1',
                 'SESSION_SCHEDULER_DELIVERY_PORT': str(guard.server_port),
@@ -215,10 +232,10 @@ class Revocation(unittest.TestCase):
         state, allowed, other = (root / name for name in ('state', 'allowed', 'other'))
         for path in (state, allowed, other):
             path.mkdir(mode=0o700)
-        policy = root / 'access.json'
+        policy = root / 'environment.json'
         callback = f'http://127.0.0.1:{receiver.server_port}/callback'
         extra = {
-            'SESSION_SCHEDULER_ACCESS_FILE': str(policy),
+            'SESSION_SCHEDULER_ENVIRONMENT_FILE': str(policy),
             'SESSION_SCHEDULER_CALLBACK_URL': callback,
             'SESSION_SCHEDULER_TEST_LOOPBACK_CALLBACK': '1',
         }
@@ -228,7 +245,8 @@ class Revocation(unittest.TestCase):
         }
 
         def grant(workspace):
-            policy.write_text(json.dumps(dict(workspaces=[str(workspace)], start=True)))
+            http_events.register(state, workspace)
+            policy.write_text(json.dumps(dict(runtimeModeCeiling='supervised')))
 
         def expect_delivery(status, sub, ids):
             actual, event_id, recipient, event, signed = receiver.attempts.get(timeout=5)
@@ -243,13 +261,12 @@ class Revocation(unittest.TestCase):
                 self.assertFalse(error, ids)
                 return ids
 
-            # Complete work outside the subscription's scope while it is active.
+            # Removing a workspace preserves its active turn and history.
             grant(other)
             outside = delegate(other, 'hold_turn')
             grant(allowed)
             sub = rpc('events/subscribe', subscription)
-            self.assertTrue(call('inspect_session', outside)[0])
-            (other / 'release-turn').touch()
+            self.assertFalse(call('inspect_session', outside)[0])
             held = delegate(allowed, 'hold_turn')
             pending = delegate(allowed, 'hello')
             before = self.workspace_session(call, pending, 'completed')
@@ -276,6 +293,7 @@ class Revocation(unittest.TestCase):
             with self.assertRaises(queue.Empty):
                 receiver.attempts.get(timeout=1.5)
             grant(other)
+            (other / 'release-turn').touch()
             self.workspace_session(call, outside, 'completed')
 
 

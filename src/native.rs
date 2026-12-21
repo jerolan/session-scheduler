@@ -13,10 +13,8 @@ fn denied(reason: &str) -> (Value, Option<Launch>) {
 }
 
 fn can_continue_codex(row: &Value) -> bool {
-    if row["codex_created"] == true {
-        return access::permits("follow_up", row);
-    }
-    access::released_session(row)
+    access::permits("follow_up", row)
+        && resolve_workspace(row).is_some_and(|path| access::registered(&path))
 }
 
 impl State {
@@ -24,7 +22,7 @@ impl State {
         let Some(prompt) = args["prompt"].as_str().filter(|s| !s.trim().is_empty()) else {
             return denied("invalid_prompt");
         };
-        let trust = self.workspace_trust.lock().unwrap();
+        let _admission = self.admission.lock().unwrap();
         let mut sessions = self.sessions.lock().unwrap();
         let previous = if follow {
             let Some(record) = args["session_id"].as_str().and_then(|id| sessions.get(id)) else {
@@ -43,10 +41,8 @@ impl State {
         let Some(workspace) = resolve_workspace(previous.as_ref().unwrap_or(args)) else {
             return denied("invalid_workspace");
         };
-        if !self.is_workspace_trusted(&trust.decisions, &workspace)
-            || (access::scoped() && !access::allows_workspace(&access::policy(), &workspace))
-        {
-            return denied("workspace_not_trusted");
+        if !access::registered(&workspace) {
+            return denied("workspace_not_registered");
         }
         let request = args["request_id"]
             .as_str()
@@ -62,6 +58,7 @@ impl State {
                         || prompt_for(record, &entry["turn_id"]) != Some(prompt)
                         || entry["follow"] != follow
                         || entry["model"] != args["options"]["model"]
+                        || entry["runtimeMode"] != args["runtimeMode"]
                         || (follow && record["session_id"] != args["session_id"])
                     {
                         return denied("request_conflict");
@@ -93,6 +90,7 @@ impl State {
         } else {
             json!({"session_id":Uuid::new_v4(),"agent":agent,"workspace":workspace,"messages":[],"requests":{},"native_adapter":true,"archived":false,"capabilities":provider.capabilities()})
         };
+        row["runtimeMode"] = args["runtimeMode"].clone();
         let local = if provider == Provider::Acp {
             drop(sessions);
             let ready = match local::Pending::prepare(&self.local_clients, &mut row, args, &workspace, follow) {
@@ -100,7 +98,7 @@ impl State {
                 Err(code) => return denied(code),
             };
             sessions = self.sessions.lock().unwrap();
-            if !access::permits(if follow { "follow_up" } else { "delegate" }, args) {
+            if !access::registered(&workspace) || !access::permits(if follow { "follow_up" } else { "delegate" }, args) {
                 return denied("access_denied");
             }
             if follow && sessions.get(row["session_id"].as_str().unwrap()) != previous.as_ref() {
@@ -118,18 +116,7 @@ impl State {
         // Reject a busy or unowned thread before reserving a turn or recording
         // a prompt. Keep the admission lock, but never block registry readers on IO.
         let prepared = if follow && agent == "codex" {
-            // A retry with the same key was handled above. A new native head
-            // cannot spend the operator's release of an earlier turn again.
-            if !can_continue_codex(&row)
-                || (row["codex_created"] != true
-                    && row["native_run_id"].is_string()
-                    && row["native_run_id"] != row["codex_handoff"])
-            {
-                return denied("attach_unavailable");
-            }
-            let Some(head) = row["native_run_id"]
-                .as_str()
-                .or_else(|| row["codex_handoff"].as_str())
+            let Some(head) = row["native_run_id"].as_str()
             else {
                 return denied("attach_unavailable");
             };
@@ -145,7 +132,7 @@ impl State {
                 Err(reason) => return denied(&reason),
             };
             sessions = self.sessions.lock().unwrap();
-            if sessions.get(&id) != Some(&row) {
+            if sessions.get(&id) != previous.as_ref() {
                 return denied("session_unavailable");
             }
             Some(Box::new(ready))
@@ -154,7 +141,7 @@ impl State {
         };
         let tid = Uuid::new_v4().to_string();
         if let Some(key) = request {
-            row["requests"][key] = json!({"turn_id":tid,"follow":follow});
+            row["requests"][key] = json!({"turn_id":tid,"follow":follow,"runtimeMode":args["runtimeMode"]});
             if let Some(model) = args["options"].get("model") {
                 row["requests"][key]["model"] = model.clone();
             }
@@ -275,7 +262,7 @@ pub(super) fn execute(
         let Some(session) = current["native_session_id"].as_str() else {
             break;
         };
-        if current["agent"] == "codex" && current["turn_id"] == tid && access::allows_session(&id) {
+        if current["agent"] == "codex" && current["turn_id"] == tid && access::active() {
             let Some(run) = current["native_run_id"].as_str() else {
                 break;
             };
@@ -284,7 +271,7 @@ pub(super) fn execute(
         }
         if current["turn_id"] != tid
             || current["native_message_id"] != format!("msg_{tid}")
-            || !access::allows_session(&id)
+            || !access::active()
         {
             break;
         }
@@ -437,7 +424,6 @@ impl State {
         };
         if !matches!(row["agent"].as_str(), Some("opencode" | "claude"))
             || row["native_adapter"] != true
-            || !access::scoped()
             || !access::permits("answer_question", args)
             || row["question"]["id"] != args["request_id"]
             || !args["request_id"].is_string()
@@ -493,11 +479,7 @@ pub(super) fn restore(state: &State) {
         let (Some(id), Some(tid)) = (row["session_id"].as_str(), row["turn_id"].as_str()) else {
             continue;
         };
-        if !access::allows_session(id)
-            || state
-                .session_workspace(&state.workspace_trust.lock().unwrap().decisions, &row)
-                .is_err()
-        {
+        if !access::active() {
             continue;
         }
         if row["question_event_pending"] == true {
@@ -515,7 +497,7 @@ pub(super) fn restore(state: &State) {
                 continue;
             }
         }
-        if !recoverable(&row, tid)
+        if state.session_workspace(&row).is_err() || !recoverable(&row, tid)
             || !matches!(
                 row["status"].as_str(),
                 Some("pending_confirmation" | "unknown")
@@ -542,7 +524,7 @@ fn recoverable(row: &Value, tid: &str) -> bool {
 impl State {
     pub(super) fn observe_native(&self, args: &Value) -> Value {
         let id = args["session_id"].as_str().unwrap_or_default();
-        let trust = self.workspace_trust.lock().unwrap();
+        let _admission = self.admission.lock().unwrap();
         let mut rows = self.sessions.lock().unwrap();
         let Some(row) = rows.get_mut(id) else {
             return result(json!("Session not found"), true);
@@ -553,7 +535,7 @@ impl State {
             Some("unknown" | "pending_confirmation")
         ) || !recoverable(row, &tid)
             || args.get("turn_id").is_some_and(|v| v != &tid)
-            || self.session_workspace(&trust.decisions, row).is_err()
+            || self.session_workspace(row).is_err()
         {
             return result(json!({"status":"recovery_unavailable"}), true);
         }

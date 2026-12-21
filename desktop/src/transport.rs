@@ -15,13 +15,12 @@ pub struct Transport {
     pub access: &'static str,
     pub subscription: &'static str,
     pub resource: Option<String>,
-    pub workspace:String,
-    pub scope:String,
+    pub workspaces: Vec<Value>,
     pub phase:String,
     pub route_failed: bool,
     pub consent:Option<String>,
     pub verified:bool,
-    pub receipt_changed:bool,
+    pub snapshot_changed:bool,
     pub authorized:bool,
     pub destination:Option<String>,
     managed:bool,
@@ -39,9 +38,11 @@ pub struct Transport {
 impl Transport {
     pub fn new(directory: PathBuf, port: u16, guard: u16, key: String) -> Self {
         let mut transport = Self {
-            workspace:String::new(),scope:String::new(),phase:"local".into(),
+            workspaces: fs::read(directory.join("state/workspaces.json")).ok()
+                .and_then(|data| serde_json::from_slice(&data).ok()).unwrap_or_default(),
+            phase:"local".into(),
             route_failed: false,
-            consent:None,verified:false,receipt_changed:false,authorized:false,destination:None,managed:false,
+            consent:None,verified:false,snapshot_changed:false,authorized:false,destination:None,managed:false,
             directory,
             port,
             guard,
@@ -58,27 +59,53 @@ impl Transport {
             cleanup_retry: Instant::now(),
             cleanup_deadline: Instant::now(),
         };
-        if let Some(policy)=fs::read(transport.directory.join("access.json")).ok()
+        if let Some(policy)=fs::read(transport.directory.join("environment.json")).ok()
             .and_then(|b|serde_json::from_slice::<Value>(&b).ok()) {
             transport.restore(&policy);
         }
         transport
     }
 
+    fn save_workspaces(&mut self, entries: Vec<Value>) -> Result<(), &'static str> {
+        let file = self.directory.join("state/workspaces.json");
+        let tmp = file.with_extension("new");
+        fs::write(&tmp, json!(entries).to_string()).and_then(|_| fs::rename(tmp,file))
+            .map_err(|_| "No se pudo guardar el registro de workspaces.")?;
+        self.workspaces = entries;
+        Ok(())
+    }
+
+    pub fn add_workspace(&mut self, name: &str, folder: &str) -> Result<(), &'static str> {
+        let path = PathBuf::from(folder.trim());
+        let name = name.trim();
+        if name.is_empty() || !path.is_absolute() || !path.is_dir() {
+            return Err("Indica un nombre y la ruta absoluta de una carpeta existente.");
+        }
+        let path = path.canonicalize().map_err(|_| "No se pudo abrir la carpeta.")?;
+        if self.workspaces.iter().any(|entry| entry["path"] == json!(path)) {
+            return Err("La carpeta ya está registrada.");
+        }
+        let mut entries = self.workspaces.clone();
+        entries.push(json!({"name":name,"path":path}));
+        self.save_workspaces(entries)
+    }
+
+    pub fn remove_workspace(&mut self, index: usize) -> Result<(), &'static str> {
+        let mut entries = self.workspaces.clone();
+        if index >= entries.len() { return Err("El workspace ya no está registrado."); }
+        entries.remove(index);
+        self.save_workspaces(entries)
+    }
+
     fn save_policy(&self, policy: &Value) -> std::io::Result<()> {
-        let file = self.directory.join("access.json");
-        let tmp = self.directory.join("access.json.new");
+        let file = self.directory.join("environment.json");
+        let tmp = self.directory.join("environment.json.new");
         fs::write(&tmp, serde_json::to_vec(policy)?)?;
         fs::rename(tmp, file)
     }
 
     pub fn publish(&mut self, input: Value) {
         if !self.mode.is_empty() { return; }
-        let workspace = PathBuf::from(input["workspace"].as_str().unwrap_or_default());
-        if !workspace.is_absolute() || !workspace.is_dir() {
-            self.notice = Some("Selecciona una carpeta local existente con ruta absoluta.");
-            return;
-        }
         let mode = input["mode"].as_str().unwrap_or_default();
         let Ok(random) = getrandom::u64().and_then(|hi| getrandom::u64().map(|lo| ((hi as u128)<<64) | lo as u128)) else { self.notice = Some("No se pudo crear la conexión."); return };
         let mut config = json!({"mode":mode,"nativeOpenCode":input["nativeOpenCode"]==true,"generation":format!("{random:032x}")});
@@ -108,8 +135,12 @@ impl Transport {
                 config["platformWorkspace"]=json!(name);
             }
         } else if mode != "open" { return; }
-        let policy = json!({"workspaces":[workspace],"connection":config,
-            "start":input["start"]==true,"continue":input["continue"]==true,"answer":input["answer"]==true});
+        let mut policy = json!({"connection":config});
+        if mode == "secure" {
+            let ceiling = input["runtimeModeCeiling"].as_str().unwrap_or("read-only");
+            if !LEVELS.iter().any(|(value,_)| *value == ceiling) { return; }
+            policy["runtimeModeCeiling"] = json!(ceiling);
+        }
         if self.save_policy(&policy).is_err() {
             self.notice=Some("No se guardó el alcance. No se publicó nada."); return;
         }
@@ -141,13 +172,6 @@ impl Transport {
         self.mode=match config["mode"].as_str() {
             Some("open")=>"open",Some("https")=>"https",Some("secure")=>"secure",_=>return,
         };
-        self.workspace=policy["workspaces"][0].as_str().unwrap_or_default().into();
-        let mut rights=vec!["leer"];
-        for (key,name) in [("start","iniciar"),("continue","continuar"),("answer","responder")] {
-            if policy[key]==true {rights.push(name)}
-        }
-        self.scope=rights.join(", ");
-        if let Some(name)=config["platformWorkspace"].as_str() { self.scope.push_str(&format!(" · Platform: {name}")); }
         self.destination=config["port"].as_u64().map(|p|format!("http://127.0.0.1:{p}/mcp"));
         self.resource=config["resource"].as_str().map(String::from);
         self.subscription="Sin comprobar en esta apertura";
@@ -189,7 +213,6 @@ impl Transport {
         }
         self.stop();
         self.managed=false;
-        self.workspace.clear(); self.scope.clear();
         self.resource=None; self.destination=None; self.consent=None;
         self.authorized=false; self.verified=false;
         self.route_failed = false;
@@ -223,13 +246,16 @@ impl Transport {
     }
 
     fn control(&mut self, action:&str, handle:&str) {
+        self.send_control(action,handle,None);
+    }
+    fn send_control(&mut self, action:&str, handle:&str, ceiling:Option<&str>) {
         if self.phase == "cleanup_pending" { return; }
-        let msg=json!({"action":action,"handle":handle});
+        let msg=json!({"action":action,"handle":handle,"runtimeModeCeiling":ceiling});
         if !self.process.as_mut().and_then(|p|p.stdin.as_mut()).is_some_and(|pipe|writeln!(pipe,"{msg}").is_ok()) {
             self.notice=Some("No hay conexión con el transporte. Actualiza y reintenta.");
         }
     }
-    pub fn approve(&mut self, handle:&str) { self.control("approve",handle); }
+    pub fn approve(&mut self, handle:&str, ceiling:&str) { self.send_control("approve",handle,Some(ceiling)); }
     pub fn deny(&mut self, handle:&str) { self.control("deny",handle); }
     pub fn copy_bearer(&mut self) { if self.mode=="secure" { self.control("copy",""); } }
 
@@ -364,7 +390,7 @@ impl Transport {
         if let Some(events) = &self.events {
             for event in events.try_iter() {
                 match event.as_str() {
-                    "authorized" => {self.authorized=true; self.phase="verify".into(); self.consent=None; self.access="Autorizado · falta comprobar lectura";}
+                    "authorized" => {self.snapshot_changed=true; self.authorized=true; self.phase="verify".into(); self.consent=None; self.access="Autorizado · falta comprobar lectura";}
                     "read_verified" => {self.authorized=true;self.verified=true;self.phase="manage".into();self.access="Lectura MCP comprobada";}
                     "verified" => {self.route_failed=false;self.tunnel="HTTPS verificado";self.notice=None;self.phase = self.ready_phase();}
                     "tls_failed"|"auth_failed"|"wrong_ingress"|"unreachable"|"identity_missing" => {
@@ -377,7 +403,7 @@ impl Transport {
                             _=>"Dot necesita una URL HTTPS pública y alcanzable.",
                         });
                     }
-                    "revoked" => {self.authorized=false;self.verified=false;self.phase="authorize".into(); self.access="Autorización revocada"; self.consent=None;}
+                    "revoked" => {self.snapshot_changed=true; self.authorized=false;self.verified=false;self.phase="authorize".into(); self.access="Autorización revocada"; self.consent=None;}
                     "copied" => self.notice=Some("Credencial copiada. Pégala solo en ChatGPT y limpia el portapapeles."),
                     "control_failed"=>self.notice=Some("La solicitud ya no está disponible. Actualiza la conexión."),
                     "consent_closed"=>self.consent=None,
@@ -412,7 +438,7 @@ impl Transport {
                     "unavailable" => self.access = "Revisa el proveedor de autorización",
                     "acknowledged" => {
                         self.subscription = "Dot confirmó la recepción de un aviso";
-                        self.receipt_changed = true;
+                        self.snapshot_changed = true;
                     }
                     "subscribed" => {
                         self.subscription = "Última suscripción aceptada · challenge confirmado"
@@ -463,18 +489,48 @@ mod tests {
     }
 
     #[test]
+    fn registry_survives_restart_and_removal() {
+        let mut app = test_transport();
+        let root = app.directory.clone();
+        fs::create_dir_all(root.join("state")).unwrap();
+        app.add_workspace("First",root.to_str().unwrap()).unwrap();
+        app.add_workspace("Second",root.join("state").to_str().unwrap()).unwrap();
+        let mut next = Transport::new(root.clone(),0,0,String::new());
+        assert_eq!(next.workspaces.len(),2);
+        next.remove_workspace(0).unwrap();
+        let last = Transport::new(root.clone(),0,0,String::new());
+        assert_eq!(last.workspaces[0]["name"],"Second");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn secure_bearer_has_read_only_ceiling_unless_selected() {
+        for selected in [None,Some("full-access")] {
+            let mut app = test_transport();
+            let root = app.directory.clone();
+            fs::create_dir(&root).unwrap();
+            let mut input = json!({"mode":"secure","platformWorkspace":"Trial","readyPort":49212});
+            if let Some(value) = selected { input["runtimeModeCeiling"] = json!(value); }
+            app.publish(input);
+            let policy: Value = serde_json::from_slice(&fs::read(root.join("environment.json")).unwrap()).unwrap();
+            assert_eq!(policy["runtimeModeCeiling"],selected.unwrap_or("read-only"));
+            drop(app);
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
     fn local_by_default_and_revocation_survives_restart() {
         let mut app = test_transport();
         let root = app.directory.clone();
         fs::create_dir(&root).unwrap();
         assert_eq!(app.mode, "");
-        assert!(!root.join("access.json").exists());
-        app.publish(serde_json::json!({"mode":"https","resource":"https://secret@host.example/mcp","workspace":root}));
-        assert!(!root.join("access.json").exists());
-        app.publish(serde_json::json!({"mode":"https","resource":"https://host.example/mcp","workspace":root,"start":true}));
-        let policy = || serde_json::from_slice::<serde_json::Value>(&fs::read(root.join("access.json")).unwrap()).unwrap();
-        assert_eq!(policy()["start"], true);
-        assert_eq!(policy()["answer"], false);
+        assert!(!root.join("environment.json").exists());
+        app.publish(serde_json::json!({"mode":"https","resource":"https://secret@host.example/mcp"}));
+        assert!(!root.join("environment.json").exists());
+        app.publish(serde_json::json!({"mode":"https","resource":"https://host.example/mcp"}));
+        let policy = || serde_json::from_slice::<serde_json::Value>(&fs::read(root.join("environment.json")).unwrap()).unwrap();
+        assert!(policy().get("runtimeModeCeiling").is_none());
         assert_eq!(app.destination.as_deref(),Some("http://127.0.0.1:49211/mcp"));
         let generation=policy()["connection"]["generation"].clone();
         app.revoke();
@@ -487,7 +543,7 @@ mod tests {
         assert!(next.resource.is_none());
         assert!(!next.authorized);
         assert_eq!(next.phase, "cleanup_pending");
-        next.publish(json!({"mode":"open","workspace":root}));
+        next.publish(json!({"mode":"open"}));
         assert_eq!(policy()["cleanup"]["generation"], generation);
         next.stop();
         let (tx,rx) = mpsc::channel();
@@ -543,6 +599,18 @@ mod tests {
     }
 
     #[test]
+    fn oauth_changes_refresh_the_displayed_level_including_reauthorization() {
+        let mut app = test_transport();
+        let (tx,rx) = mpsc::channel();
+        app.events = Some(rx);
+        for event in ["authorized", "authorized", "revoked"] {
+            tx.send(event.to_string()).unwrap();
+            app.refresh();
+            assert!(std::mem::take(&mut app.snapshot_changed),"{event}");
+        }
+    }
+
+    #[test]
     fn authorized_route_recovers_after_failure() {
         for event in ["connected", "verified"] {
             let mut transport = test_transport();
@@ -584,3 +652,8 @@ mod tests {
         );
     }
 }
+
+pub const LEVELS: [(&str,&str);5] = [
+    ("read-only", "Read-only"), ("supervised", "Supervised"),
+    ("auto-accept-edits", "Auto-accept edits"), ("auto", "Auto"), ("full-access", "Full access"),
+];

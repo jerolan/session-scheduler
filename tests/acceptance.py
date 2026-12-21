@@ -9,8 +9,14 @@ class Acceptance(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.p = None
 
-    def start_scheduler(self, *, opencode_command=None):
-        env = dict(os.environ, SESSION_SCHEDULER_WORKSPACES=self.tmp.name, SESSION_SCHEDULER_ACP_COMMAND=FIXTURE, SESSION_SCHEDULER_BEARER_TOKEN='secret', SESSION_SCHEDULER_CALLBACK_URL='secret', SESSION_SCHEDULER_ACCOUNT='secret', SESSION_SCHEDULER_STATE_DIR='secret')
+    def start_scheduler(self, *, opencode_command=None, local_default=False):
+        env = dict(os.environ, SESSION_SCHEDULER_RUNTIME_MODE_CEILING='supervised', SESSION_SCHEDULER_ACP_COMMAND=FIXTURE, SESSION_SCHEDULER_BEARER_TOKEN='secret', SESSION_SCHEDULER_CALLBACK_URL='secret', SESSION_SCHEDULER_ACCOUNT='secret', SESSION_SCHEDULER_STATE_DIR=self.tmp.name)
+        Path(self.tmp.name,'workspaces.json').write_text(json.dumps([dict(name='local',path=self.tmp.name)]))
+        if local_default:
+            env.pop('SESSION_SCHEDULER_RUNTIME_MODE_CEILING')
+            route = Path(self.tmp.name, 'environment.json')
+            route.write_text(json.dumps(dict(runtimeModeCeiling='full-access')))
+            env['SESSION_SCHEDULER_ENVIRONMENT_FILE'] = str(route)
         if opencode_command is None:
             env.pop('SESSION_SCHEDULER_OPENCODE_COMMAND', None)
         else:
@@ -28,6 +34,7 @@ class Acceptance(unittest.TestCase):
     def call(self, name, args):
         if self.p is None:
             self.start_scheduler()
+        if name in ('delegate','follow_up'): args = dict(args,runtimeMode='supervised')
         self.n += 1
         self.p.stdin.write(json.dumps({'jsonrpc':'2.0','id':self.n,'method':'tools/call','params':{'name':name,'arguments':args}})+'\n'); self.p.stdin.flush()
         response = json.loads(self.p.stdout.readline())
@@ -39,6 +46,8 @@ class Acceptance(unittest.TestCase):
             deadline = time.monotonic() + 3
             while not Path(self.tmp.name, 'prompt-ready').exists() and time.monotonic() < deadline: time.sleep(.01)
             Path(self.tmp.name, 'prompt-ready').unlink()
+            if prompt == 'race_cancel':
+                Path(self.tmp.name, 'workspaces.json').write_text('[]')
             self.assertTrue(any(s['session_id'] == args['session_id'] for s in json.loads(self.call('list_sessions', {})['content'][0]['text'])))
             self.assertTrue(self.call('cancel_turn', {**args, 'turn_id':'wrong'})['isError'])
             self.assertTrue(self.call('archive_session', {'session_id':args['session_id']})['isError'])
@@ -323,14 +332,19 @@ class Acceptance(unittest.TestCase):
             time.sleep(.05)
         self.fail(f'expected {expected}, got {record["status"]}')
 
-    def test_stdio_cannot_change_workspace_trust(self):
+    def test_stdio_defaults_to_read_only_even_with_a_dot_grant(self):
+        self.start_scheduler(local_default=True)
+        registry = json.loads(self.call('list_workspaces', {})['content'][0]['text'])
+        self.assertEqual(registry, [dict(name='local',path=self.tmp.name)])
+        response = self.call('delegate', dict(workspace=self.tmp.name,prompt='blocked'))
+        self.assertEqual(json.loads(response['content'][0]['text']), {'status':'read_only'})
+
+    def test_stdio_requires_registered_workspace(self):
         workspace = Path(self.tmp.name, 'new-project'); workspace.mkdir()
         self.assertTrue(self.call('delegate', {'workspace':str(workspace), 'prompt':'hello'})['isError'])
-        self.assertTrue(self.call('approve_workspace', {'attempt_id':'anything'})['isError'])
-        self.assertTrue(self.call('revoke_workspace', {'workspace': self.tmp.name})['isError'])
         self.assertEqual(json.loads(self.call('list_sessions', {})['content'][0]['text']), [])
 
-    def test_rejects_workspace_outside_allowlist(self):
+    def test_rejects_workspace_outside_registry(self):
         result = self.call('delegate', {'workspace':'/', 'prompt':'hello'})
         self.assertTrue(result['isError'])
         sessions = self.call('list_sessions', {})

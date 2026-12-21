@@ -13,14 +13,12 @@ assert.ok(process.argv[2] && process.argv[3] && (!fixture || process.argv[4]))
 const root=await mkdtemp(join(tmpdir(),'scheduler31-claude-'))
 const workspace=join(root,'workspace')
 await mkdir(workspace)
-const grant=join(root,'access.json')
-const permissions=answer=>writeFile(grant,JSON.stringify({workspaces:[workspace],start:true,continue:true,answer}))
-await permissions(false)
+await writeFile(join(root,'workspaces.json'),JSON.stringify([{name:'Trial',path:workspace}]))
 const cli=resolve(process.argv[fixture?4:3])
 const env={PATH:process.env.PATH,SystemRoot:process.env.SystemRoot,COMSPEC:process.env.COMSPEC,
   HOME:root,USERPROFILE:root,APPDATA:root,LOCALAPPDATA:root,TEMP:root,TMP:root,TMPDIR:root,
   CLAUDE_CONFIG_DIR:root,CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1',
-  SESSION_SCHEDULER_CLAUDE_COMMAND:cli,SESSION_SCHEDULER_ACCESS_FILE:grant,SESSION_SCHEDULER_WORKSPACES:workspace}
+  SESSION_SCHEDULER_CLAUDE_COMMAND:cli,SESSION_SCHEDULER_RUNTIME_MODE_CEILING:'supervised',SESSION_SCHEDULER_STATE_DIR:root}
 if(fixture)env.FIXTURE_NODE=process.execPath
 if(login){
   assert.ok(!fixture)
@@ -51,7 +49,7 @@ async function wait(ids,check){
   throw Error('Timed out')
 }
 try{
-  const ids=await call('delegate',{workspace,agent:'claude',prompt:'Use AskUserQuestion exactly once. Set question to Color? and offer Blue and Red, single selection. After the answer reply with the chosen label only.',request_id:'trial'})
+  const ids=await call('delegate',{runtimeMode:'supervised',workspace,agent:'claude',prompt:'Use AskUserQuestion exactly once. Set question to Color? and offer Blue and Red, single selection. After the answer reply with the chosen label only.',request_id:'trial'})
   if(!fixture){
     const row=await wait(ids,r=>['completed','failed','unknown'].includes(r.status)||r.question)
     console.log({root,...ids,native:row.native_session_id,status:row.status,reason:row.unavailable_reason,question:row.question?.id})
@@ -61,7 +59,6 @@ try{
     assert.equal(field.key,'Color?')
     assert.equal(field.multiSelect,false)
     assert.deepEqual(field.options.map(o=>o.label).sort(),['Blue','Red'])
-    await permissions(true)
     await call('answer_question',{...ids,request_id:row.question.id,answer:{'Color?':'Blue'}})
     const done=await wait(ids,r=>r.status==='completed')
     assert.equal(done.native_session_id,row.native_session_id)
@@ -75,8 +72,6 @@ try{
     assert.equal(row.question.questions[0].key,'Color?')
     assert.equal(row.capabilities.answer,true)
     const reply={...ids,request_id:row.question.id,answer:{'Color?':'Blue'}}
-    await call('answer_question',reply,true)
-    await permissions(true)
     for(const bad of [{turn_id:undefined},{request_id:'toolu_bash'},{turn_id:'other'},{session_id:'elsewhere'},{answer:{'Color?':'Green'}},{answer:{'Color?':'Blue',allow:true}}])
       await call('answer_question',{...reply,...bad},true)
     await call('answer_question',reply)
@@ -87,7 +82,7 @@ try{
     assert.equal(done.question.answered_by,'Dot')
     assert.equal(done.result,'Blue')
     assert.deepEqual(done.messages.map(m=>m.author),['Dot','Agent','Dot','Agent'])
-    const next=await call('follow_up',{session_id:ids.session_id,prompt:'continue',request_id:'follow'})
+    const next=await call('follow_up',{runtimeMode:'supervised',session_id:ids.session_id,prompt:'continue',request_id:'follow'})
     const continued=await wait(next,r=>r.question?.status==='pending')
     assert.equal(continued.native_session_id,row.native_session_id)
     assert.notEqual(next.turn_id,ids.turn_id)

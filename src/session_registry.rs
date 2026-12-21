@@ -39,7 +39,6 @@ impl SessionGuard<'_> {
     }
     pub(crate) fn insert(&mut self, id: String, mut record: Value) -> Option<Value> {
         self.remember(&id);
-        crate::access::index(&record);
         if record.get("created_at").is_none_or(Value::is_null) {
             // Keep the first creation time when a caller replaces the record wholesale.
             record["created_at"] = self
@@ -174,7 +173,7 @@ fn registry_metadata(record: &Value) -> Value {
             "protocol_version",
             "version",
             "models",
-            "codex_handoff",
+            "runtimeMode",
             "codex_created",
             "native_cursor",
             "native_message_id",

@@ -58,7 +58,7 @@ fn key() -> Result<String, &'static str> {
 fn running_opencode(root: &std::path::Path, core: &mut Command) {
     use std::os::windows::process::CommandExt;
     if env::var_os("SCHEDULER_DESKTOP_V2_URL").is_some() || env::var_os("SCHEDULER_DESKTOP_V2_PASSWORD").is_some() { return; }
-    let Some(policy) = fs::read(root.join("access.json")).ok()
+    let Some(policy) = fs::read(root.join("environment.json")).ok()
         .and_then(|data| serde_json::from_slice::<serde_json::Value>(&data).ok()) else { return };
     if policy["revoked"] == true || policy["connection"]["nativeOpenCode"] != true {return;}
     // An unavailable native service must not silently switch to the legacy CLI.
@@ -124,7 +124,7 @@ impl Local {
             )
             .env("SESSION_SCHEDULER_LOCAL_READ_TOKEN", &reader)
             .env("SESSION_SCHEDULER_LOCAL_READ_PORT", read_port.to_string())
-            .env("SESSION_SCHEDULER_ACCESS_FILE", root.join("access.json"))
+            .env("SESSION_SCHEDULER_ENVIRONMENT_FILE", root.join("environment.json"))
             .env("SESSION_SCHEDULER_STATE_DIR", root.join("state"))
             .env("SESSION_SCHEDULER_ACCOUNT", "desktop")
             .env("SESSION_SCHEDULER_PARENT_PIPE", "1")

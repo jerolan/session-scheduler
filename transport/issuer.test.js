@@ -124,7 +124,7 @@ test('requires local approval and confirmation in the matching browser before th
   const status = cookie => f.form('/oauth/authorize', {handle, status:'only'}, {cookie,origin})
   assert.equal((await status(other.cookie)).status,400)
   assert.deepEqual(await (await status(cookie)).json(),{ready:false})
-  assert.equal(await f.issuer().approve(handle), true)
+  assert.equal(await f.issuer().approve(handle, 'auto-accept-edits'), true)
   assert.deepEqual(await (await status(cookie)).json(),{ready:true})
   assert.equal((await f.confirm(handle, other.cookie)).status, 400)
   assert.equal((await f.confirm(handle, cookie, 'https://other.example')).status, 400)
@@ -147,7 +147,7 @@ test('requires local approval and confirmation in the matching browser before th
 
 async function authorizedCode(f, client) {
   const {handle, cookie} = await consent(f, client)
-  assert.equal(await f.issuer().approve(handle), true)
+  assert.equal(await f.issuer().approve(handle, 'auto-accept-edits'), true)
   const response = await f.confirm(handle, cookie)
   return new URL(response.headers.get('location')).searchParams.get('code')
 }
@@ -182,6 +182,7 @@ test('exchanges a PKCE code once for ingress-compatible claims bound to the clie
   const tokens = await responses.find(r => r.ok).json()
   assert.equal(tokens.token_type, 'Bearer')
   const claims = await f.issuer().introspect(tokens.access_token)
+  assert.equal(claims.runtimeModeCeiling, 'auto-accept-edits')
   assert.equal(authorized(claims, f.config), true)
   assert.ok(claims.grant_id)
   assert.equal((await f.issuer().introspect(tokens.refresh_token)).active, false)
@@ -206,6 +207,7 @@ test('rotates refresh tokens across restarts and revokes their grant on replay',
   assert.equal(response.status, 200)
   const rotated = await response.json()
   assert.notEqual(rotated.refresh_token, tokens.refresh_token)
+  assert.equal((await f.issuer().introspect(rotated.access_token)).runtimeModeCeiling, 'auto-accept-edits')
   assert.equal((await f.issuer().introspect(rotated.access_token)).grant_id, grant)
   await f.restart()
   assert.equal((await f.form('/oauth/token', refresh)).status, 400)

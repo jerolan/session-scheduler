@@ -41,6 +41,10 @@ class RecoveringReceiver(Receiver):
             self.server.attempts.put((status, event_id, self.headers['X-MCP-Subscription-Id'], payload, signed))
 
 
+def register(state, *paths):
+    Path(state, 'workspaces.json').write_text(json.dumps([
+        dict(name=Path(path).name, path=str(Path(path).resolve())) for path in paths]))
+
 class HttpEvents(unittest.TestCase):
     def test_import_native_session_is_scoped_durable_and_nonexecuting(self):
         with tempfile.TemporaryDirectory() as root:
@@ -104,9 +108,9 @@ class HttpEvents(unittest.TestCase):
                 self.assertIsNone(record['stop_reason'])
                 self.assertEqual(record['history'], [])
                 self.assertFalse((project / 'reconciliation-prompts').exists())
-                call('revoke_workspace', {'workspace': str(project)})
+                register(state)
                 self.assertEqual(call('import_session', args),
-                                 (True, {'status': 'workspace_not_trusted', 'workspace': str(project)}))
+                                 (True, {'status': 'workspace_not_registered', 'workspace': str(project)}))
 
     def test_import_requires_matching_workspace_and_handles_listing_pages(self):
         with tempfile.TemporaryDirectory() as root:
@@ -357,44 +361,8 @@ for line in sys.stdin:
                 self.assertFalse(error, newest)
                 continued = self.workspace_session(call, newest, 'completed')
                 self.assertEqual(continued['acp_session_id'], before['acp_session_id'])
-                self.assertEqual(call('revoke_workspace', {'workspace': str(project)})[1]['status'], 'revoked')
-                self.assertEqual(call('follow_up', follow)[1]['status'], 'workspace_not_trusted')
-
-    def test_workspace_approval_is_exact_idempotent_and_persistent(self):
-        with tempfile.TemporaryDirectory() as root:
-            state = Path(root, 'state'); state.mkdir(mode=0o700)
-            configured = Path(root, 'configured'); configured.mkdir()
-            workspace = Path(root, 'project'); workspace.mkdir()
-            other = Path(root, 'other'); other.mkdir()
-            link = Path(root, 'link'); link.symlink_to(workspace, target_is_directory=True)
-            with self.workspace_mcp(state, configured) as (_, call):
-                error, pending = call('delegate', {'workspace':str(link), 'prompt':'hello'})
-                self.assertFalse(error); self.assertEqual(pending['status'], 'approval_required')
-                self.assertEqual(pending['workspace'], str(workspace.resolve()))
-                self.assertEqual(call('list_sessions', {}), (False, []))
-                link.unlink(); link.symlink_to(other, target_is_directory=True)
-                self.assertTrue(call('approve_workspace', {'attempt_id':pending['attempt_id']})[0])
-                self.assertEqual(call('list_sessions', {}), (False, []))
-                link.unlink(); link.symlink_to(workspace, target_is_directory=True)
-                responses = []
-                def approve(): responses.append(call('approve_workspace', {'attempt_id':pending['attempt_id']}))
-                threads = [threading.Thread(target=approve) for _ in range(8)]
-                for thread in threads: thread.start()
-                for thread in threads: thread.join()
-                self.assertEqual(len(responses), 8); self.assertTrue(all(r == responses[0] for r in responses))
-                self.assertFalse(responses[0][0]); self.assertIn('session_id', responses[0][1])
-                self.assertEqual(len(call('list_sessions', {})[1]), 1)
-                ids = responses[0][1]
-                session = self.workspace_session(call, ids, 'completed')
-                self.assertEqual(session['workspace'], str(workspace.resolve()))
-                self.assertEqual(session['history'][0], {'role':'user', 'text':'hello'})
-                self.assertEqual(session['result'], 'fixture result')
-                self.assertEqual(call('delegate', {'workspace':str(other), 'prompt':'hello'})[1]['status'], 'approval_required')
-                self.assertEqual(call('delegate', {'workspace':str(Path(root, 'missing')), 'prompt':'hello'})[1]['status'], 'invalid_workspace')
-
-            with self.workspace_mcp(state, '') as (_, call):
-                self.assertIn('session_id', call('delegate', {'workspace':str(link), 'prompt':'hello'})[1])
-                self.assertEqual(call('delegate', {'workspace':str(configured), 'prompt':'hello'})[1]['status'], 'approval_required')
+                register(state)
+                self.assertEqual(call('follow_up', follow)[1]['status'], 'workspace_not_registered')
 
     @contextmanager
     def workspace_mcp(self, state, configured, adapter=FIXTURE, read_port=None, extra=None):
@@ -405,10 +373,11 @@ for line in sys.stdin:
                    SESSION_SCHEDULER_BEARER_TOKEN='test-token',
                    SESSION_SCHEDULER_ACCOUNT='test-account',
                    SESSION_SCHEDULER_STATE_DIR=str(state),
-                   SESSION_SCHEDULER_WORKSPACES=str(configured),
+                   SESSION_SCHEDULER_RUNTIME_MODE_CEILING='supervised',
                    SESSION_SCHEDULER_ACP_COMMAND=str(adapter),
                    SESSION_SCHEDULER_OPENCODE_COMMAND=str(adapter))
 
+        if configured: register(state, *str(configured).split(os.pathsep))
         env.update(extra or {})
         if read_port:
             env.update(SESSION_SCHEDULER_LOCAL_READ_PORT=str(read_port),
@@ -431,6 +400,8 @@ for line in sys.stdin:
                 conn.close()
 
         def call(name, arguments):
+            if name in ('delegate','follow_up') and not getattr(self, 'raw_modes', False):
+                arguments = dict({'runtimeMode':'supervised'}, **arguments)
             result = rpc('tools/call', {'name': name, 'arguments': arguments})
             return result['isError'], json.loads(result['content'][0]['text'])
 
@@ -523,113 +494,6 @@ for line in sys.stdin:
             self.assertLess(time.monotonic(), deadline, f'expected {status}, got {session["status"]}')
             time.sleep(.02)
 
-    def test_workspace_revocation_preserves_the_active_turn_and_requires_fresh_approval(self):
-        with tempfile.TemporaryDirectory() as root:
-            state = Path(root, 'state')
-            state.mkdir(mode=0o700)
-            project = Path(root, 'project')
-            project.mkdir()
-            other = project / 'other'
-            other.mkdir()
-            alias = Path(root, 'alias')
-            alias.symlink_to(project, target_is_directory=True)
-
-            with self.workspace_mcp(state, other) as (rpc, call):
-                args = {'workspace': str(project), 'prompt': 'hold_turn'}
-                error, pending = call('delegate', args)
-                self.assertFalse(error)
-                stale = call('delegate', args)[1]
-                original = {'attempt_id': pending['attempt_id']}
-                error, ids = call('approve_workspace', original)
-                self.assertFalse(error)
-                deadline = time.monotonic() + 5
-                while not (project / 'prompt-ready').exists():
-                    self.assertLess(time.monotonic(), deadline, 'fixture never received the turn')
-                    time.sleep(.02)
-
-                self.assertIn('revoke_workspace', [tool['name'] for tool in rpc('tools/list', {})['tools']])
-                revoke = {'workspace': str(alias)}
-                rpc('tools/call', {'name': 'revoke_workspace', 'arguments': revoke}, authenticated=False)
-                self.assertEqual(call('revoke_workspace', revoke),
-                                 (False, {'status': 'revoked', 'workspace': str(project)}))
-                self.workspace_session(call, ids, 'running')
-                self.assertEqual(call('approve_workspace', original), (False, ids))
-                self.assertTrue(call('approve_workspace', {'attempt_id': stale['attempt_id']})[0])
-
-                (project / 'release-turn').touch()
-                completed = self.workspace_session(call, ids, 'completed')
-                self.assertEqual(completed['result'], 'fixture result')
-                self.assertEqual(call('follow_up', {**ids, 'prompt': 'recall'}),
-                                 (True, {'status': 'workspace_not_trusted', 'workspace': str(project)}))
-                self.assertEqual(call('inspect_session', ids), (False, completed))
-                self.assertEqual(len(call('list_sessions', {})[1]), 1)
-
-                self.assertIn('session_id', call('delegate', {'workspace': str(other), 'prompt': 'hello'})[1])
-                error, pending = call('delegate', dict(args, prompt='hello'))
-                self.assertFalse(error)
-                self.assertEqual(pending['status'], 'approval_required')
-                approval = {'attempt_id': pending['attempt_id']}
-                error, approved = call('approve_workspace', approval)
-                self.assertFalse(error)
-                self.assertEqual(call('approve_workspace', approval), (False, approved))
-                self.assertEqual(len(call('list_sessions', {})[1]), 3)
-
-                error, continued = call('follow_up', {**ids, 'prompt': 'recall'})
-                self.assertFalse(error)
-                self.assertEqual(continued['session_id'], ids['session_id'])
-                self.assertNotEqual(continued['turn_id'], ids['turn_id'])
-                self.workspace_session(call, continued, 'completed')
-
-    def test_revocation_blocks_reconnect_and_overrides_configured_trust_after_restart(self):
-        with tempfile.TemporaryDirectory() as root:
-            state = Path(root, 'state')
-            state.mkdir(mode=0o700)
-            project = Path(root, 'configured')
-            project.mkdir()
-            legacy = Path(root, 'legacy')
-            legacy.mkdir()
-            trust_file = state / 'trusted-workspaces.json'
-            trust_file.write_text(json.dumps([str(legacy)]))
-            trust_file.chmod(0o600)
-
-            args = {'workspace': str(project), 'prompt': 'recover_manual'}
-            revoke = {'workspace': str(project)}
-            revoked = (False, {'status': 'revoked', **revoke})
-            with self.workspace_mcp(state, project) as (_, call):
-                self.assertIn('session_id', call('delegate', {'workspace': str(legacy), 'prompt': 'hello'})[1])
-                error, ids = call('delegate', args)
-                self.assertFalse(error)
-                history = self.workspace_session(call, ids, 'unknown')
-                self.assertEqual(call('revoke_workspace', revoke), revoked)
-                self.assertEqual(call('revoke_workspace', revoke), revoked)
-                (project / 'outcome-ready').touch()
-
-                self.assertEqual(call('reconnect_session', ids),
-                                 (True, {'status': 'workspace_not_trusted', **revoke}))
-                self.assertEqual(call('inspect_session', ids), (False, history))
-
-                error, pending = call('delegate', dict(args, prompt='hello'))
-                self.assertFalse(error)
-                self.assertEqual(pending['status'], 'approval_required')
-                error, _ = call('approve_workspace', {'attempt_id': pending['attempt_id']})
-                self.assertFalse(error)
-                self.assertEqual(call('reconnect_session', ids), (False, {**ids, 'status': 'recovering'}))
-                recovered = self.workspace_session(call, ids, 'completed')
-                self.assertEqual(recovered['stop_reason'], 'end_turn')
-                self.assertEqual(call('revoke_workspace', revoke), revoked)
-
-            with self.workspace_mcp(state, project) as (_, call):
-                error, pending = call('delegate', dict(args, prompt='hello'))
-                self.assertFalse(error)
-                self.assertEqual(pending['status'], 'approval_required')
-                self.assertIn(ids['session_id'], [item['session_id'] for item in call('list_sessions', {})[1]])
-                self.assertIn('session_id', call('delegate', {'workspace': str(legacy), 'prompt': 'hello'})[1])
-                error, _ = call('approve_workspace', {'attempt_id': pending['attempt_id']})
-                self.assertFalse(error)
-
-            with self.workspace_mcp(state, '') as (_, call):
-                self.assertIn('session_id', call('delegate', dict(args, prompt='hello'))[1])
-
     def test_completion_waits_for_storage_and_survives_scheduler_restart(self):
         for prompt, final_status, reason in (
             ('pong', 'completed', 'end_turn'),
@@ -668,6 +532,7 @@ for line in sys.stdin:
                 sock.bind(('127.0.0.1', 0))
                 port = sock.getsockname()[1]
             callback = f'http://127.0.0.1:{receiver.server_port}/callback'
+            register(state,state)
             env = {'PATH': os.defpath}
             env.update(SESSION_SCHEDULER_HTTP_PORT=str(port),
                        SESSION_SCHEDULER_BEARER_TOKEN='test-token',
@@ -675,7 +540,7 @@ for line in sys.stdin:
                        SESSION_SCHEDULER_STATE_DIR=state,
                        SESSION_SCHEDULER_CALLBACK_URL=callback,
                        SESSION_SCHEDULER_TEST_LOOPBACK_CALLBACK='1',
-                       SESSION_SCHEDULER_WORKSPACES=state,
+                       SESSION_SCHEDULER_RUNTIME_MODE_CEILING='supervised',
                        SESSION_SCHEDULER_ACP_COMMAND=FIXTURE)
             headers = {'Content-Type': 'application/json', 'Authorization': 'Bearer test-token'}
 
@@ -714,6 +579,8 @@ for line in sys.stdin:
                 return subprocess.Popen([BIN], env=env, stdout=subprocess.DEVNULL, stderr=log)
 
             def call(name, arguments):
+                if name in ('delegate','follow_up') and not getattr(self, 'raw_modes', False):
+                    arguments = dict({'runtimeMode':'supervised'}, **arguments)
                 result = rpc('tools/call', {'name': name, 'arguments': arguments})
                 return result['isError'], json.loads(result['content'][0]['text'])
 
@@ -893,13 +760,14 @@ for line in sys.stdin:
                 sock.bind(('127.0.0.1', 0))
                 port = sock.getsockname()[1]
             callback = f'http://127.0.0.1:{receiver.server_port}/callback'
+            register(state,state)
             env = dict(PATH=os.defpath, SESSION_SCHEDULER_HTTP_PORT=str(port),
                        SESSION_SCHEDULER_BEARER_TOKEN='test-token',
                        SESSION_SCHEDULER_ACCOUNT='test-account',
                        SESSION_SCHEDULER_STATE_DIR=state,
                        SESSION_SCHEDULER_CALLBACK_URL=callback,
                        SESSION_SCHEDULER_TEST_LOOPBACK_CALLBACK='1',
-                       SESSION_SCHEDULER_WORKSPACES=state,
+                       SESSION_SCHEDULER_RUNTIME_MODE_CEILING='supervised',
                        SESSION_SCHEDULER_ACP_COMMAND=FIXTURE)
             if guard:
                 env['SESSION_SCHEDULER_DELIVERY_PORT'] = str(guard.server_port)
@@ -919,6 +787,8 @@ for line in sys.stdin:
                     connection.close()
 
             def call(name, arguments):
+                if name in ('delegate','follow_up') and not getattr(self, 'raw_modes', False):
+                    arguments = dict({'runtimeMode':'supervised'}, **arguments)
                 response = rpc('tools/call', {'name': name, 'arguments': arguments})
                 return response['isError'], json.loads(response['content'][0]['text'])
 
@@ -1322,7 +1192,8 @@ for line in sys.stdin:
             sock.bind(('127.0.0.1',0)); port=sock.getsockname()[1]
         with tempfile.TemporaryDirectory() as state:
             callback=f'http://127.0.0.1:{receiver.server_port}/callback'
-            env=dict(os.environ, SESSION_SCHEDULER_HTTP_PORT=str(port), SESSION_SCHEDULER_BEARER_TOKEN='test-token', SESSION_SCHEDULER_ACCOUNT='test-account', SESSION_SCHEDULER_STATE_DIR=state, SESSION_SCHEDULER_CALLBACK_URL=callback, SESSION_SCHEDULER_CALLBACK_IP='127.0.0.1', SESSION_SCHEDULER_TEST_LOOPBACK_CALLBACK='1', SESSION_SCHEDULER_WORKSPACES=state, SESSION_SCHEDULER_ACP_COMMAND=FIXTURE, CONTROL_PLANE_API_KEY='hidden', OPENAI_ADMIN_KEY='hidden')
+            register(state, state)
+            env = dict(os.environ, SESSION_SCHEDULER_HTTP_PORT=str(port), SESSION_SCHEDULER_BEARER_TOKEN='test-token', SESSION_SCHEDULER_ACCOUNT='test-account', SESSION_SCHEDULER_STATE_DIR=state, SESSION_SCHEDULER_CALLBACK_URL=callback, SESSION_SCHEDULER_CALLBACK_IP='127.0.0.1', SESSION_SCHEDULER_TEST_LOOPBACK_CALLBACK='1', SESSION_SCHEDULER_RUNTIME_MODE_CEILING='supervised', SESSION_SCHEDULER_ACP_COMMAND=FIXTURE, CONTROL_PLANE_API_KEY='hidden', OPENAI_ADMIN_KEY='hidden')
             p=subprocess.Popen([BIN],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             try:
                 for _ in range(100):
@@ -1357,7 +1228,7 @@ for line in sys.stdin:
                 self.assertEqual(rpc('events/subscribe',subscription)['result']['id'],subscribed)
                 with self.assertRaises(queue.Empty): receiver.messages.get(timeout=.3)
                 for prompt in ('check_scheduler_environment','error'):
-                    result=rpc('tools/call',{'name':'delegate','arguments':{'workspace':state,'prompt':prompt}})['result']
+                    result=rpc('tools/call',{'name':'delegate','arguments':{'runtimeMode':'supervised','workspace':state,'prompt':prompt}})['result']
                     ids=json.loads(result['content'][0]['text'])
                     event,sig,expected,subid=receiver.messages.get(timeout=5)
                     self.assertEqual(sig,expected); self.assertEqual(subid,subscribed)
@@ -1366,7 +1237,7 @@ for line in sys.stdin:
                     self.assertEqual(event['data']['reason'],'end_turn' if prompt=='check_scheduler_environment' else 'failed')
                     self.assertTrue(event['eventId'])
                 for prompt, reason in [('wait_cancel', 'cancelled'), ('race_cancel', 'end_turn')]:
-                    ids=json.loads(rpc('tools/call',{'name':'delegate','arguments':{'workspace':state,'prompt':prompt}})['result']['content'][0]['text'])
+                    ids=json.loads(rpc('tools/call',{'name':'delegate','arguments':{'runtimeMode':'supervised','workspace':state,'prompt':prompt}})['result']['content'][0]['text'])
                     deadline=time.monotonic()+3
                     while not (Path(state)/'prompt-ready').exists() and time.monotonic()<deadline: time.sleep(.01)
                     self.assertTrue((Path(state)/'prompt-ready').exists(), 'fixture prompt was not submitted')
@@ -1386,10 +1257,10 @@ for line in sys.stdin:
                     self.assertEqual(event['name'],'turn.completed'); self.assertTrue(event['eventId'])
                     self.assertEqual(event['data'], {'session_id':ids['session_id'],'turn_id':ids['turn_id'],'reason':reason})
                     with self.assertRaises(queue.Empty): receiver.messages.get(timeout=.2)
-                first = json.loads(rpc('tools/call',{'name':'delegate','arguments':{'workspace':state,'prompt':'remember:blue'}})['result']['content'][0]['text'])
+                first = json.loads(rpc('tools/call',{'name':'delegate','arguments':{'runtimeMode':'supervised','workspace':state,'prompt':'remember:blue'}})['result']['content'][0]['text'])
                 event1,sig,expected,subid=receiver.messages.get(timeout=5)
                 self.assertEqual(sig,expected); self.assertEqual(subid,subscribed)
-                second = json.loads(rpc('tools/call',{'name':'follow_up','arguments':{'session_id':first['session_id'],'prompt':'recall'}})['result']['content'][0]['text'])
+                second = json.loads(rpc('tools/call',{'name':'follow_up','arguments':{'runtimeMode':'supervised','session_id':first['session_id'],'prompt':'recall'}})['result']['content'][0]['text'])
                 event2,sig,expected,subid=receiver.messages.get(timeout=5)
                 self.assertEqual(sig,expected); self.assertEqual(subid,subscribed)
                 self.assertEqual(second['session_id'], first['session_id'])
@@ -1397,7 +1268,7 @@ for line in sys.stdin:
                 self.assertEqual(event1['data'], {'session_id':first['session_id'],'turn_id':first['turn_id'],'reason':'end_turn'})
                 self.assertEqual(event2['data'], {'session_id':second['session_id'],'turn_id':second['turn_id'],'reason':'end_turn'})
                 self.assertNotEqual(event1['eventId'], event2['eventId'])
-                rpc('tools/call',{'name':'delegate','arguments':{'workspace':state,'prompt':'disconnect'}})
+                rpc('tools/call',{'name':'delegate','arguments':{'runtimeMode':'supervised','workspace':state,'prompt':'disconnect'}})
                 with self.assertRaises(queue.Empty): receiver.messages.get(timeout=1.5)
                 conn.close(); p.kill(); p.wait()
                 p=subprocess.Popen([BIN],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -1407,7 +1278,7 @@ for line in sys.stdin:
                 else: self.fail('HTTP listener did not restart')
                 self.assertEqual(rpc('events/subscribe',subscription)['result']['id'],subscribed)
                 with self.assertRaises(queue.Empty): receiver.messages.get(timeout=.3)
-                result=rpc('tools/call',{'name':'delegate','arguments':{'workspace':state,'prompt':'error'}})['result']
+                result=rpc('tools/call',{'name':'delegate','arguments':{'runtimeMode':'supervised','workspace':state,'prompt':'error'}})['result']
                 ids=json.loads(result['content'][0]['text'])
                 event,sig,expected,subid=receiver.messages.get(timeout=5)
                 self.assertEqual(sig,expected); self.assertEqual(subid,subscribed); self.assertEqual(event['data']['turn_id'],ids['turn_id'])
@@ -1417,7 +1288,7 @@ for line in sys.stdin:
                 self.assertEqual(challenge['type'],'verification')
                 unsub={'name':'turn.completed','arguments':{},'delivery':{'mode':'webhook','url':callback}}
                 self.assertEqual(rpc('events/unsubscribe',unsub)['result'],{})
-                rpc('tools/call',{'name':'delegate','arguments':{'workspace':state,'prompt':'error'}})
+                rpc('tools/call',{'name':'delegate','arguments':{'runtimeMode':'supervised','workspace':state,'prompt':'error'}})
                 with self.assertRaises(queue.Empty): receiver.messages.get(timeout=1.5)
                 short=json.loads(json.dumps(subscription)); short['ttlMs']=100
                 rpc('events/subscribe',short); receiver.messages.get(timeout=3)

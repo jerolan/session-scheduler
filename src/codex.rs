@@ -372,7 +372,7 @@ pub(crate) fn inspect(
     workspace: &Path,
     native: &str,
     authorized: impl Fn(&str) -> bool,
-) -> Result<(Vec<Value>, Value), String> {
+) -> Result<(Vec<Value>, Value, String), String> {
     let (reply, read) = Server::open(workspace)
         .map_err(|_| "codex_start_failed")?
         .resume(workspace, native, authorized)?;
@@ -403,6 +403,7 @@ pub(crate) fn inspect(
     Ok((
         messages,
         settings(&reply).map_err(|_| "codex_settings_unavailable")?,
+        check_thread(workspace, native, &read["thread"])?.to_owned(),
     ))
 }
 

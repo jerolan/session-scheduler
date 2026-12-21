@@ -1,19 +1,9 @@
 # Acceso y revocación
 
-## Sub-features
+En un perfil de ensayo, abre **Conexión** y registra dos workspaces. Autoriza a Dot y comprueba el nivel en Rune. Para OAuth se elige al aprobar la solicitud; para Secure MCP Tunnel, antes de publicar.
 
-Lectura por carpeta, permisos de operación y retirada de acceso sin perder el historial.
+1. `dot_access.py`: con Read-only, `list_sessions` funciona y `delegate` falla. Con Auto-accept edits, comprueba nombres y rutas mediante `list_workspaces`. Delega en ambos con `runtimeMode: "supervised"` sin reconectar. Solicita `full-access` y exige `runtime_mode_exceeds_ceiling`.
+2. Quita una carpeta. Consulta su historial con `inspect_session`, comprueba el rechazo de `follow_up` y vuelve a registrarla.
+3. `revocation.py`: revoca con una entrega pendiente. La siguiente llamada debe fallar. Vuelve a autorizar y comprueba que el historial sigue disponible y los avisos retirados no se reenvían.
 
-## How to get to it (user POV)
-
-El operador elige un perfil privado de Rune y configura `access.json` junto a `connection.json` según [Acceso local](../../../../docs/dot-windows.md#acceso-local). Con acceso de lectura, Dot consulta `list_sessions` y `list_providers` por MCP. Las capacidades del proveedor no conceden permisos. Para un [hilo importado de Codex](codex.md), verifica la cesión exacta en lugar de conceder `continue` general. No puede aprobarse una carpeta desde el chat de escritorio.
-
-## Driving it with MCP
-
-- `dot_access.py`: con lectura, `delegate` falla. Con `start` solo funciona en la carpeta exacta. `follow_up` sin `continue` falla. Al cambiar de carpeta, la sesión deja de aparecer y `inspect_session` la rechaza.
-- `revocation.py`: con una entrega pendiente, revocar bloquea lecturas, delegación y renovación. Al devolver acceso al mismo proyecto, comprueba que vuelve el historial y que no se reenvían los avisos retirados.
-- En un perfil de ensayo autorizado, reproduce esas acciones desde Dot, revisa el historial local en Rune y comprueba que la renovación falla mientras el acceso está revocado. `events/list` enumera tipos de evento, no suscripciones. Cambia el archivo de forma atómica.
-
-## Gotchas
-
-`{"revoked":true}` no revoca OAuth. Comprueba por separado la baja en el cliente. Nunca modifiques el perfil habitual para provocar un rechazo.
+Repite con Dot solo en el perfil de ensayo autorizado. `events/list` enumera tipos de evento, no suscripciones.

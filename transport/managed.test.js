@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdtemp,rm,writeFile} from 'node:fs/promises'
+import {mkdtemp,rm,writeFile,readFile} from 'node:fs/promises'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {start,cleanupRevocation} from './service.js'
@@ -30,6 +30,7 @@ test('revoked Secure cleanup resumes after transport startup and core cleanup fa
       return res.end('{"revoked":true}')
     }
     const message=JSON.parse(body)
+      if (message.method === "tools/call") assert.equal(message.params._schedulerGrant,JSON.parse(await readFile(join(directory,"oauth-grant.json"),"utf8")).grant)
     grant=message.params._schedulerGrant
     res.end(JSON.stringify({result:{id:'subscription'}}))
   })
@@ -91,6 +92,7 @@ test('managed OpenTunnel preserves delivery through refresh and restart, and den
       let body=''
       for await (const chunk of req) body+=chunk
       const message=JSON.parse(body)
+      if (message.method === "tools/call") assert.equal(message.params._schedulerGrant,JSON.parse(await readFile(join(directory,"oauth-grant.json"),"utf8")).grant)
       if (message.method==='events/subscribe') grant=message.params._schedulerGrant
       else reads++
     }
@@ -128,11 +130,12 @@ test('managed OpenTunnel preserves delivery through refresh and restart, and den
   const params={client_id,redirect_uri,resource:origin+'/mcp'}
   const page=await fetch(base+'/oauth/authorize?'+new URLSearchParams({...params,response_type:'code',code_challenge_method:'S256',code_challenge:'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM'}))
   const handle=reports.at(-1).split(' ')[1]
-  assert.equal(await service.approve(handle),true)
+  assert.equal(await service.approve(handle,'auto'),true)
   const redirect=await fetch(base+'/oauth/authorize',{method:'POST',redirect:'manual',headers:{origin,cookie:page.headers.get('set-cookie').split(';')[0]},body:new URLSearchParams({handle})})
   const code=new URL(redirect.headers.get('location')).searchParams.get('code')
   const {access_token,refresh_token}=await (await fetch(base+'/oauth/token',{method:'POST',body:new URLSearchParams({...params,grant_type:'authorization_code',code,code_verifier:'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk'})})).json()
   assert.equal(reports.at(-1),'authorized')
+  assert.equal(JSON.parse(await readFile(join(directory,'oauth-grant.json'),'utf8')).runtimeModeCeiling,'auto')
   assert.equal((await read(access_token)).status,200)
   assert.equal(reports.at(-1),'read_verified')
   await service.close()

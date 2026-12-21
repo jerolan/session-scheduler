@@ -71,7 +71,8 @@ pub struct Pending {
     pool: Pool,
     prompt: String,
     model: Option<String>,
-    follow: bool,
+    mode: Value,
+    workspace: PathBuf,
 }
 
 fn describe(row: &mut Value, info: &Value, live: bool) {
@@ -111,7 +112,7 @@ impl Pending {
         }
         row["native_session_id"] = info["session_id"].clone();
         describe(row, &info, true);
-        Ok(Self { client, pool:pool.clone(), prompt:args["prompt"].as_str().unwrap().to_owned(), model, follow })
+        Ok(Self { client, pool:pool.clone(), prompt:args["prompt"].as_str().unwrap().to_owned(), model, mode:args["runtimeMode"].clone(), workspace:workspace.to_owned() })
     }
 
     pub fn register(&self, id: &str) {
@@ -124,8 +125,8 @@ impl Pending {
         let tid = &job.turn_id;
         let mut client = self.client.lock().unwrap();
         let allowed = || {
-            let grant = access::policy();
-            !access::scoped() || (grant[if self.follow { "continue" } else { "start" }] == true && access::allows_session(id))
+            access::registered(&self.workspace)
+                && access::permits("delegate", &json!({"runtimeMode":self.mode}))
         };
         let mut sent = false;
         let outcome = (|| {

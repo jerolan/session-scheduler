@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  codex-handoff:
+  codex-import:
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.head_ref == 'integration/dot-31'
@@ -23,7 +23,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - name: Verify Codex handoff over MCP with a local app-server fixture
+      - name: Verify Codex import over MCP with a local app-server fixture
         run: |
           cargo build --locked
           cargo test --locked --test codex

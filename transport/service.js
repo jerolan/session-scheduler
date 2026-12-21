@@ -1,5 +1,5 @@
 import { createHmac, createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile, writeFile, rename } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { identityStore } from './profile.js'
@@ -144,6 +144,7 @@ export async function start({directory,mode,port,key,guardPort,trialResource}, c
   const generation = config.generation
   const own = mode === 'https'
   if (own && !managed) throw Error()
+  const grant = claims => digest(JSON.stringify([mode,config.resource,config.issuer,config.subject,config.clientId,claims.grant_id]))
   let issuer, probe, nonce, lastGrant
   const controls = {}
   const grantEntry = () => vault('grant-'+generation)
@@ -207,19 +208,27 @@ export async function start({directory,mode,port,key,guardPort,trialResource}, c
     }
     if (managed) {
       const {createIssuer} = await import('./issuer.js')
-      issuer = await createIssuer({config,vault,report:status=>{
+      // Only a committed OAuth grant supplies a ceiling. Keep route revocation
+      // independent so an exchange cannot overwrite a concurrent desktop revoke.
+      const publishGrant = async current => {
+        const path = join(directory,'oauth-grant.json')
+        const data = current ? {generation, grant:grant({grant_id:current.id}),
+          runtimeModeCeiling:current.runtimeModeCeiling} : {revoked:true}
+        await writeFile(path+'.new',JSON.stringify(data),{mode:0o600})
+        await rename(path+'.new',path)
+      }
+      issuer = await createIssuer({config,vault,publishGrant,report:status=>{
         if (status === 'revoked') serializeGrant(forget).catch(()=>report('cleanup_pending'))
         report(status)
       }})
       if (issuer.active()) report('authorized')
       introspect = token=>issuer.introspect(token)
-      controls.approve = handle=>issuer.approve(handle)
+      controls.approve = (handle,ceiling)=>issuer.approve(handle,ceiling)
       controls.deny = handle=>issuer.deny(handle)
     }
     report('url '+config.resource)
   }
 
-  const grant = claims => digest(JSON.stringify([mode,config.resource,config.issuer,config.subject,config.clientId,claims.grant_id]))
   const grants = new Map()
   const accessEntry = id => vault(accessEntryName(mode,config,id))
   const permit = async id => {
@@ -247,7 +256,7 @@ export async function start({directory,mode,port,key,guardPort,trialResource}, c
       await accessEntry(id).setPassword(token)
       grants.set(id,token)
     }
-    if (['events/subscribe','events/unsubscribe'].includes(request.method) ||
+    if ((issuer && request.method==='tools/call') || ['events/subscribe','events/unsubscribe'].includes(request.method) ||
         (request.method==='tools/call' && request.params?.name==='confirm_event')) {
       request.params = {...request.params,_schedulerGrant:grant(claims)}
     }
