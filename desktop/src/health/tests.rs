@@ -46,14 +46,14 @@ fn open_disconnected() {
 
 #[test]
 fn own_https_failed() {
-    for event in ["tls_failed", "auth_failed", "wrong_ingress", "unreachable"] {
+    for (event, problem, kind) in [
+        ("tls_failed", HttpsFailed(RouteFailure::Tls), Permanent),
+        ("auth_failed", HttpsFailed(RouteFailure::Auth), Permanent),
+        ("wrong_ingress", HttpsFailed(RouteFailure::WrongIngress), Permanent),
+        ("unreachable", HttpsUnreachable, Transient),
+    ] {
         let mut app = connection("https");
         app.receive(event);
-        let (problem, kind) = if event == "unreachable" {
-            (HttpsUnreachable, Transient)
-        } else {
-            (HttpsFailed, Permanent)
-        };
         assert_eq!(app.health.problems(), [problem]);
         assert_eq!(problem.classification(), kind);
         assert_eq!(app.health.first_failure(), Some(Stage::Route));

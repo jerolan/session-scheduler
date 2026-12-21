@@ -13,14 +13,16 @@ pub enum Status { #[default] Pending, Healthy, Reconnecting, Failed }
 pub enum Problem {
     SecureDisconnected,
     OpenDisconnected,
-    HttpsFailed,
+    HttpsFailed(RouteFailure),
     HttpsUnreachable,
     IdentityMissing,
     TransportExited,
     PortInUse,
     CredentialsMissing,
     PackageMissing,
+    ConfigurationFailed,
     PermissionDenied,
+    StartupDenied,
     Denied,
     CoreRejected,
     SubscriptionFailed,
@@ -87,17 +89,19 @@ pub enum Classification { Transient, Permanent }
 impl Problem {
     pub fn stage(self) -> Stage {
         match self {
-            Self::PortInUse | Self::CredentialsMissing | Self::PackageMissing | Self::PermissionDenied
+            Self::PortInUse | Self::CredentialsMissing | Self::PackageMissing | Self::ConfigurationFailed
+                | Self::StartupDenied | Self::PermissionDenied
                 | Self::TransportExited | Self::SecureDisconnected | Self::OpenDisconnected | Self::IdentityMissing => Stage::Tunnel,
-            Self::HttpsFailed | Self::HttpsUnreachable => Stage::Route,
+            Self::HttpsFailed(_) | Self::HttpsUnreachable => Stage::Route,
             Self::Denied | Self::CoreRejected | Self::SubscriptionFailed | Self::DeliveryFailed | Self::Retrying { .. } => Stage::Dot,
         }
     }
 
     pub fn classification(self) -> Classification {
         match self {
-            Self::PortInUse | Self::CredentialsMissing | Self::PackageMissing | Self::PermissionDenied
-                | Self::IdentityMissing | Self::HttpsFailed | Self::Denied | Self::CoreRejected | Self::SubscriptionFailed | Self::DeliveryFailed => Classification::Permanent,
+            Self::PortInUse | Self::CredentialsMissing | Self::PackageMissing | Self::ConfigurationFailed
+                | Self::StartupDenied | Self::PermissionDenied
+                | Self::IdentityMissing | Self::HttpsFailed(_) | Self::Denied | Self::CoreRejected | Self::SubscriptionFailed | Self::DeliveryFailed => Classification::Permanent,
             Self::HttpsUnreachable | Self::SecureDisconnected | Self::OpenDisconnected | Self::TransportExited | Self::Retrying { .. } => Classification::Transient,
         }
     }
@@ -137,11 +141,6 @@ impl Health {
         if self.tunnel_problem.is_some_and(|p| p.classification() == Classification::Permanent) {
             return Classification::Permanent;
         }
-        if self.access_problem == Some(Problem::Denied) {
-            self.tunnel = Status::Pending;
-            self.tunnel_problem = None;
-            return Classification::Permanent;
-        }
         self.tunnel = Status::Failed;
         self.tunnel_problem = Some(Problem::TransportExited);
         Classification::Transient
@@ -157,6 +156,8 @@ impl Health {
             "credential_required" => Some(Problem::CredentialsMissing),
             "package_missing" => Some(Problem::PackageMissing),
             "permission_denied" => Some(Problem::PermissionDenied),
+            "startup_denied" => Some(Problem::StartupDenied),
+            "configuration_failed" if !self.tunnel_problem.is_some_and(|p| p.classification() == Classification::Permanent) => Some(Problem::ConfigurationFailed),
             _ => None,
         };
         if startup.is_some() {
@@ -181,7 +182,7 @@ impl Health {
             }
             self.route_problem = failure.map(|failure| match failure {
                 RouteFailure::Unreachable => Problem::HttpsUnreachable,
-                _ => Problem::HttpsFailed,
+                _ => Problem::HttpsFailed(failure),
             });
             self.route = if failure.is_some() { Status::Failed } else { Status::Healthy };
         }
@@ -219,5 +220,17 @@ impl Health {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RouteFailure { Tls, Auth, WrongIngress, Unreachable, IdentityMissing }
+
+impl RouteFailure {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Tls => "Revisa el certificado TLS del proxy.",
+            Self::Auth => "El proxy no devuelve el desafío OAuth de Session Scheduler.",
+            Self::WrongIngress => "El proxy no apunta al ingreso de esta aplicación.",
+            Self::IdentityMissing => "Falta la identidad de OpenTunnel. No se registró otro hostname.",
+            Self::Unreachable => "Dot necesita una URL HTTPS pública y alcanzable.",
+        }
+    }
+}

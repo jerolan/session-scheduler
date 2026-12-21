@@ -34,7 +34,8 @@ export function openIssuer(config) {
 }
 
 export async function oauth(config, vault, report = ()=>{}) {
-  const issuer = openIssuer(config)
+  let issuer
+  try { issuer = openIssuer(config) } catch { throw invalidConfig() }
   const secret = await credential(vault, report, 1)
   const metadataURL = new URL('/.well-known/oauth-authorization-server'+issuer.pathname.replace(/\/$/,''),issuer)
   const discovery = await fetch(metadataURL,strict())
@@ -163,12 +164,14 @@ export async function start(args, config, vault, report, create) {
   }
 }
 
+const invalidConfig = () => Object.assign(Error(), {code:'configuration_failed'})
+
 async function startService({directory,mode,port,key,guardPort,trialResource}, config, vault, report, create) {
-  if (!config || !['open','https','secure'].includes(mode)) throw Error()
+  if (!config || !['open','https','secure'].includes(mode)) throw invalidConfig()
   const managed = /^[a-f0-9]{32}$/.test(config.generation ?? '')
   const generation = config.generation
   const own = mode === 'https'
-  if (own && !managed) throw Error()
+  if (own && !managed) throw invalidConfig()
   const grant = claims => digest(JSON.stringify([mode,config.resource,config.issuer,config.subject,config.clientId,claims.grant_id]))
   let issuer, probe, nonce, lastGrant
   const controls = {}
@@ -231,8 +234,8 @@ async function startService({directory,mode,port,key,guardPort,trialResource}, c
   let introspect
   let secureBearer
   if (secure) {
-    if (config.port === config.readyPort || ![config.port,config.readyPort].every(p=>Number.isInteger(p) && p>0 && p<=65535)) throw Error()
-    if (managed && !config.platformWorkspace?.trim()) throw Error()
+    if (config.port === config.readyPort || ![config.port,config.readyPort].every(p=>Number.isInteger(p) && p>0 && p<=65535)) throw invalidConfig()
+    if (managed && (typeof config.platformWorkspace !== "string" || !config.platformWorkspace.trim())) throw invalidConfig()
     config = {port:config.port, readyPort:config.readyPort, resource:'secure',subject:'secure',clientId:'secure'}
     const entry = vault(managed ? 'secure-'+generation : 'secure')
     const fresh = managed && !await entry.getPassword()
@@ -259,7 +262,8 @@ async function startService({directory,mode,port,key,guardPort,trialResource}, c
   } else {
     if (own) {
       const byo = await import('./byo.js')
-      config.resource = byo.validateResource(config.resource,trialResource)
+      try { config.resource = byo.validateResource(config.resource,trialResource) }
+      catch { throw invalidConfig() }
       probe = byo.probeResource
       nonce = randomBytes(24).toString('hex')
     } else {
@@ -278,7 +282,10 @@ async function startService({directory,mode,port,key,guardPort,trialResource}, c
       }
       client = create({store,api:'https://opentunnel.xyz'})
       const identity = await client.tunnel.ensure()
-      if (pinned !== undefined && identity.hostname !== pinned) throw Error()
+      if (pinned !== undefined && identity.hostname !== pinned) {
+        report('identity_missing')
+        throw Error()
+      }
       if (managed && pinned === undefined) await writeFile(path,identity.hostname,{flag:'wx',mode:0o600})
       config.resource = 'https://'+identity.hostname+'/mcp'
     }
@@ -380,15 +387,30 @@ async function startService({directory,mode,port,key,guardPort,trialResource}, c
     return {...controls,check,close:()=>{gateway.close();guard.close()}}
   }
   if (secure) {
+    let timer, latest = 0, delay = 1000
     const readiness = async () => {
+      const attempt = ++latest
+      let ready = false
       try {
-        const check = await fetch('http://127.0.0.1:'+config.readyPort+'/readyz', strict())
-        report(check.ok?'connected':'disconnected')
-      } catch { report('disconnected') }
+        ready = (await fetch('http://127.0.0.1:'+config.readyPort+'/readyz', strict())).ok
+      } catch { /* Retry when the local tunnel client is offline. */ }
+      if (attempt !== latest) return
+      report(ready?'connected':'disconnected')
+      timer = setTimeout(readiness, ready ? 10000 : delay)
+      delay = ready ? 1000 : Math.min(delay*2,60000)
     }
-    await readiness()
-    const timer = setInterval(readiness,10000)
-    return {...controls,check:readiness,close:()=>{clearInterval(timer);gateway.close();guard.close()}}
+    const check = () => {
+      clearTimeout(timer)
+      delay = 1000
+      return readiness()
+    }
+    await check()
+    return {...controls,check,close:()=>{
+      ++latest
+      clearTimeout(timer)
+      gateway.close()
+      guard.close()
+    }}
   } else {
     const connection = await client.tunnel.connect({
       routes:{'@':'127.0.0.1:'+local},onRouteConflict:'fail',

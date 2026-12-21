@@ -50,10 +50,14 @@ fn https_failed() {
 
 #[test]
 fn permanent_https_errors_warn_immediately() {
-    for event in ["tls_failed", "wrong_ingress", "auth_failed"] {
+    for (event, cause) in [
+        ("tls_failed", "Revisa el certificado TLS del proxy."),
+        ("wrong_ingress", "El proxy no apunta al ingreso de esta aplicación."),
+        ("auth_failed", "El proxy no devuelve el desafío OAuth de Session Scheduler."),
+    ] {
         let mut health = Health::default();
         health.observe("https", event);
-        assert_eq!(visible(&health), ["Falló la comprobación HTTPS del túnel propio.", "Ver en Diagnóstico"]);
+        assert_eq!(visible(&health), [cause, "Ver en Diagnóstico"]);
     }
 }
 

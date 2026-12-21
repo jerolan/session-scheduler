@@ -10,9 +10,11 @@ async function fail(status) {
   process.exit(1)
 }
 
-function startupFailure(error) {
+function startupFailure(error, configuring) {
+  if (configuring || error?.code === 'configuration_failed') return 'configuration_failed'
+  if (error?.code === 'denied') return 'startup_denied'
   return ['ERR_MODULE_NOT_FOUND','MODULE_NOT_FOUND','ERR_DLOPEN_FAILED'].includes(error?.code)
-    ? 'package_missing' : 'configuration_failed'
+    ? 'package_missing' : 'startup_failed'
 }
 
 async function dependency(module) {
@@ -61,6 +63,7 @@ function run() {
     }
   })
   input.once('line',async line=>{
+    let configuring = true
     try {
       const args = JSON.parse(line)
       cleaning = args.cleanup === true
@@ -74,22 +77,16 @@ function run() {
         process.stdin.pause()
         return
       }
-      const settings = JSON.parse(await readFile(join(args.directory,args.managed?'environment.json':'connection.json'),'utf8'))
-      const config = args.managed ? settings.connection : settings[args.mode]
-      if (args.managed && args.mode === "secure") config.runtimeModeCeiling = settings.runtimeModeCeiling
-      if (args.managed && (settings.revoked || config.mode!==args.mode || !/^[a-f0-9]{32}$/.test(config.generation))) throw Error()
-      // Only a disposable, empty-scope test may opt into an ephemeral hostname.
-      // The production UI and persisted settings cannot enable this by themselves.
-      const trial = args.managed && args.mode === 'https' && args.directory === process.env.SCHEDULER_DESKTOP_PROFILE &&
-        dirname(args.directory) === tmpdir() && /^scheduler-cloudflare-[a-f0-9]{32}$/.test(basename(args.directory)) &&
-        (await readFile(join(args.directory,'state','workspaces.json'),'utf8').catch(e=>{if(e.code==='ENOENT') return '[]'; throw e})).trim() === '[]'
-      args.trialResource = trial ? process.env.SCHEDULER_DESKTOP_TRIAL_HTTPS : undefined
-      const create = args.mode === 'open' ? (await import('@opentunnel/client')).create : undefined
-      service = await start(args,config,vault,status=>console.log(status),create)
+      let pendingCheck = false
       input.on('line',async message=>{
         try {
           const {action,handle,runtimeModeCeiling,idleExpiry} = JSON.parse(message)
-          if (action==='check') return await service.check?.()
+          if (action==='check') {
+            if (!service) pendingCheck = true
+            else await service.check?.()
+            return
+          }
+          if (!service) throw Error()
           if (action==='copy' && args.managed && args.mode==='secure' && process.platform==='win32') {
             const value = await vault('secure-'+config.generation).getPassword()
             if (!/^[a-f0-9]{64}$/.test(value)) throw Error()
@@ -103,6 +100,22 @@ function run() {
           console.log('consent_closed')
         } catch { console.log('control_failed') }
       })
+      const settings = JSON.parse(await readFile(join(args.directory,args.managed?'environment.json':'connection.json'),'utf8'))
+      const config = args.managed ? settings.connection : settings[args.mode]
+      if (args.managed && args.mode === "secure") config.runtimeModeCeiling = settings.runtimeModeCeiling
+      if (args.managed && (settings.revoked || config.mode!==args.mode || !/^[a-f0-9]{32}$/.test(config.generation))) throw Error()
+      // Only a disposable, empty-scope test may opt into an ephemeral hostname.
+      // The production UI and persisted settings cannot enable this by themselves.
+      const trial = args.managed && args.mode === 'https' && args.directory === process.env.SCHEDULER_DESKTOP_PROFILE &&
+        dirname(args.directory) === tmpdir() && /^scheduler-cloudflare-[a-f0-9]{32}$/.test(basename(args.directory)) &&
+        (await readFile(join(args.directory,'state','workspaces.json'),'utf8').catch(e=>{if(e.code==='ENOENT') return '[]'; throw e})).trim() === '[]'
+      args.trialResource = trial ? process.env.SCHEDULER_DESKTOP_TRIAL_HTTPS : undefined
+      configuring = false
+      const create = args.mode === 'open' ? (await import('@opentunnel/client')).create : undefined
+      service = await start(args,config,vault,status=>console.log(status),create)
+      if (pendingCheck) {
+        try { await service.check?.() } catch { console.log('control_failed') }
+      }
       if (service.closed) {
         await service.closed
         process.exit(1)
@@ -114,7 +127,7 @@ function run() {
         process.stdin.pause()
         process.exitCode = 1
       } else {
-        await fail(startupFailure(error))
+        await fail(startupFailure(error,configuring))
       }
     }
   })

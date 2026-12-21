@@ -67,3 +67,40 @@ test('missing transport dependencies report a permanent startup failure', async 
   await copyFile(new URL('main.js',import.meta.url),main)
   await assert.rejects(promisify(execFile)(process.execPath,[main]), {code:1, stdout:'package_missing\n'})
 })
+
+async function controlFixture(t) {
+  const root = await mkdtemp(join(tmpdir(),'scheduler-controls-'))
+  t.after(()=>rm(root,{recursive:true,force:true}))
+  await copyFile(new URL('main.js',import.meta.url),join(root,'main.mjs'))
+  const keyring = join(root,'node_modules','@napi-rs','keyring')
+  await mkdir(keyring,{recursive:true})
+  await writeFile(join(keyring,'index.js'),'exports.AsyncEntry = class {}')
+  await writeFile(join(root,'connection.json'),'{"secure":{}}')
+  return root
+}
+
+test('startup distinguishes invalid settings, denial and network failure', async t=>{
+  const root = await controlFixture(t)
+  await writeFile(join(root,'service.js'),`
+    exports.start = async args=>{ throw Object.assign(Error(),{code:args.code}) }`)
+  for (const [code,status] of [['ECONNRESET','startup_failed'],['denied','startup_denied'],[null,'configuration_failed']]) {
+    if (!code) await writeFile(join(root,'connection.json'),'{')
+    const run = promisify(execFile)(process.execPath,['main.mjs'],{cwd:root,timeout:5000})
+    run.child.stdin.write(JSON.stringify({directory:root,mode:'secure',code})+'\n')
+    await assert.rejects(run,{code:1,stdout:status+'\n'})
+  }
+})
+
+test('checks sent with startup trigger one immediate follow-up probe', async t=>{
+  const root = await controlFixture(t)
+  await writeFile(join(root,'service.js'),`
+    exports.start = async (args,config,vault,report)=>{
+      report('disconnected')
+      setImmediate(()=>process.exit(0))
+      return {check:()=>report('connected')}
+    }`)
+  const run = promisify(execFile)(process.execPath,['main.mjs'],{cwd:root,timeout:5000})
+  const args = JSON.stringify({directory:root,mode:'secure'})
+  run.child.stdin.write(args+'\n{"action":"check"}\n{"action":"check"}\n')
+  assert.equal((await run).stdout,'disconnected\nconnected\n')
+})

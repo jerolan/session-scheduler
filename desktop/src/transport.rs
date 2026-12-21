@@ -487,13 +487,7 @@ impl Transport {
                     if self.mode == "https" { self.tunnel = "Sin conexión"; }
                     self.route_failed = true;
                     self.phase = "failed".into();
-                    self.notice = Some(match failure {
-                        RouteFailure::Tls => "Revisa el certificado TLS del proxy.",
-                        RouteFailure::Auth => "El proxy no devuelve el desafío OAuth de Session Scheduler.",
-                        RouteFailure::WrongIngress => "El proxy no apunta al ingreso de esta aplicación.",
-                        RouteFailure::IdentityMissing => "Falta la identidad de OpenTunnel. No se registró otro hostname.",
-                        RouteFailure::Unreachable => "Dot necesita una URL HTTPS pública y alcanzable.",
-                    });
+                    self.notice = Some(failure.message());
                     continue;
                 }
                 match event.as_str() {
@@ -682,6 +676,17 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn crash_after_request_denial_still_restarts() {
+        let mut app = fixture("echo connected; echo denied; exit 1");
+        let now = Instant::now();
+        observe_exit(&mut app, now);
+        app.refresh_at(now + Duration::from_secs(1));
+        assert!(app.process.is_some());
+        fs::remove_dir_all(&app.directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn killed_transport_recovers_without_intervention() {
         let mut app = fixture("echo connected; read -r command");
         until(&mut app, |t| t.tunnel == "Enlazado");
@@ -729,7 +734,8 @@ mod tests {
             ("port_in_use", "El puerto del transporte está en uso."),
             ("credential_required", "Faltan credenciales o no se puede acceder al almacén de credenciales."),
             ("identity_missing", "Falta la identidad de OpenTunnel."),
-            ("denied", "Se denegó el acceso a Dot."),
+            ("startup_denied", "Se denegó el acceso a Dot."),
+            ("configuration_failed", "No se pudo leer o validar la configuración de la ruta."),
             ("package_missing", "Falta el paquete de transporte. Reinstala la aplicación."),
         ] {
             let mut app = fixture(&format!("echo {event}; echo configuration_failed; exit 1"));
