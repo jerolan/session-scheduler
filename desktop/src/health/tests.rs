@@ -193,3 +193,16 @@ fn callback_and_confirmations_are_distinct() {
     let receipt = snapshot.receipt.unwrap();
     assert_eq!((receipt.session_id.as_str(), receipt.turn_id.as_str(), receipt.event_id.as_str()), ("s", "t", "local"));
 }
+
+#[test]
+fn missing_open_identity_fails_the_tunnel_until_reconnected() {
+    let mut app = connection("open");
+    app.receive("identity_missing");
+    assert!(app.route_failed);
+    assert_eq!(app.health.first_failure(), Some(Stage::Tunnel));
+    app.health.exited();
+    assert_eq!(app.health.problems()[0].classification(), Permanent);
+    app.receive("connected");
+    assert!(!app.route_failed);
+    assert!(app.health.problems().is_empty());
+}

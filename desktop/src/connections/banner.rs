@@ -7,6 +7,7 @@ fn cause(health: &Health) -> Option<&'static str> {
         Problem::TransportExited => "El proceso de transporte terminó.",
         Problem::SecureDisconnected => "El túnel seguro se desconectó.",
         Problem::OpenDisconnected => "OpenTunnel se desconectó.",
+        Problem::IdentityMissing => "Falta la identidad de OpenTunnel.",
         Problem::HttpsFailed => "Falló la comprobación HTTPS del túnel propio.",
         Problem::Denied => "Se denegó el acceso a Dot.",
         Problem::CoreRejected => "Session Scheduler rechazó la solicitud de Dot.",

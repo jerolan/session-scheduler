@@ -14,6 +14,7 @@ pub enum Problem {
     SecureDisconnected,
     OpenDisconnected,
     HttpsFailed,
+    IdentityMissing,
     TransportExited,
     Denied,
     CoreRejected,
@@ -71,7 +72,7 @@ pub enum Classification { Transient, Permanent }
 impl Problem {
     pub fn classification(self) -> Classification {
         match self {
-            Self::HttpsFailed | Self::Denied | Self::CoreRejected | Self::SubscriptionFailed | Self::DeliveryFailed => Classification::Permanent,
+            Self::IdentityMissing | Self::HttpsFailed | Self::Denied | Self::CoreRejected | Self::SubscriptionFailed | Self::DeliveryFailed => Classification::Permanent,
             Self::SecureDisconnected | Self::OpenDisconnected | Self::TransportExited | Self::Retrying { .. } => Classification::Transient,
         }
     }
@@ -98,15 +99,32 @@ impl Health {
 
     pub fn exited(&mut self) {
         self.tunnel = Status::Failed;
-        self.tunnel_problem = Some(Problem::TransportExited);
+        // Missing identity terminates the child; keep the actionable cause.
+        if self.tunnel_problem != Some(Problem::IdentityMissing) {
+            self.tunnel_problem = Some(Problem::TransportExited);
+        }
         self.route = Status::Pending;
         self.read_verified = false;
     }
 
-    pub fn observe(&mut self, mode: &str, event: &str) {
-        if mode == "https" && matches!(event, "verified" | "tls_failed" | "auth_failed" | "wrong_ingress" | "unreachable") {
-            self.tunnel = Status::Pending;
-            self.tunnel_problem = None;
+    pub fn observe(&mut self, mode: &str, event: &str) -> Option<RouteFailure> {
+        let failure = match event {
+            "tls_failed" => Some(RouteFailure::Tls),
+            "auth_failed" => Some(RouteFailure::Auth),
+            "wrong_ingress" => Some(RouteFailure::WrongIngress),
+            "unreachable" => Some(RouteFailure::Unreachable),
+            "identity_missing" => Some(RouteFailure::IdentityMissing),
+            _ => None,
+        };
+        if failure == Some(RouteFailure::IdentityMissing) {
+            self.tunnel = Status::Failed;
+            self.tunnel_problem = Some(Problem::IdentityMissing);
+        } else if failure.is_some() || event == "verified" {
+            if mode == "https" {
+                self.tunnel = Status::Pending;
+                self.tunnel_problem = None;
+            }
+            self.route = if failure.is_some() { Status::Failed } else { Status::Healthy };
         }
         match event {
             "connected" => {
@@ -120,10 +138,6 @@ impl Health {
             "reconnecting" | "disconnected" if mode == "open" => {
                 self.tunnel = Status::Failed;
                 self.tunnel_problem = Some(Problem::OpenDisconnected);
-            }
-            "verified" => self.route = Status::Healthy,
-            "tls_failed" | "auth_failed" | "wrong_ingress" | "unreachable" if mode == "https" => {
-                self.route = Status::Failed;
             }
             "core_rejected" => {
                 self.access_problem = Some(Problem::CoreRejected);
@@ -142,5 +156,9 @@ impl Health {
             "subscription_failed" => self.subscription = Subscription::Failed,
             _ => {}
         }
+        failure
     }
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RouteFailure { Tls, Auth, WrongIngress, Unreachable, IdentityMissing }

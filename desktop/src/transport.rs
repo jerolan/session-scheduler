@@ -406,22 +406,24 @@ impl Transport {
                 if self.grant_revoked && matches!(event.as_str(), "accepted" | "read_verified") {
                     continue;
                 }
-                self.health.observe(self.mode, &event);
+                if let Some(failure) = self.health.observe(self.mode, &event) {
+                    use crate::health::RouteFailure;
+                    self.route_failed = true;
+                    self.phase = "failed".into();
+                    self.notice = Some(match failure {
+                        RouteFailure::Tls => "Revisa el certificado TLS del proxy.",
+                        RouteFailure::Auth => "El proxy no devuelve el desafío OAuth de Session Scheduler.",
+                        RouteFailure::WrongIngress => "El proxy no apunta al ingreso de esta aplicación.",
+                        RouteFailure::IdentityMissing => "Falta la identidad de OpenTunnel. No se registró otro hostname.",
+                        RouteFailure::Unreachable => "Dot necesita una URL HTTPS pública y alcanzable.",
+                    });
+                    continue;
+                }
                 match event.as_str() {
                     "deadline_changed" => self.snapshot_changed=true,
                     "authorized" => {self.grant_revoked=false;self.snapshot_changed=true; self.authorized=true; self.phase="verify".into(); self.consent=None; self.access="Autorizado · falta comprobar lectura";}
                     "read_verified" => {self.authorized=true;self.verified=true;self.phase="manage".into();self.access="Lectura MCP comprobada";}
                     "verified" => {self.route_failed=false;self.tunnel="HTTPS verificado";self.notice=None;self.phase = self.ready_phase();}
-                    "tls_failed"|"auth_failed"|"wrong_ingress"|"unreachable"|"identity_missing" => {
-                        self.route_failed=true; self.phase="failed".into();
-                        self.notice=Some(match event.as_str(){
-                            "tls_failed"=>"Revisa el certificado TLS del proxy.",
-                            "auth_failed"=>"El proxy no devuelve el desafío OAuth de Session Scheduler.",
-                            "wrong_ingress"=>"El proxy no apunta al ingreso de esta aplicación.",
-                            "identity_missing"=>"Falta la identidad de OpenTunnel. No se registró otro hostname.",
-                            _=>"Dot necesita una URL HTTPS pública y alcanzable.",
-                        });
-                    }
                     "revoked" => {self.grant_revoked=true;self.snapshot_changed=true; self.authorized=false;self.verified=false;self.phase="authorize".into(); self.access="Autorización revocada"; self.consent=None;}
                     "copied" => self.notice=Some("Credencial copiada. Pégala solo en ChatGPT y limpia el portapapeles."),
                     "control_failed"=>self.notice=Some("La solicitud ya no está disponible. Actualiza la conexión."),
