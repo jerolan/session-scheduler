@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use std::path::Path;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 pub struct Session {
     pub session_id: String,
     pub turn_id: Option<String>,
@@ -16,28 +16,39 @@ pub struct Session {
     unavailable_reason: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 pub struct Snapshot {
     pub sessions: Vec<Session>,
     pub receipt: Option<Receipt>,
-    delivery: Option<String>,
-    confirmed_event: Option<String>,
+    pub delivery: Option<Delivery>,
+    pub confirmed_event: Option<String>,
     access: Option<Access>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Delivery {
+    CallbackAccepted,
+    Retrying,
+    Failed,
+    AuthorizationRequired,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Deserialize, PartialEq)]
 pub struct Receipt {
     pub session_id: String,
     pub turn_id: String,
     pub event_id: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct Question {
     status: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct Access {
     #[serde(rename="runtimeModeCeiling")]
     ceiling: Option<String>,
@@ -118,11 +129,11 @@ impl Snapshot {
     }
 
     pub fn delivery(&self) -> &'static str {
-        match self.delivery.as_deref() {
-            Some("callback_accepted") => "Último callback aceptado",
-            Some("retrying") => "Entrega pendiente de reintento",
-            Some("failed") => "Falló la entrega · revisa el callback",
-            Some("authorization_required") => "Entrega en espera · valida la autorización",
+        match self.delivery {
+            Some(Delivery::CallbackAccepted) => "Último callback aceptado",
+            Some(Delivery::Retrying) => "Entrega pendiente de reintento",
+            Some(Delivery::Failed) => "Falló la entrega · revisa el callback",
+            Some(Delivery::AuthorizationRequired) => "Entrega en espera · valida la autorización",
             _ => "Entrega en Dot pendiente de comprobar",
         }
     }

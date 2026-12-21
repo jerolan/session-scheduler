@@ -67,8 +67,9 @@ export function ingress(config, introspect, forward, report = () => {}, routes) 
             if (tool === 'confirm_event' && value?.confirmed === true) report('acknowledged')
           }
         }
-        if (request.method === 'events/unsubscribe' && JSON.parse(body)?.result) report('unsubscribed')
-        if (request.method === 'events/subscribe') {
+        const completion = request.params?.name === 'turn.completed'
+        if (completion && request.method === 'events/unsubscribe' && JSON.parse(body)?.result) report('unsubscribed')
+        if (completion && request.method === 'events/subscribe') {
           report(JSON.parse(body)?.result?.id ? 'subscribed' : 'subscription_failed')
         }
       } else report('core_rejected')

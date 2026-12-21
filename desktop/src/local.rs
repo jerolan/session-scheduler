@@ -10,11 +10,20 @@ use std::{
 
 pub struct Local {
     child: Child,
+    snapshots: Reader,
+    pending: Option<std::sync::mpsc::Receiver<SnapshotResult>>,
+    next_read: Instant,
+    _lock: File,
+    pub transport: crate::transport::Transport,
+}
+
+type SnapshotResult = Result<Snapshot, &'static str>;
+
+#[derive(Clone)]
+struct Reader {
     endpoint: String,
     reader: String,
     http: ureq::Agent,
-    _lock: File,
-    pub transport: crate::transport::Transport,
 }
 
 impl Drop for Local {
@@ -166,9 +175,13 @@ impl Local {
         );
         let mut local = Self {
             child,
-            endpoint: format!("http://127.0.0.1:{read_port}/sessions"),
-            reader,
-            http,
+            pending: None,
+            next_read: Instant::now(),
+            snapshots: Reader {
+                endpoint: format!("http://127.0.0.1:{read_port}/sessions"),
+                reader,
+                http,
+            },
             _lock: lock,
             transport: crate::transport::Transport::new(root, mcp_port, guard_port, mcp_key),
         };
@@ -191,6 +204,42 @@ impl Local {
 
     pub fn list(&mut self) -> Result<Snapshot, &'static str> {
         self.transport.refresh();
+        // A manual refresh supersedes any older background result.
+        self.pending = None;
+        let result = self.snapshots.fetch();
+        self.record(&result);
+        result
+    }
+
+    fn record(&mut self, result: &SnapshotResult) {
+        let now = Instant::now();
+        self.next_read = now + Duration::from_secs(2);
+        self.transport.health.snapshot(result.as_ref().ok(), now);
+    }
+
+    // Delivery changes independently of transport stdout. Keep one read in flight.
+    pub fn poll_snapshot(&mut self) -> Option<SnapshotResult> {
+        if self.pending.is_none() && (self.transport.snapshot_changed || Instant::now() >= self.next_read) {
+            self.transport.snapshot_changed = false;
+            let reader = self.snapshots.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.pending = Some(rx);
+            std::thread::spawn(move || { let _ = tx.send(reader.fetch()); });
+        }
+        let result = match self.pending.as_ref()?.try_recv() {
+            Ok(result) => result,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+            Err(_) => Err("No se pudo consultar el servicio local."),
+        };
+        self.pending = None;
+        if self.transport.snapshot_changed { return None; }
+        self.record(&result);
+        Some(result)
+    }
+}
+
+impl Reader {
+    fn fetch(&self) -> SnapshotResult {
         let mut response = self
             .http
             .get(&self.endpoint)

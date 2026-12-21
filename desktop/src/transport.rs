@@ -12,6 +12,7 @@ use scheduler_desktop::workspaces;
 use workspaces::Workspace;
 
 pub struct Transport {
+    pub health: crate::health::Health,
     pub mode: &'static str,
     pub notice: Option<&'static str>,
     pub tunnel: &'static str,
@@ -42,6 +43,7 @@ pub struct Transport {
 impl Transport {
     pub fn new(directory: PathBuf, port: u16, guard: u16, key: String) -> Self {
         let mut transport = Self {
+            health: Default::default(),
             workspaces: workspaces::read(&directory.join("state")).unwrap_or_default(),
             phase:"local".into(),
             route_failed: false,
@@ -177,6 +179,14 @@ impl Transport {
         self.retry();
     }
 
+    pub fn can_check(&self) -> bool {
+        matches!(self.mode, "https" | "secure") && self.phase != "cleanup_pending" && self.process.is_some()
+    }
+
+    pub fn check_route(&mut self) {
+        if self.can_check() { self.control("check", ""); }
+    }
+
     pub fn retry(&mut self) {
         if self.phase == "cleanup_pending" {
             if self.process.is_none() { self.start_cleanup(); }
@@ -210,6 +220,7 @@ impl Transport {
         }
         self.stop();
         self.managed=false;
+        self.health.unpublish();
         self.resource=None; self.destination=None; self.consent=None;
         self.authorized=false; self.verified=false;
         self.route_failed = false;
@@ -392,22 +403,27 @@ impl Transport {
         if self.phase == "cleanup_pending" { self.refresh_cleanup(); return; }
         if let Some(events) = &self.events {
             for event in events.try_iter() {
+                if self.grant_revoked && matches!(event.as_str(), "accepted" | "read_verified") {
+                    continue;
+                }
+                if let Some(failure) = self.health.observe(self.mode, &event) {
+                    use crate::health::RouteFailure;
+                    self.route_failed = true;
+                    self.phase = "failed".into();
+                    self.notice = Some(match failure {
+                        RouteFailure::Tls => "Revisa el certificado TLS del proxy.",
+                        RouteFailure::Auth => "El proxy no devuelve el desafío OAuth de Session Scheduler.",
+                        RouteFailure::WrongIngress => "El proxy no apunta al ingreso de esta aplicación.",
+                        RouteFailure::IdentityMissing => "Falta la identidad de OpenTunnel. No se registró otro hostname.",
+                        RouteFailure::Unreachable => "Dot necesita una URL HTTPS pública y alcanzable.",
+                    });
+                    continue;
+                }
                 match event.as_str() {
                     "deadline_changed" => self.snapshot_changed=true,
-                    "accepted" | "read_verified" if self.grant_revoked => {},
                     "authorized" => {self.grant_revoked=false;self.snapshot_changed=true; self.authorized=true; self.phase="verify".into(); self.consent=None; self.access="Autorizado · falta comprobar lectura";}
                     "read_verified" => {self.authorized=true;self.verified=true;self.phase="manage".into();self.access="Lectura MCP comprobada";}
                     "verified" => {self.route_failed=false;self.tunnel="HTTPS verificado";self.notice=None;self.phase = self.ready_phase();}
-                    "tls_failed"|"auth_failed"|"wrong_ingress"|"unreachable"|"identity_missing" => {
-                        self.route_failed=true; self.phase="failed".into();
-                        self.notice=Some(match event.as_str(){
-                            "tls_failed"=>"Revisa el certificado TLS del proxy.",
-                            "auth_failed"=>"El proxy no devuelve el desafío OAuth de Session Scheduler.",
-                            "wrong_ingress"=>"El proxy no apunta al ingreso de esta aplicación.",
-                            "identity_missing"=>"Falta la identidad de OpenTunnel. No se registró otro hostname.",
-                            _=>"Dot necesita una URL HTTPS pública y alcanzable.",
-                        });
-                    }
                     "revoked" => {self.grant_revoked=true;self.snapshot_changed=true; self.authorized=false;self.verified=false;self.phase="authorize".into(); self.access="Autorización revocada"; self.consent=None;}
                     "copied" => self.notice=Some("Credencial copiada. Pégala solo en ChatGPT y limpia el portapapeles."),
                     "control_failed"=>self.notice=Some("La solicitud ya no está disponible. Actualiza la conexión."),
@@ -464,6 +480,7 @@ impl Transport {
             .is_some_and(|p| !matches!(p.try_wait(), Ok(None)))
         {
             self.stop();
+            self.health.exited();
             self.route_failed=true; self.phase="failed".into(); self.consent=None; self.verified=false; self.authorized=false;
             self.tunnel = match self.mode {
                 "secure" => {
@@ -554,7 +571,9 @@ mod tests {
         assert!(policy().get("runtimeModeCeiling").is_none());
         assert_eq!(app.destination.as_deref(),Some("http://127.0.0.1:49211/mcp"));
         let generation=policy()["connection"]["generation"].clone();
+        app.receive("tls_failed");
         app.revoke();
+        assert!(app.health.problems().is_empty());
         assert_eq!(policy()["revoked"], true);
         assert_eq!(policy()["cleanup"]["mode"], "https");
         assert_eq!(policy()["cleanup"]["generation"], generation);
@@ -614,6 +633,10 @@ mod tests {
         transport.process = Some(child);
         transport.refresh();
         assert!(transport.route_failed);
+        use crate::health::{Classification, Problem, Stage};
+        assert_eq!(transport.health.problems(), [Problem::TransportExited]);
+        assert_eq!(Problem::TransportExited.classification(), Classification::Transient);
+        assert_eq!(transport.health.first_failure(), Some(Stage::Tunnel));
         assert_eq!(transport.resource.as_deref(), Some("https://first.example/mcp"));
         transport.receive("url https://next.example/mcp");
         assert_eq!(transport.resource.as_deref(), Some("https://next.example/mcp"));
@@ -671,6 +694,32 @@ mod tests {
             transport.subscription,
             "Última suscripción aceptada · challenge confirmado"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn check_route_requests_a_fresh_transport_result() {
+        use crate::health::{Stage, Status};
+        for (mode, failure, result, stage, index) in [
+            ("https", "unreachable", "verified", Stage::Route, 2),
+            ("secure", "disconnected", "connected", Stage::Tunnel, 1),
+        ] {
+            let mut transport = test_transport();
+            transport.mode = mode;
+            transport.receive(failure);
+            assert_eq!(transport.health.first_failure(), Some(stage));
+            let child = Command::new("bash").args(["-c", r#"read -rt 3 request && echo "$request""#])
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            transport.process = Some(child);
+            assert!(transport.can_check());
+            transport.check_route();
+            let output = transport.process.take().unwrap().wait_with_output().unwrap();
+            let command: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(command["action"], "check");
+            transport.receive(result);
+            assert_eq!(transport.health.stages()[index], (stage, Status::Healthy));
+            assert_eq!(transport.health.first_failure(), None);
+        }
     }
 }
 

@@ -3,6 +3,7 @@
 mod connections;
 mod local;
 mod snapshot;
+mod health;
 mod transport;
 
 use local::Local;
@@ -17,6 +18,7 @@ const RECENT: usize = 20;
 enum Pane {
     Sessions,
     Connection,
+    Diagnostics,
 }
 
 struct State {
@@ -50,7 +52,7 @@ impl State {
                 Err(message) => {
                     self.rows = Err(message);
                     self.connections.sync_consent(None);
-                    self.pane = Pane::Connection;
+                    if self.pane != Pane::Diagnostics { self.pane = Pane::Connection; }
                     return;
                 }
             }
@@ -59,13 +61,13 @@ impl State {
         self.rows = server.list();
         self.connections.sync_consent(server.transport.consent.as_deref());
         if self.rows.is_err() {
-            self.pane = Pane::Connection;
+            if self.pane != Pane::Diagnostics { self.pane = Pane::Connection; }
         }
     }
 
     fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         const TRANSPORT_WAKE: WakeKey = WakeKey::new(1);
-        let Some(server) = self.server.as_mut().filter(|server| self.pane == Pane::Connection || !server.transport.mode.is_empty())
+        let Some(server) = self.server.as_mut().filter(|server| self.pane != Pane::Sessions || !server.transport.mode.is_empty())
         else {
             tx.cancel_wake(TRANSPORT_WAKE);
             self.transport_wake = 0.0;
@@ -82,11 +84,15 @@ impl State {
         let before = transport_status(transport);
         transport.refresh();
         let consent_changed = self.connections.sync_consent(transport.consent.as_deref());
-        if std::mem::take(&mut transport.snapshot_changed) {
-            self.rows = server.list();
-            return true;
+        let transport_changed = before != transport_status(transport);
+        let mut changed = false;
+        if let Some(rows) = server.poll_snapshot() {
+            changed = self.rows != rows;
+            self.rows = rows;
         }
-        consent_changed || before != transport_status(transport)
+        let banner_changed = self.pane == Pane::Connection
+            && self.connections.tick_banner(&server.transport.health);
+        changed || banner_changed || consent_changed || transport_changed
     }
 
     fn show(&mut self, pane: Pane) {
@@ -207,10 +213,12 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
             if consent.is_some() { "Conexión · Solicitud" } else { "Conexión" },
             state.pane == Pane::Connection,
             Pane::Connection,
-        ));
+        ))
+        .child(nav_item("diagnostics", "Diagnóstico", state.pane == Pane::Diagnostics, Pane::Diagnostics));
     let title = match state.pane {
         Pane::Sessions => "Sesiones",
         Pane::Connection => "Conexión",
+        Pane::Diagnostics => "Diagnóstico",
     };
     let mut heading = row().w_full().center_y().gap(8.0).child(
         text(title)
@@ -227,15 +235,22 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         false,
         State::refresh,
     ));
-    let panel = col()
+    let mut panel = col()
         .grow(1.0)
         .h_full()
         .padding(24.0)
         .gap(12.0)
         .fill(k.c.surface_raised)
         .child(heading);
+    if state.pane == Pane::Connection
+        && let Some(server) = &state.server
+        && let Some(banner) = connections::banner(&server.transport.health)
+    {
+        panel = panel.child(banner);
+    }
     let body = match state.pane {
         Pane::Sessions => sessions(state),
+        Pane::Diagnostics => connections::diagnostics(state, state.server.as_ref().map(|server| &server.transport)),
         Pane::Connection => match consent {
             Some(handle) => col().w_full().gap(12.0)
                 .child(connections::pending_consent(state, handle)).child(connections::view(state)),
@@ -335,6 +350,7 @@ fn main() {
         poll: Some(State::poll),
         scenes: &[
             ("connections", |s| s.show(Pane::Connection)),
+            ("diagnostics", |s| s.show(Pane::Diagnostics)),
             ("archived", |s| {
                 s.show_archived = true;
                 s.show(Pane::Sessions);
