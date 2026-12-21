@@ -83,7 +83,7 @@ pub fn same_mode(row: &Value, args: &Value) -> bool {
 
 pub fn steer_error(status: &str) -> Value { result(json!({"status":status}), true) }
 
-// Admission stays locked while the provider responds; the registry must remain
+// Only this session stays locked while the provider responds; the registry must remain
 // available to the turn reader. Persist uncertainty before crossing the wire.
 pub fn steer(state: &State, sessions: session_registry::SessionGuard<'_>, args: &Value, grant: &Value, index: Option<usize>) -> Result<Value, &'static str> {
     let id = args["session_id"].as_str().unwrap();
@@ -121,6 +121,10 @@ pub fn steer(state: &State, sessions: session_registry::SessionGuard<'_>, args: 
     };
     let mut sessions = state.sessions.lock().unwrap();
     let row = sessions.get_mut(id).unwrap();
+    if row["turn_id"] != tid || !row["messages"].as_array().is_some_and(|messages| messages.iter()
+        .any(|m| m["message_id"] == message && m["turn_id"] == tid && m["status"] == "unconfirmed")) {
+        return Ok(result(uncertain, true));
+    }
     if let Err(status) = outcome {
         if status == "steer_unconfirmed" { return Ok(result(uncertain, true)); }
         row["messages"].as_array_mut().unwrap().retain(|m| m["message_id"] != message);
@@ -172,7 +176,7 @@ pub fn restart(state: &State, sessions: session_registry::SessionGuard<'_>, args
         Some("opencode") => session.as_str().is_some_and(v2::interrupt),
         Some(_) => false,
         None => state.cancel_writers.lock().unwrap().get(id).cloned().is_some_and(|slot| {
-            schedule_cancel(slot, state.sessions.clone(), id.to_owned(), tid);
+            schedule_cancel(slot, state.sessions.clone(), id.to_owned(), tid.clone());
             true
         }),
     };
@@ -180,6 +184,9 @@ pub fn restart(state: &State, sessions: session_registry::SessionGuard<'_>, args
         // Admission still excludes a competing reservation or queue edit.
         let mut sessions = state.sessions.lock().unwrap();
         let row = sessions.get_mut(id).unwrap();
+        if row["turn_id"] != tid || waiting(row).first().is_none_or(|item| item["receipt"] != receipt) {
+            return result(json!({"status":"restart_blocked"}), true);
+        }
         if row["status"] == "cancelling" { row["status"] = json!("running"); }
         row["queue"].as_array_mut().unwrap().remove(0);
         if let Some(key) = args["clientRequestId"].as_str() { row["receipts"].as_object_mut().unwrap().remove(key); }
@@ -312,7 +319,9 @@ pub fn tool() -> Value {
 
 pub fn manage(state: &State, args: &Value, grant: &Value) -> Value {
     let Some(id) = args["session_id"].as_str() else { return result(json!("Session required"), true) };
-    let _admission = state.admission.lock().unwrap();
+    let gate = (!matches!(args["action"].as_str(), Some("list" | "read")))
+        .then(|| state.gate(format!("session:{id}")));
+    let _session = gate.as_ref().map(|g| g.lock().unwrap());
     let mut sessions = state.sessions.lock().unwrap();
     let Some(row) = sessions.get(id) else { return result(json!("Session not found"), true) };
     let items = waiting(row);

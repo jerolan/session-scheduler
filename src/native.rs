@@ -19,12 +19,20 @@ fn can_dispatch(row: &Value) -> bool {
 
 impl State {
     pub(super) fn native_turn(&self, args: &Value, source: Source<'_>) -> (Value, Option<Launch>) {
+        let gate = args["session_id"].as_str().map(|id| self.gate(format!("session:{id}")));
+        let _session = gate.as_ref().map(|g| g.lock().unwrap());
+        // Native request IDs are unique across sessions, including during preparation.
+        let request = args["request_id"].as_str().map(|key| self.gate(format!("request:{key}")));
+        let _request = request.as_ref().map(|g| g.lock().unwrap());
+        self.admit_native(args, source, false)
+    }
+
+    fn admit_native(&self, args: &Value, source: Source<'_>, fallback: bool) -> (Value, Option<Launch>) {
         let follow = !matches!(source, Source::Delegate);
         let queued = source.queued();
         let Some(prompt) = args["prompt"].as_str().filter(|s| !s.trim().is_empty()) else {
             return denied("invalid_prompt");
         };
-        let _admission = self.admission.lock().unwrap();
         let mut sessions = self.sessions.lock().unwrap();
         let previous = if follow {
             let Some(record) = args["session_id"].as_str().and_then(|id| sessions.get(id)) else {
@@ -115,16 +123,13 @@ impl State {
                 if args["mode"] == "restart" {
                     return (queue::restart(self, sessions, args, grant), None);
                 }
-                if args["mode"] == "steer" || (provider.capabilities().steer && record["status"] == "running"
+                if args["mode"] == "steer" || (!fallback && provider.capabilities().steer && record["status"] == "running"
                     && args["mode"] != "queue" && queue::same_mode(record, args)) {
                     match queue::steer(self, sessions, args, grant, None) {
                         Ok(reply) => return (reply, None),
                         Err("no_running_turn" | "turn_not_ready" | "steer_rejected") if args["mode"] != "steer" => {
                             // Re-read the turn after readiness or a definitive rejection.
-                            let mut fallback = args.clone();
-                            fallback["mode"] = json!("queue");
-                            drop(_admission);
-                            return self.native_turn(&fallback, source);
+                            return self.admit_native(args, source, true);
                         }
                         Err(status) => return (queue::steer_error(status), None),
                     }
@@ -168,7 +173,7 @@ impl State {
         }
         let id = row["session_id"].as_str().unwrap().to_owned();
         // Reject a busy or unowned thread before reserving a turn or recording
-        // a prompt. Keep the admission lock, but never block registry readers on IO.
+        // a prompt. Keep the session gate, but never block registry readers on IO.
         let prepared = if follow && agent == "codex" {
             let Some(head) = row["native_run_id"].as_str()
             else {

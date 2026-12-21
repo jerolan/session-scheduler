@@ -411,6 +411,7 @@ fn launch(mut job: Launch) {
 struct State {
     local_clients: local::Pool,
     admission: Mutex<()>,
+    gates: Mutex<BTreeMap<String, std::sync::Weak<Mutex<()>>>>,
     codex_command: Option<PathBuf>,
     opencode_command: Option<PathBuf>,
     sessions: Sessions,
@@ -468,6 +469,7 @@ impl State {
         Ok(Self {
             local_clients: Default::default(),
             admission: Mutex::new(()),
+            gates: Mutex::default(),
             codex_command: executable("SESSION_SCHEDULER_ACP_COMMAND"),
             opencode_command: executable("SESSION_SCHEDULER_OPENCODE_COMMAND"),
             sessions,
@@ -1094,6 +1096,16 @@ impl State {
         )
     }
 
+    // Never wait for a gate while holding the registry or the gate map.
+    fn gate(&self, key: String) -> Arc<Mutex<()>> {
+        let mut gates = self.gates.lock().unwrap();
+        gates.retain(|_, gate| gate.strong_count() != 0);
+        if let Some(gate) = gates.get(&key).and_then(|g| g.upgrade()) { return gate; }
+        let gate = Arc::new(Mutex::new(()));
+        gates.insert(key, Arc::downgrade(&gate));
+        gate
+    }
+
     fn follow_up(&self, args: &Value, source: Source<'_>) -> (Value, Option<Launch>) {
         let (Some(id), Some(prompt)) = (
             args["session_id"].as_str(),
@@ -1101,6 +1113,8 @@ impl State {
         ) else {
             return (result(json!("Session and prompt required"), true), None);
         };
+        let gate = self.gate(format!("session:{id}"));
+        let _session = gate.lock().unwrap();
         let _admission = self.admission.lock().unwrap();
         let mut sessions = self.sessions.lock().unwrap();
         let Some(record) = sessions.get_mut(id) else {
@@ -1125,6 +1139,7 @@ impl State {
         }
         if let Source::FollowUp(grant) = source {
             if args["mode"] == "restart" {
+                drop(_admission);
                 return (queue::restart(self, sessions, args, grant), None);
             }
             if let Some(reply) = queue::enqueue(record, args, grant) { return (reply, None); }
