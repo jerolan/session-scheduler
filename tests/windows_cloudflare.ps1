@@ -99,7 +99,7 @@ try {
         foreach ($el in $root.FindAll([TreeScope]::Descendants,[Condition]::TrueCondition)) {
             if ($el.GetSupportedPatterns().ProgrammaticName -contains 'ScrollPatternIdentifiers.Pattern') {$el.GetCurrentPattern([ScrollPattern]::Pattern).SetScrollPercent(-1,100)}
         }
-        Button dot-retry
+        $retried=$false
         $until=[datetime]::UtcNow.AddSeconds(20)
         do {
             foreach ($el in $root.FindAll([TreeScope]::Descendants,[Condition]::TrueCondition)) {
@@ -107,6 +107,17 @@ try {
             }
             $labels=$root.FindAll([TreeScope]::Descendants,[Condition]::TrueCondition).Current.Name
             if ($labels -match 'HTTPS verificado') {break}
+            if (!$retried) {
+                $retry=Element 'dot-retry'
+                try {
+                    if ($retry -and $retry.Current.IsEnabled) {
+                        $retry.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+                        $retried=$true
+                    }
+                } catch [ElementNotAvailableException] {
+                    # Recovery can remove the button before invocation. Read the next probe.
+                }
+            }
             Start-Sleep -Milliseconds 350
         } while ([datetime]::UtcNow -lt $until)
         if (!($labels -match 'HTTPS verificado')) {throw 'Application probe failed'}

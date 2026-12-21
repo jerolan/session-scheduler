@@ -427,7 +427,7 @@ fn route(state: &State, transport: &Transport) -> El {
     lines.push(line(format!("Túnel · {}", transport.tunnel)));
     let phase = match transport.phase.as_str() {
         "publishing" => Some("Comprobando la publicación"),
-        "failed" => Some("La comprobación de la ruta falló"),
+        _ if transport.route_failed => Some("La comprobación de la ruta falló"),
         "revoked" => Some("Acceso de Dot revocado"),
         _ => None,
     };
@@ -443,14 +443,14 @@ fn route(state: &State, transport: &Transport) -> El {
                 server.transport.retry();
             }
         }))
-    } else if published {
+    } else if published && transport.route_failed {
         Some(button("dot-retry", "Reintentar ruta", false, |s| {
             if let Some(server) = s.server.as_mut() {
                 server.transport.retry();
             }
             s.refresh();
         }))
-    } else if state.connections.draft.is_none() {
+    } else if !published && state.connections.draft.is_none() {
         lines.push(line("Conecta Dot para leer sesiones del workspace que elijas y recibir avisos de finalización."));
         Some(button("dot-connect", "Conectar Dot", true, |s| {
             s.connections.draft = Some(Draft { port: TextEdit::new("49211"), ..Draft::default() });
@@ -478,22 +478,22 @@ fn mcp_url(transport: &Transport) -> El {
     }
 }
 
+fn needs_authorization_request(transport: &Transport) -> bool {
+    !transport.authorized && transport.consent.is_none()
+}
+
 fn dot(state: &State, transport: &Transport) -> El {
-    let mut lines = vec![line(if transport.authorized { "Autorizado" } else { "Sin autorizar" })];
-    if !transport.authorized && transport.consent.is_none() {
-        lines.push(line(if transport.mode == "secure" {
-            "En Platform, comprueba que el túnel esté asociado al workspace de ChatGPT. En ChatGPT, añade Session Scheduler y selecciona ese túnel."
-        } else {
-            "En ChatGPT, añade Session Scheduler con la URL MCP y autenticación OAuth. La solicitud para aprobar aparecerá arriba."
-        }));
-    }
-    if !transport.registration.is_empty() {
-        lines.push(line(transport.registration));
-    }
+    let mut lines = vec![line(if transport.consent.is_some() {
+        "Solicitud pendiente"
+    } else if transport.authorized {
+        "Autorizado"
+    } else {
+        "No autorizado"
+    })];
     if let Some(message) = state.connections.feedback {
         lines.push(line(message).key("dot-action-feedback"));
     }
-    let action = (!transport.authorized).then(|| {
+    let action = needs_authorization_request(transport).then(|| {
         button_face("dot-chatgpt", "Abrir ChatGPT", true).on_press(|_: &mut State, tx: &mut Tx| {
             let _ = tx.open_url("https://chatgpt.com/plugins");
         })
@@ -548,6 +548,29 @@ fn manage(state: &State, transport: &Transport) -> El {
     }
 }
 
+fn connection_rows(state: &State, transport: &Transport, rows: &mut Vec<El>) {
+    rows.push(route(state, transport));
+    let published = has_publication(transport) && transport.phase != "cleanup_pending";
+    if published {
+        rows.push(setting("dot-workspace", "Workspace local", vec![
+            line(transport.workspace.clone()),
+            line(format!("Alcance · {}", transport.scope)),
+        ], None));
+        rows.push(mcp_url(transport));
+        if needs_authorization_request(transport)
+            && let Some(destination) = &transport.destination
+        {
+            rows.push(setting("dot-target", "Destino MCP local", vec![line(destination.clone())],
+                Some(copy("dot-copy-target", destination.clone()))));
+        }
+        rows.push(dot(state, transport));
+        if transport.authorized {
+            rows.extend(delivery(state, transport));
+        }
+        rows.push(manage(state, transport));
+    }
+}
+
 pub(super) fn view(state: &State) -> El {
     let service = match &state.rows {
         Ok(snapshot) => setting("service", "Servicio local", vec![
@@ -566,27 +589,7 @@ pub(super) fn view(state: &State) -> El {
         rows.push(setting("permissions", "Permisos de Dot", vec![line(snapshot.dot_permissions())], None));
     }
     let transport = &server.transport;
-    rows.push(route(state, transport));
-    let published = has_publication(transport) && transport.phase != "cleanup_pending";
-    if published {
-        rows.push(setting("dot-workspace", "Workspace local", vec![
-            line(transport.workspace.clone()),
-            line(format!("Alcance · {}", transport.scope)),
-        ], None));
-        rows.push(mcp_url(transport));
-        if !transport.authorized
-            && transport.consent.is_none()
-            && let Some(destination) = &transport.destination
-        {
-            rows.push(setting("dot-target", "Destino MCP local", vec![line(destination.clone())],
-                Some(copy("dot-copy-target", destination.clone()))));
-        }
-        rows.push(dot(state, transport));
-        if transport.authorized {
-            rows.extend(delivery(state, transport));
-        }
-        rows.push(manage(state, transport));
-    }
+    connection_rows(state, transport, &mut rows);
     let mut content = col().w_full().gap(12.0).child(list("connection", rows));
     if !has_publication(transport)
         && let Some(draft) = &state.connections.draft
@@ -597,4 +600,104 @@ pub(super) fn view(state: &State) -> El {
         });
     }
     content
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn connection() -> (State, Transport) {
+        let state = State {
+            pane: crate::Pane::Connection,
+            server: None,
+            rows: Err("Sin servicio"),
+            show_archived: false,
+            connections: Setup::default(),
+            transport_wake: 0.0,
+        };
+        let root = std::env::temp_dir().join(format!("scheduler-{}", getrandom::u64().unwrap()));
+        let mut transport = Transport::new(root, 0, 0, String::new());
+        transport.mode = "open";
+        (state, transport)
+    }
+
+    fn labels(el: &El) -> Vec<String> {
+        let mut result = Vec::new();
+        if let Some(text) = &el.text {
+            result.push(text.content.to_string());
+        }
+        result.extend(el.children.iter().flat_map(labels));
+        result
+    }
+
+    #[test]
+    fn pending_request_keeps_existing_grant_revocable() {
+        let (state, mut transport) = connection();
+        transport.authorized = true;
+        transport.consent = Some("request".into());
+        let mut rows = Vec::new();
+        connection_rows(&state, &transport, &mut rows);
+        let labels: Vec<_> = rows.iter().flat_map(labels).collect();
+        assert!(labels.windows(2).any(|pair| pair == ["Dot", "Solicitud pendiente"]));
+        assert!(labels.contains(&"Revocar acceso".into()));
+        for hidden in ["Autorizado", "No autorizado", "Abrir ChatGPT", "Cancelar conexión"] {
+            assert!(!labels.iter().any(|label| label == hidden), "{hidden}");
+        }
+    }
+
+    #[test]
+    fn only_unrequested_authorization_offers_chatgpt() {
+        let (state, mut transport) = connection();
+        assert_eq!(labels(&dot(&state, &transport)), ["Dot", "No autorizado", "Abrir ChatGPT"]);
+        transport.consent = Some("request".into());
+        assert_eq!(labels(&dot(&state, &transport)), ["Dot", "Solicitud pendiente"]);
+        transport.consent = None;
+        transport.authorized = true;
+        assert_eq!(labels(&dot(&state, &transport)), ["Dot", "Autorizado"]);
+    }
+
+    #[test]
+    fn retry_survives_authorization_until_route_recovers() {
+        let (state, mut transport) = connection();
+        for (event, retry) in [
+            ("verified", false), ("tls_failed", true), ("authorized", true),
+            ("read_verified", true), ("revoked", true), ("accepted", true),
+            ("verified", false), ("disconnected", true), ("connected", false),
+        ] {
+            transport.receive(event);
+            let row = labels(&route(&state, &transport));
+            assert_eq!(row.contains(&"Reintentar ruta".into()), retry, "{event}");
+            assert_eq!(row.contains(&"La comprobación de la ruta falló".into()), retry, "{event}");
+            assert!(!row.contains(&"Conectar Dot".into()));
+        }
+    }
+
+    #[test]
+    fn mcp_copy_before_and_after_authorization() {
+        let (mut state, mut transport) = connection();
+        let url = "https://scheduler.example/mcp";
+        transport.resource = Some(url.into());
+        transport.destination = Some("http://127.0.0.1:49211/mcp".into());
+        for authorized in [false, true] {
+            transport.authorized = authorized;
+            for (mode, title) in [("open", "URL MCP"), ("https", "URL MCP"), ("secure", "Bearer MCP")] {
+                transport.mode = mode;
+                let mut rows = Vec::new();
+                connection_rows(&state, &transport, &mut rows);
+                let row = rows.iter().find(|row| labels(row)[0] == title).unwrap();
+                let button = row.children.last().unwrap();
+                assert_eq!(labels(button), ["Copiar"]);
+                assert!(button.handlers.on_press.is_some());
+                if mode != "secure" {
+                    assert_eq!(labels(row), [title, url, "Copiar"]);
+                    let mut tx = Tx::default();
+                    let press = button.handlers.on_press.as_ref().unwrap();
+                    press(rune_el::states::States::one(&mut state), &mut tx);
+                    let write = tx.take_cold(|cold| &mut cold.copy).unwrap();
+                    assert_eq!(write.content().text(), url);
+                }
+                assert_eq!(rows.iter().any(|row| labels(row)[0] == "Destino MCP local"), !authorized);
+            }
+        }
+    }
 }
