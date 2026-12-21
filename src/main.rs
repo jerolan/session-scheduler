@@ -1279,6 +1279,9 @@ impl State {
         }
         if let Some(events) = &self.events {
             if let Some(response) = events.dispatch(method, &request["params"]) {
+                if method == "events/subscribe" && request["params"]["name"] == "turn.completed" && response.is_ok() {
+                    self.sessions.record_activity("subscription");
+                }
                 return (
                     Some(match response {
                         Ok(value) => json!({"jsonrpc":"2.0","id":id,"result":value}),
@@ -1462,16 +1465,17 @@ impl State {
                     "follow_up" if native_session=>{let (response,job)=self.native_turn(args, Source::FollowUp(&request["params"]["_schedulerGrant"]));launch=job;response}
                     "reconnect_session" if native_session=>self.observe_native(args),
                     "cancel_turn"|"reconcile_session"|"archive_session" if native_session=>result(json!({"status":"operation_unavailable"}),true),
-                    "list_sessions" => result(
-                        json!(sessions
+                    "list_sessions" => {
+                        let listed = sessions
                             .lock()
                             .unwrap()
                             .values()
                             .filter(|s| s["archived"] != true)
                             .map(|s| json!({"session_id":s["session_id"],"turn_id":s["turn_id"],"workspace":s["workspace"],"status":s["status"]}))
-                            .collect::<Vec<_>>()),
-                        false,
-                    ),
+                            .collect::<Vec<_>>();
+                        sessions.record_activity("read");
+                        result(json!(listed), false)
+                    }
                     "inspect_session" => match args["session_id"]
                         .as_str()
                         .and_then(|id| sessions.lock().unwrap().get(id).cloned())

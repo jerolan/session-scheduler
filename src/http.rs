@@ -86,6 +86,12 @@ fn start_local_reader(
                     })
                     .collect();
                 let mut snapshot = json!({"sessions":rows});
+                if let Some(at) = sessions.last_activity("read") {
+                    snapshot["last_read_at"] = json!(at);
+                }
+                if let Some(at) = sessions.last_activity("subscription") {
+                    snapshot["last_subscription_at"] = json!(at);
+                }
                 if crate::access::managed() {
                     snapshot["access"] = crate::access::snapshot();
                     let (confirmed, receipt) = events.confirmations();
