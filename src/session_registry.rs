@@ -188,6 +188,8 @@ fn registry_metadata(record: &Value) -> Value {
             "native_message_id",
             "native_run_id",
             "messages",
+            "previous_turns",
+            "unresolved_turn_ids",
             "requests",
             "queue",
             "queue_pause",

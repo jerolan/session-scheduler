@@ -181,17 +181,13 @@ fn session_has_status(record: &Value, statuses: &[&str]) -> bool {
         })
 }
 
-fn reserve_follow_up(record: &mut Value, prompt: &str, queued: bool) -> String {
-    let tid = queue::reserve(record, queued);
+fn archive_unknown(record: &mut Value) {
     if record["status"] == "unknown" {
         let unresolved = record["turn_id"].as_str().unwrap().to_owned();
         let history_turn_index = record["history"]
-            .as_array()
-            .unwrap()
-            .iter()
+            .as_array().map(|history| history.iter()
             .filter(|entry| entry["role"] == "user")
-            .count()
-            - 1;
+            .count().saturating_sub(1));
         record["previous_turns"][&unresolved] = json!({
             "status": "unknown", "stop_reason": null, "result": record["result"],
             "history_turn_index": history_turn_index,
@@ -204,6 +200,11 @@ fn reserve_follow_up(record: &mut Value, prompt: &str, queued: bool) -> String {
             .unwrap()
             .push(json!(unresolved));
     }
+}
+
+fn reserve_follow_up(record: &mut Value, prompt: &str, queued: bool) -> String {
+    let tid = queue::reserve(record, queued);
+    archive_unknown(record);
     record["turn_id"] = json!(tid);
     record["status"] = json!("running");
     record["result"] = json!("");

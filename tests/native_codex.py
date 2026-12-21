@@ -86,7 +86,9 @@ class NativeCodex(unittest.TestCase):
                 self.assertEqual(call('queue', promote), (True, dict(status='no_running_turn')))
                 scenario.write_text('own-thread')
                 self.assertEqual(call('queue', dict(first, action='resume')), (False, dict(resumed=True)))
-                http_events.HttpEvents.wait_queue_end(self, call, second)
+                row = http_events.HttpEvents.wait_queue_end(self, call, second)
+                self.assertEqual(row.get("unresolved_turn_ids"), [first["turn_id"]])
+                self.assertEqual(row["previous_turns"][first["turn_id"]]["status"], "unknown")
                 self.assertEqual(Path(root, 'prompts').read_text().splitlines(), ['B'])
 
     def test_pause_native_failure(self):

@@ -186,6 +186,7 @@ impl State {
         };
         if !source.allowed(&row) { return denied("access_denied"); }
         let receipt = queue::waiting(&row).first().map(|item| item["receipt"].clone());
+        archive_unknown(&mut row);
         let tid = queue::reserve(&mut row, queued);
         if let Some(key) = request {
             row["requests"][key] = json!({"turn_id":tid,"follow":follow,"runtimeMode":args["runtimeMode"],"appliedMode":applied});
