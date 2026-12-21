@@ -2,6 +2,8 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
+export class CredentialError extends Error {}
+
 // The certificate chain can exceed the credential manager's entry size.
 export async function identityStore(directory, vault) {
   const path = join(directory, 'tunnel.enc')
@@ -13,7 +15,7 @@ export async function identityStore(directory, vault) {
   } catch (error) {
     if (error.code !== 'ENOENT') throw error
   }
-  if (bytes && !encoded) throw Error('Profile key unavailable')
+  if (bytes && !encoded) throw new CredentialError('Profile key unavailable')
   if (!encoded) {
     encoded = randomBytes(32).toString('base64')
     await vault.setPassword(encoded)

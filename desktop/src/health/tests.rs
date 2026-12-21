@@ -46,11 +46,16 @@ fn open_disconnected() {
 
 #[test]
 fn own_https_failed() {
-    for event in ["tls_failed", "auth_failed", "wrong_ingress", "unreachable"] {
+    for (event, problem, kind) in [
+        ("tls_failed", HttpsFailed(RouteFailure::Tls), Permanent),
+        ("auth_failed", HttpsFailed(RouteFailure::Auth), Permanent),
+        ("wrong_ingress", HttpsFailed(RouteFailure::WrongIngress), Permanent),
+        ("unreachable", HttpsUnreachable, Transient),
+    ] {
         let mut app = connection("https");
         app.receive(event);
-        assert_eq!(app.health.problems(), [HttpsFailed]);
-        assert_eq!(HttpsFailed.classification(), Permanent);
+        assert_eq!(app.health.problems(), [problem]);
+        assert_eq!(problem.classification(), kind);
         assert_eq!(app.health.first_failure(), Some(Stage::Route));
         app.receive("verified");
         assert_eq!(app.health.stages().map(|(_, status)| status), [Pending, Pending, Healthy, Pending]);
@@ -78,7 +83,7 @@ fn core_rejected() {
     assert_eq!(CoreRejected.classification(), Permanent);
     app.receive("disconnected");
     assert_eq!(app.health.problems(), [OpenDisconnected, CoreRejected]);
-    assert_eq!(app.health.first_failure(), Some(Stage::Tunnel));
+    assert_eq!(app.health.first_failure(), Some(Stage::Dot));
     app.receive("connected");
     assert_eq!(app.health.first_failure(), Some(Stage::Dot));
     app.receive("accepted");
@@ -205,4 +210,14 @@ fn missing_open_identity_fails_the_tunnel_until_reconnected() {
     app.receive("connected");
     assert!(!app.route_failed);
     assert!(app.health.problems().is_empty());
+}
+
+#[test]
+fn periodic_https_success_preserves_consent_feedback() {
+    let mut app = connection("https");
+    app.receive("verified");
+    app.receive("consent request");
+    app.receive("expired request");
+    app.receive("verified");
+    assert_eq!(app.notice, Some("El código venció. Reinicia la autorización en ChatGPT."));
 }

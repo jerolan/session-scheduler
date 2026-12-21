@@ -3,7 +3,10 @@ use rune::{El, row, text};
 use std::time::Duration;
 
 fn cause(health: &Health) -> Option<&'static str> {
-    let problems = health.problems();
+    let mut problems = health.problems();
+    if !health.prolonged_outage {
+        problems.retain(|p| p.stage() == Stage::Dot || p.classification() == Classification::Permanent);
+    }
     health.stages().into_iter().find_map(|(stage, _)| stage_cause(&problems, stage))
 }
 
@@ -12,12 +15,18 @@ pub(super) fn stage_cause(problems: &[Problem], stage: Stage) -> Option<&'static
     let problem = problems.iter().copied().filter(|p| p.stage() == stage)
         .min_by_key(|p| p.classification() == Classification::Transient)?;
     Some(match problem {
+        Problem::PortInUse => "El puerto del transporte está en uso.",
+        Problem::CredentialsMissing => "Faltan credenciales o no se puede acceder al almacén de credenciales.",
+        Problem::PackageMissing => "Falta el paquete de transporte. Reinstala la aplicación.",
+        Problem::ConfigurationFailed => "No se pudo leer o validar la configuración de la ruta.",
+        Problem::PermissionDenied => "Faltan permisos para ejecutar el transporte.",
         Problem::TransportExited => "El proceso de transporte terminó.",
         Problem::SecureDisconnected => "El túnel seguro se desconectó.",
         Problem::OpenDisconnected => "OpenTunnel se desconectó.",
         Problem::IdentityMissing => "Falta la identidad de OpenTunnel.",
-        Problem::HttpsFailed => "Falló la comprobación HTTPS del túnel propio.",
-        Problem::Denied => "Se denegó el acceso a Dot.",
+        Problem::HttpsFailed(failure) => failure.message(),
+        Problem::HttpsUnreachable => "Falló la comprobación HTTPS del túnel propio.",
+        Problem::StartupDenied | Problem::Denied => "Se denegó el acceso a Dot.",
         Problem::CoreRejected => "Session Scheduler rechazó la solicitud de Dot.",
         Problem::SubscriptionFailed => "Falló la suscripción de Dot a los eventos de finalización.",
         Problem::DeliveryFailed => "Falló la entrega del aviso a Dot.",

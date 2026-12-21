@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Resolver } from 'node:dns/promises'
@@ -181,4 +184,36 @@ test('a disposable Cloudflare test admits only its exact public resource and nev
   assert.throws(()=>validateResource('https://different.trycloudflare.com/mcp',trial))
   assert.throws(()=>validateResource('https://localhost/mcp','https://localhost/mcp'))
   assert.throws(()=>validateResource(trial))
+})
+
+for (const statusCode of [408, 429, 502, 503, 504]) {
+  test(`HTTP ${statusCode} is retryable at every HTTPS probe step`, async t => {
+    const proof = json(200, {nonce})
+    const discovery = {statusCode: 401, headers: {'www-authenticate': challenge}}
+    mockNetwork(t, {replies: [{statusCode}, proof, {statusCode}, proof, discovery, {statusCode}]})
+    for (const step of ['nonce', 'MCP', 'metadata']) {
+      assert.equal(await probeResource(resource, nonce), 'unreachable', step)
+    }
+  })
+}
+
+test('a manual HTTPS check supersedes a slower periodic probe', async t => {
+  const {start} = await import('./service.js')
+  const delayed = Promise.withResolvers()
+  mockNetwork(t, {replies: [Object.assign(new Error(), {code: 'CERT_HAS_EXPIRED'})]})
+  Resolver.prototype.resolve4.mock.mockImplementation(async () => [])
+  const reports = []
+  const directory = await mkdtemp(join(tmpdir(), "scheduler-"))
+  t.after(() => rm(directory, {recursive: true, force: true}))
+  const service = await start({directory, mode: 'https', guardPort: 0},
+    {resource, port: 0, generation: 'a'.repeat(32)}, () => ({getPassword: async () => null}),
+    event => reports.push(event))
+  t.after(service.close)
+  reports.length = 0
+  Resolver.prototype.resolve4.mock.mockImplementationOnce(() => delayed.promise)
+  const periodic = service.check()
+  await service.check()
+  delayed.resolve(['93.184.215.14'])
+  await periodic
+  assert.deepEqual(reports, ['unreachable'])
 })

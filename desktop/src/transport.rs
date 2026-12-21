@@ -36,6 +36,9 @@ pub struct Transport {
     process: Option<Child>,
     events: Option<Receiver<String>>,
     connection: Option<Value>,
+    retry_seconds: u64,
+    restart_at: Option<Instant>,
+    probe_at: Option<Instant>,
     cleanup_retry: Instant,
     cleanup_deadline: Instant,
 }
@@ -61,6 +64,9 @@ impl Transport {
             process: None,
             events: None,
             connection: None,
+            retry_seconds: 1,
+            restart_at: None,
+            probe_at: None,
             cleanup_retry: Instant::now(),
             cleanup_deadline: Instant::now(),
         };
@@ -180,11 +186,17 @@ impl Transport {
     }
 
     pub fn can_check(&self) -> bool {
-        matches!(self.mode, "https" | "secure") && self.phase != "cleanup_pending" && self.process.is_some()
+        if self.phase == "cleanup_pending" { return false; }
+        match self.process {
+            Some(_) => matches!(self.mode, "https" | "secure"),
+            None => self.managed,
+        }
     }
 
     pub fn check_route(&mut self) {
-        if self.can_check() { self.control("check", ""); }
+        if self.can_check() {
+            self.retry();
+        }
     }
 
     pub fn retry(&mut self) {
@@ -193,16 +205,46 @@ impl Transport {
             return;
         }
         if self.mode.is_empty() {return;}
+        self.retry_seconds = 1;
+        self.restart_at = None;
+        self.probe_at = None;
+        self.start_route(Instant::now());
+    }
+
+    fn start_route(&mut self, now: Instant) {
         self.notice=None;
         if self.process.is_some() {
             self.control("check", ""); return;
         }
+        self.health.restarting();
         self.phase="publishing".into();
         self.tunnel="Comprobando conexión";
-        if self.launch().is_err() {
-            self.stop(); self.route_failed=true; self.phase="failed".into();
-            self.notice=Some("No arrancó el transporte. Revisa la instalación.");
+        if let Err(error) = self.launch() {
+            use std::io::ErrorKind;
+            match error.kind() {
+                ErrorKind::NotFound => self.health.observe(self.mode, "package_missing"),
+                ErrorKind::PermissionDenied => self.health.observe(self.mode, "permission_denied"),
+                _ => None,
+            };
+            self.transport_failed(now);
         }
+    }
+
+    fn next_retry(seconds: &mut u64, now: Instant) -> Instant {
+        let at = now + Duration::from_secs(*seconds);
+        *seconds = (2 * *seconds).min(60);
+        at
+    }
+
+    fn transport_failed(&mut self, now: Instant) {
+        self.stop();
+        if self.health.exited() == crate::health::Classification::Transient {
+            self.restart_at = Some(Self::next_retry(&mut self.retry_seconds, now));
+        }
+        self.route_failed=true; self.phase="failed".into(); self.consent=None; self.verified=false; self.authorized=false;
+        self.tunnel = if self.restart_at.is_some() { "Reintentando conexión…" } else { "Sin conexión" };
+        self.access = "Sin conexión";
+        self.subscription = "Sin comprobar";
     }
 
     pub fn revoke(&mut self) {
@@ -213,6 +255,7 @@ impl Transport {
         let Some(config) = &self.connection else { return; };
         let pending = json!({"revoked":true,"cleanup":config});
         if self.save_policy(&pending).is_err() {
+            self.managed = false;
             self.stop();
             self.route_failed=true; self.phase="failed".into();
             self.notice=Some("Transporte detenido. No se guardó la revocación. Reintenta antes de cerrar.");
@@ -268,6 +311,8 @@ impl Transport {
     pub fn copy_bearer(&mut self) { if self.mode=="secure" { self.control("copy",""); } }
 
     pub fn stop(&mut self) {
+        self.restart_at = None;
+        self.probe_at = None;
         if let Some(mut child) = self.process.take() {
             drop(child.stdin.take());
             for _ in 0..20 {
@@ -335,8 +380,13 @@ impl Transport {
     }
 
     fn launch(&mut self) -> std::io::Result<()> {
+        #[cfg(not(test))]
         let binary = std::env::current_exe()?;
+        #[cfg(not(test))]
         let root = binary.parent().unwrap();
+        #[cfg(test)]
+        let root = self.directory.as_path();
+        fs::metadata(root.join("transport/main.js"))?;
         let mut command = Command::new(root.join(format!("node{}", std::env::consts::EXE_SUFFIX)));
         command
             .arg(root.join("transport/main.js"))
@@ -394,6 +444,15 @@ impl Transport {
     }
 
     pub fn refresh(&mut self) {
+        self.refresh_at(Instant::now());
+    }
+
+    fn refresh_at(&mut self, now: Instant) {
+        self.poll_transport(now);
+        self.health.tick_route(now);
+    }
+
+    fn poll_transport(&mut self, now: Instant) {
         if let Ok(entries) = workspaces::read(&self.directory.join("state")) {
             if entries != self.workspaces {
                 self.workspaces = entries;
@@ -401,29 +460,48 @@ impl Transport {
             }
         }
         if self.phase == "cleanup_pending" { self.refresh_cleanup(); return; }
+        if self.probe_at.is_some_and(|at| now >= at) {
+            self.probe_at = None;
+            self.control("check", "");
+        }
+        if self.restart_at.is_some_and(|at| now >= at) {
+            self.restart_at = None;
+            self.start_route(now);
+        }
+        // The reader may still be forwarding the terminal cause after try_wait succeeds.
+        // Wait for EOF across UI ticks, never block the UI thread on the reader.
+        let exited = self.process.as_mut().is_some_and(|p| matches!(p.try_wait(), Ok(Some(_))));
         if let Some(events) = &self.events {
-            for event in events.try_iter() {
+            loop {
+                let event = match events.try_recv() {
+                    Ok(event) => event,
+                    Err(TryRecvError::Empty) => return,
+                    Err(TryRecvError::Disconnected) => break,
+                };
                 if self.grant_revoked && matches!(event.as_str(), "accepted" | "read_verified") {
                     continue;
                 }
                 if let Some(failure) = self.health.observe(self.mode, &event) {
                     use crate::health::RouteFailure;
+                    self.probe_at = (failure == RouteFailure::Unreachable).then(|| Self::next_retry(&mut self.retry_seconds, now));
+                    if self.mode == "https" { self.tunnel = "Sin conexión"; }
                     self.route_failed = true;
                     self.phase = "failed".into();
-                    self.notice = Some(match failure {
-                        RouteFailure::Tls => "Revisa el certificado TLS del proxy.",
-                        RouteFailure::Auth => "El proxy no devuelve el desafío OAuth de Session Scheduler.",
-                        RouteFailure::WrongIngress => "El proxy no apunta al ingreso de esta aplicación.",
-                        RouteFailure::IdentityMissing => "Falta la identidad de OpenTunnel. No se registró otro hostname.",
-                        RouteFailure::Unreachable => "Dot necesita una URL HTTPS pública y alcanzable.",
-                    });
+                    self.notice = Some(failure.message());
                     continue;
                 }
                 match event.as_str() {
                     "deadline_changed" => self.snapshot_changed=true,
                     "authorized" => {self.grant_revoked=false;self.snapshot_changed=true; self.authorized=true; self.phase="verify".into(); self.consent=None; self.access="Autorizado · falta comprobar lectura";}
                     "read_verified" => {self.authorized=true;self.verified=true;self.phase="manage".into();self.access="Lectura MCP comprobada";}
-                    "verified" => {self.route_failed=false;self.tunnel="HTTPS verificado";self.notice=None;self.phase = self.ready_phase();}
+                    "verified" => {
+                        self.probe_at = Some(now + Duration::from_secs(10));
+                        if self.route_failed { self.notice = None; }
+                        self.retry_seconds = 1;
+                        self.route_failed = false;
+                        self.tunnel = "HTTPS verificado";
+                        self.phase = self.ready_phase();
+                    }
                     "revoked" => {self.grant_revoked=true;self.snapshot_changed=true; self.authorized=false;self.verified=false;self.phase="authorize".into(); self.access="Autorización revocada"; self.consent=None;}
                     "copied" => self.notice=Some("Credencial copiada. Pégala solo en ChatGPT y limpia el portapapeles."),
                     "control_failed"=>self.notice=Some("La solicitud ya no está disponible. Actualiza la conexión."),
@@ -447,8 +525,13 @@ impl Transport {
                     "oauth_challenge" => {
                         self.access = "OAuth solicitado · pendiente de autorización"
                     }
-                    "connected" => {self.route_failed=false;self.tunnel = "Enlazado";self.phase = self.ready_phase();},
+                    "connected" => {self.retry_seconds=1;self.route_failed=false;self.tunnel = "Enlazado";self.phase = self.ready_phase();},
                     "unsubscribed" => self.subscription = "Suscripción retirada",
+                    "disconnected" | "reconnecting" if self.mode == "open" => {
+                        self.route_failed = false;
+                        self.phase = "reconnecting".into();
+                        self.tunnel = "Reconectando";
+                    }
                     "disconnected" | "reconnecting" => { self.route_failed=true; self.phase="failed".into(); self.tunnel = "Revisa la conexión del túnel"; },
                     "denied" if self.mode == "secure" => {
                         self.access = "Acceso rechazado · revisa el bearer de Secure MCP Tunnel"
@@ -474,23 +557,8 @@ impl Transport {
                 }
             }
         }
-        if self
-            .process
-            .as_mut()
-            .is_some_and(|p| !matches!(p.try_wait(), Ok(None)))
-        {
-            self.stop();
-            self.health.exited();
-            self.route_failed=true; self.phase="failed".into(); self.consent=None; self.verified=false; self.authorized=false;
-            self.tunnel = match self.mode {
-                "secure" => {
-                    "Revisa los puertos y el cliente externo. Vuelve a pulsar Usar Secure MCP Tunnel."
-                }
-                "https" => "Revisa la URL y el puerto local. Reintenta la conexión.",
-                _ => "Revisa el almacén de credenciales y la red. Reintenta OpenTunnel.",
-            };
-            self.access = "Sin conexión";
-            self.subscription = "Sin comprobar";
+        if exited {
+            self.transport_failed(now);
         }
     }
 }
@@ -504,6 +572,207 @@ impl Drop for Transport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    fn fixture(script: &str) -> Transport {
+        let mut app = test_transport();
+        let root = app.directory.clone();
+        fs::create_dir_all(root.join("transport")).unwrap();
+        std::os::unix::fs::symlink("/bin/bash", root.join("node")).unwrap();
+        fs::write(root.join("transport/main.js"), format!("read -r init\n{script}\n")).unwrap();
+        app.publish(json!({"mode":"open"}));
+        app
+    }
+
+    #[cfg(unix)]
+    fn until(app: &mut Transport, ready: impl Fn(&Transport) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !ready(app) {
+            assert!(Instant::now() < deadline, "{} {:?}", app.phase, app.notice);
+            app.refresh();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[cfg(unix)]
+    fn observe_exit(app: &mut Transport, now: Instant) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while app.process.is_some() {
+            assert!(Instant::now() < deadline, "child did not exit");
+            app.refresh_at(now);
+            std::thread::yield_now();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn own_tunnel_detects_outage_without_user_action() {
+        let mut app = fixture(r#"echo verified
+            read -r command && [[ $command == *check* ]] && echo unreachable
+            read -r command"#);
+        app.mode = "https";
+        until(&mut app, |t| t.tunnel == "HTTPS verificado");
+        app.refresh_at(Instant::now() + Duration::from_secs(10));
+        until(&mut app, |t| t.health.first_failure() == Some(crate::health::Stage::Route));
+        assert_ne!(app.tunnel, "HTTPS verificado");
+        fs::remove_dir_all(&app.directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreachable_https_backs_off_until_manual_check() {
+        let mut app = test_transport();
+        app.mode = "https";
+        let child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        app.process = Some(child);
+        let (tx, rx) = mpsc::channel();
+        app.events = Some(rx);
+        let mut now = Instant::now();
+        for seconds in [1, 2, 4, 8, 16, 32, 60, 60, 0, 1] {
+            tx.send("unreachable".into()).unwrap();
+            app.refresh_at(now);
+            now += Duration::from_secs(seconds);
+            if seconds == 0 {
+                app.check_route();
+            } else {
+                app.refresh_at(now - Duration::from_millis(1));
+                app.control("boundary", "");
+                app.refresh_at(now);
+            }
+            app.control("end", "");
+        }
+        let output = app.process.take().unwrap().wait_with_output().unwrap();
+        let requests = String::from_utf8(output.stdout).unwrap();
+        let mut actions = requests.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()["action"].clone());
+        for attempt in 1..=10 {
+            if attempt != 9 { assert_eq!(actions.next(), Some(json!("boundary"))); }
+            assert_eq!(actions.next(), Some(json!("check")));
+            assert_eq!(actions.next(), Some(json!("end")));
+        }
+        assert_eq!(actions.next(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_outage_warns_only_after_one_continuous_minute() {
+        let mut app = test_transport();
+        app.mode = "open";
+        let (tx, rx) = mpsc::channel();
+        app.events = Some(rx);
+        let start = Instant::now();
+        for (second, event) in [(0, "disconnected"), (59, "reconnecting"), (60, "reconnecting")] {
+            tx.send(event.into()).unwrap();
+            app.refresh_at(start + Duration::from_secs(second));
+            assert!(crate::connections::banner(&app.health).is_none());
+        }
+        app.refresh_at(start + Duration::from_millis(60001));
+        assert_eq!(crate::connections::banner_message(&app.health).as_deref(), Some("OpenTunnel se desconectó."));
+        tx.send("connected".into()).unwrap();
+        app.refresh_at(start + Duration::from_secs(62));
+        assert!(crate::connections::banner(&app.health).is_none());
+        tx.send("disconnected".into()).unwrap();
+        app.refresh_at(start + Duration::from_secs(63));
+        assert!(crate::connections::banner(&app.health).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn crash_after_request_denial_still_restarts() {
+        let mut app = fixture("echo connected; echo denied; exit 1");
+        let now = Instant::now();
+        observe_exit(&mut app, now);
+        app.refresh_at(now + Duration::from_secs(1));
+        assert!(app.process.is_some());
+        fs::remove_dir_all(&app.directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn killed_transport_recovers_without_intervention() {
+        let mut app = fixture("echo connected; read -r command");
+        until(&mut app, |t| t.tunnel == "Enlazado");
+        app.process.as_mut().unwrap().kill().unwrap();
+        until(&mut app, |t| t.route_failed);
+        until(&mut app, |t| t.tunnel == "Enlazado");
+        assert!(app.health.problems().is_empty());
+        fs::remove_dir_all(&app.directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repeated_exits_back_off_and_keep_retrying_at_sixty_seconds() {
+        let mut app = fixture("exit 1");
+        let mut now = Instant::now();
+        for seconds in [1, 2, 4, 8, 16, 32, 60, 60, 60] {
+            observe_exit(&mut app, now);
+            now += Duration::from_secs(seconds);
+            app.refresh_at(now - Duration::from_millis(1));
+            assert!(app.process.is_none(), "early restart at {seconds}s");
+            app.refresh_at(now);
+            assert!(app.process.is_some(), "missed restart at {seconds}s");
+        }
+        fs::remove_dir_all(&app.directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn check_route_restarts_immediately_and_resets_wait() {
+        let mut app = fixture("exit 1");
+        let now = Instant::now();
+        observe_exit(&mut app, now);
+        assert!(app.can_check());
+        app.check_route();
+        observe_exit(&mut app, now);
+        app.refresh_at(now + Duration::from_secs(1));
+        assert!(app.process.is_some());
+        fs::remove_dir_all(&app.directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn permanent_exit_keeps_specific_banner_and_never_relaunches() {
+        for (event, cause) in [
+            ("port_in_use", "El puerto del transporte está en uso."),
+            ("credential_required", "Faltan credenciales o no se puede acceder al almacén de credenciales."),
+            ("identity_missing", "Falta la identidad de OpenTunnel."),
+            ("startup_denied", "Se denegó el acceso a Dot."),
+            ("configuration_failed", "No se pudo leer o validar la configuración de la ruta."),
+            ("package_missing", "Falta el paquete de transporte. Reinstala la aplicación."),
+        ] {
+            let mut app = fixture(&format!("echo {event}; echo configuration_failed; exit 1"));
+            observe_exit(&mut app, Instant::now());
+            assert_eq!(crate::connections::banner_message(&app.health).as_deref(), Some(cause));
+            app.refresh_at(Instant::now() + Duration::from_secs(120));
+            assert!(app.process.is_none(), "{event}");
+            assert!(app.can_check());
+            fs::remove_dir_all(&app.directory).unwrap();
+        }
+    }
+
+    #[test]
+    fn missing_package_blocks_restart_until_checked() {
+        let mut app = test_transport();
+        fs::create_dir(&app.directory).unwrap();
+        app.publish(json!({"mode":"open"}));
+        assert_eq!(crate::connections::banner_message(&app.health).as_deref(), Some("Falta el paquete de transporte. Reinstala la aplicación."));
+        assert!(app.can_check());
+        app.refresh_at(Instant::now() + Duration::from_secs(120));
+        assert_eq!(app.phase, "failed");
+        fs::remove_dir_all(&app.directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_executable_transport_reports_permissions() {
+        let mut app = test_transport();
+        let root = app.directory.clone();
+        fs::create_dir_all(root.join("transport")).unwrap();
+        fs::write(root.join("transport/main.js"), "").unwrap();
+        fs::write(root.join("node"), "").unwrap();
+        app.publish(json!({"mode":"open"}));
+        assert_eq!(crate::connections::banner_message(&app.health).as_deref(), Some("Faltan permisos para ejecutar el transporte."));
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn live_registry_keeps_dot_changes_during_owner_edits() {
         let mut app = test_transport();

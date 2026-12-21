@@ -121,3 +121,38 @@ test('operator can obtain keyring names offline without secrets', async t=>{
   await configure('https://second.example')
   assert.notEqual(entry('open'),first)
 })
+
+test('secure readiness backs off until recovery and resets on manual check', async t=>{
+  const reservation = createServer().listen(0,'127.0.0.1')
+  await once(reservation,'listening')
+  const port = reservation.address().port
+  await new Promise(resolve=>reservation.close(resolve))
+  t.mock.timers.enable({apis:['setTimeout','setInterval']})
+  let ok = false
+  t.mock.method(globalThis,'fetch',async()=>({ok}))
+  const events = []
+  const service = await start({mode:'secure',guardPort:0}, {port,readyPort:1},
+    ()=>({getPassword:async()=>'a'.repeat(64)}),event=>events.push(event))
+  t.after(service.close)
+  assert.deepEqual(events,['disconnected'])
+  async function after(seconds) {
+    const before = events.length
+    t.mock.timers.tick(seconds*1000-1)
+    await Promise.resolve()
+    assert.equal(events.length,before)
+    t.mock.timers.tick(1)
+    await Promise.resolve()
+    assert.equal(events.length,before+1)
+    assert.equal(events.at(-1),ok?'connected':'disconnected')
+  }
+  for (const seconds of [1,2,4,8,16,32,60,60]) await after(seconds)
+  await service.check()
+  assert.equal(events.length,10)
+  await after(1)
+  ok = true
+  await after(2)
+  await after(10)
+  ok = false
+  await after(10)
+  await after(1)
+})

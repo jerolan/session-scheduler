@@ -1,4 +1,6 @@
 mod banner;
+#[cfg(test)]
+pub(crate) use tests::banner_message;
 pub(super) use banner::banner;
 mod diagnostics;
 pub use diagnostics::diagnostics;
@@ -468,13 +470,6 @@ fn route(state: &State, transport: &Transport) -> El {
                 server.transport.retry();
             }
         }))
-    } else if published && transport.route_failed {
-        Some(button("dot-retry", "Reintentar ruta", false, |s| {
-            if let Some(server) = s.server.as_mut() {
-                server.transport.retry();
-            }
-            s.refresh();
-        }))
     } else if !published && state.connections.draft.is_none() {
         lines.push(line("Conecta Dot para leer sesiones del entorno y recibir avisos de finalización."));
         Some(button("dot-connect", "Conectar Dot", true, |s| {
@@ -658,6 +653,10 @@ mod tests {
         (state, transport)
     }
 
+    pub(crate) fn banner_message(health: &crate::health::Health) -> Option<String> {
+        super::banner(health).and_then(|el| labels(&el).into_iter().next())
+    }
+
     fn labels(el: &El) -> Vec<String> {
         let mut result = Vec::new();
         if let Some(text) = &el.text {
@@ -747,17 +746,35 @@ mod tests {
     }
 
     #[test]
-    fn retry_survives_authorization_until_route_recovers() {
+    fn brief_open_outage_shows_reconnecting_without_failure() {
         let (state, mut transport) = connection();
-        for (event, retry) in [
+        transport.receive("connected");
+        for event in ["disconnected", "reconnecting"] {
+            transport.receive(event);
+            let row = labels(&route(&state, &transport));
+            assert!(row.contains(&"Túnel · Reconectando".into()), "{row:?}");
+            assert!(!row.contains(&"La comprobación de la ruta falló".into()));
+            let stages = labels(&diagnostics(&state, Some(&transport)));
+            assert!(stages.windows(2).any(|pair| pair == ["Túnel", "Reconectando"]));
+            assert!(!stages.contains(&"Primer fallo".into()));
+            assert!(banner(&transport.health).is_none());
+        }
+        transport.receive("connected");
+        assert!(labels(&route(&state, &transport)).contains(&"Túnel · Enlazado".into()));
+    }
+
+    #[test]
+    fn failed_route_has_no_manual_retry() {
+        let (state, mut transport) = connection();
+        for (event, failed) in [
             ("verified", false), ("tls_failed", true), ("authorized", true),
             ("read_verified", true), ("revoked", true), ("accepted", true),
-            ("verified", false), ("disconnected", true), ("connected", false),
+            ("verified", false), ("disconnected", false), ("connected", false),
         ] {
             transport.receive(event);
             let row = labels(&route(&state, &transport));
-            assert_eq!(row.contains(&"Reintentar ruta".into()), retry, "{event}");
-            assert_eq!(row.contains(&"La comprobación de la ruta falló".into()), retry, "{event}");
+            assert!(!row.contains(&"Reintentar ruta".into()), "{event}");
+            assert_eq!(row.contains(&"La comprobación de la ruta falló".into()), failed, "{event}");
             assert!(!row.contains(&"Conectar Dot".into()));
         }
     }
@@ -820,6 +837,18 @@ mod tests {
     }
 
     #[test]
+    fn diagnostics_reopens_with_last_dot_activity() {
+        let (mut state, transport) = connection();
+        state.rows = Ok(serde_json::from_value(json!({
+            "sessions":[], "last_read_at":"2026-08-01T14:32:05+00:00",
+            "last_subscription_at":"2026-07-30T03:21:09Z"
+        })).unwrap());
+        let text = labels(&diagnostics(&state, Some(&transport)));
+        assert!(text.windows(4).any(|rows| rows == ["Lectura MCP", "Última lectura: 2026-08-01 14:32 UTC",
+            "Suscripción de finalización", "Última suscripción: 2026-07-30 03:21 UTC"]), "{text:?}");
+    }
+
+    #[test]
     fn diagnostics_shows_live_open_tunnel_and_dot_activity() {
         let (state, mut transport) = connection();
         for event in ["connected", "read_verified", "subscribed"] { transport.receive(event); }
@@ -831,7 +860,7 @@ mod tests {
         let view = diagnostics(&state, Some(&transport));
         assert!(view.children[0].children[1].cold.a11y.disabled);
         transport.receive("reconnecting");
-        assert!(labels(&diagnostics(&state, Some(&transport))).windows(2).any(|pair| pair == ["OpenTunnel se desconectó.", "Primer fallo"]));
+        assert!(labels(&diagnostics(&state, Some(&transport))).windows(2).any(|pair| pair == ["Túnel", "Reconectando"]));
     }
 
     #[test]
