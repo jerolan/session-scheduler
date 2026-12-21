@@ -23,6 +23,7 @@ pub fn diagnostics(state: &State, transport: Option<&Transport>) -> El {
             Status::Failed if first == Some(stage) => badge("Primer fallo", false),
             Status::Failed => badge("Falló", false),
             Status::Healthy => badge("Operativo", true),
+            Status::Reconnecting => muted("Reconectando"),
             Status::Pending if stage == Stage::Local => muted("Pendiente"),
             Status::Pending if stage == Stage::Dot && transport.is_some_and(|t| t.authorized) => {
                 muted("Autorizado · lectura pendiente")

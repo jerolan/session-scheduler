@@ -87,7 +87,12 @@ function request(origin, lookup, signal, path, body) {
         'accept': 'application/json, text/event-stream', 'content-type': 'application/json',
         'content-length': Buffer.byteLength(body)
       } : {'accept': 'application/json'}
-    }, resolve)
+    }, response => {
+      if (response.statusCode >= 500 && response.statusCode < 600) {
+        response.destroy()
+        reject(new Error("HTTPS gateway unavailable"))
+      } else resolve(response)
+    })
     req.on('error', reject)
     req.end(body)
   })

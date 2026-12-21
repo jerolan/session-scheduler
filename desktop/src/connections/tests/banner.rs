@@ -6,32 +6,55 @@ fn visible(health: &Health) -> Vec<String> {
     crate::connections::banner(health).as_ref().map(labels).unwrap_or_default()
 }
 
+fn expect_delayed(health: &mut Health, message: &str) {
+    let start = Instant::now();
+    for second in [0, 59, 60] {
+        health.tick_route(start + Duration::from_secs(second));
+        assert!(visible(health).is_empty());
+    }
+    health.tick_route(start + Duration::from_secs(61));
+    assert_eq!(visible(health), [message, "Ver en Diagnóstico"]);
+}
+
 #[test]
 fn transport_exited() {
     let mut health = Health::default();
     health.exited();
+    expect_delayed(&mut health, "El proceso de transporte terminó.");
+    health.restarting();
     assert_eq!(visible(&health), ["El proceso de transporte terminó.", "Ver en Diagnóstico"]);
+    health.observe("open", "connected");
+    assert!(visible(&health).is_empty());
 }
 
 #[test]
 fn secure_disconnected() {
     let mut health = Health::default();
     health.observe("secure", "disconnected");
-    assert_eq!(visible(&health), ["El túnel seguro se desconectó.", "Ver en Diagnóstico"]);
+    expect_delayed(&mut health, "El túnel seguro se desconectó.");
 }
 
 #[test]
 fn open_disconnected() {
     let mut health = Health::default();
     health.observe("open", "disconnected");
-    assert_eq!(visible(&health), ["OpenTunnel se desconectó.", "Ver en Diagnóstico"]);
+    expect_delayed(&mut health, "OpenTunnel se desconectó.");
 }
 
 #[test]
 fn https_failed() {
     let mut health = Health::default();
     health.observe("https", "unreachable");
-    assert_eq!(visible(&health), ["Falló la comprobación HTTPS del túnel propio.", "Ver en Diagnóstico"]);
+    expect_delayed(&mut health, "Falló la comprobación HTTPS del túnel propio.");
+}
+
+#[test]
+fn permanent_https_errors_warn_immediately() {
+    for event in ["tls_failed", "wrong_ingress", "auth_failed"] {
+        let mut health = Health::default();
+        health.observe("https", event);
+        assert_eq!(visible(&health), ["Falló la comprobación HTTPS del túnel propio.", "Ver en Diagnóstico"]);
+    }
 }
 
 #[test]
@@ -103,6 +126,9 @@ fn recovery_reveals_next_problem_then_clears() {
     health.observe("open", "subscription_failed");
     health.observe("open", "denied");
     health.observe("open", "disconnected");
+    let start = Instant::now();
+    health.tick_route(start);
+    health.tick_route(start + Duration::from_secs(61));
     assert_eq!(visible(&health), ["OpenTunnel se desconectó.", "Ver en Diagnóstico"]);
     health.observe("open", "connected");
     assert_eq!(visible(&health)[0], "Se denegó el acceso a Dot.");
@@ -130,7 +156,7 @@ fn opens_diagnostics() {
         return;
     }
     let (mut state, mut transport) = connection();
-    transport.health.exited();
+    transport.health.observe("open", "identity_missing");
     let banner = crate::connections::banner(&transport.health).unwrap();
     let link = banner.children.iter().find(|el| labels(el) == ["Ver en Diagnóstico"]).unwrap();
     let press = link.handlers.on_press.as_ref().unwrap();

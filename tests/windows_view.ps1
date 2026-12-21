@@ -107,6 +107,9 @@ try {
         if ($labels -contains 'Operativo' -and $labels -notcontains 'Acceso remoto') {
             throw 'Missing remote access row'
         }
+        if ($labels -contains "Túnel · Reconectando" -and $labels -contains "La comprobación de la ruta falló") {
+            throw "OpenTunnel reconnection reported as a failure"
+        }
         if ($labels -contains 'Reintentar ruta' -and $labels -notcontains 'La comprobación de la ruta falló') {
             throw 'Unexpected route retry'
         }
