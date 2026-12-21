@@ -65,7 +65,7 @@ impl State {
 
     fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         const TRANSPORT_WAKE: WakeKey = WakeKey::new(1);
-        let Some(server) = self.server.as_mut().filter(|server| !server.transport.mode.is_empty())
+        let Some(server) = self.server.as_mut().filter(|server| self.pane == Pane::Connection || !server.transport.mode.is_empty())
         else {
             tx.cancel_wake(TRANSPORT_WAKE);
             self.transport_wake = 0.0;

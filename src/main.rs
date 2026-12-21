@@ -1308,6 +1308,14 @@ impl State {
                     }));
                 }
                 catalog["tools"].as_array_mut().unwrap().push(json!({
+                    "name":"register_workspace", "description":"Full access: register an existing folder by absolute path.",
+                    "inputSchema":{"type":"object","properties":{"path":{"type":"string"},"name":{"type":"string"}},"required":["path"],"additionalProperties":false}
+                }));
+                catalog["tools"].as_array_mut().unwrap().push(json!({
+                    "name":"remove_workspace", "description":"Full access: remove a workspace by its listed path. Keep folder and history.",
+                    "inputSchema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}
+                }));
+                catalog["tools"].as_array_mut().unwrap().push(json!({
                     "name":"list_workspaces", "description":"List the names and paths of all registered workspaces.",
                     "inputSchema":{"type":"object","properties":{},"additionalProperties":false}
                 }));
@@ -1360,6 +1368,7 @@ impl State {
                 let local = if name == "delegate" { args["agent"] == "acp" } else { local_session };
                 match name {
                     "list_workspaces" => result(json!(access::registry()), false),
+                    "register_workspace" | "remove_workspace" => access::change_workspace(name, args),
                     "list_providers" => result(json!(Provider::catalog(&self.local_clients)), false),
                     _ if !providers::validate(name,args,local) => result(json!({"status":"unsupported_option"}),true),
                     _ if unsupported =>

@@ -8,6 +8,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "../../src/workspaces.rs"]
+mod workspaces;
+use workspaces::Workspace;
+
 pub struct Transport {
     pub mode: &'static str,
     pub notice: Option<&'static str>,
@@ -15,7 +19,7 @@ pub struct Transport {
     pub access: &'static str,
     pub subscription: &'static str,
     pub resource: Option<String>,
-    pub workspaces: Vec<Value>,
+    pub workspaces: Vec<Workspace>,
     pub phase:String,
     pub route_failed: bool,
     pub consent:Option<String>,
@@ -38,8 +42,7 @@ pub struct Transport {
 impl Transport {
     pub fn new(directory: PathBuf, port: u16, guard: u16, key: String) -> Self {
         let mut transport = Self {
-            workspaces: fs::read(directory.join("state/workspaces.json")).ok()
-                .and_then(|data| serde_json::from_slice(&data).ok()).unwrap_or_default(),
+            workspaces: workspaces::read(&directory.join("state")).unwrap_or_default(),
             phase:"local".into(),
             route_failed: false,
             consent:None,verified:false,snapshot_changed:false,authorized:false,destination:None,managed:false,
@@ -66,13 +69,13 @@ impl Transport {
         transport
     }
 
-    fn save_workspaces(&mut self, entries: Vec<Value>) -> Result<(), &'static str> {
-        let file = self.directory.join("state/workspaces.json");
-        let tmp = file.with_extension("new");
-        fs::write(&tmp, json!(entries).to_string()).and_then(|_| fs::rename(tmp,file))
-            .map_err(|_| "No se pudo guardar el registro de workspaces.")?;
+    fn edit_registry(&mut self, edit: impl FnOnce(&mut Vec<Workspace>) -> Result<(), &'static str>) -> Result<(), &'static str> {
+        let (entries, result) = workspaces::update(&self.directory.join("state"), |entries| {
+            let result = edit(entries);
+            (entries.clone(), result)
+        }).map_err(|_| "No se pudo guardar el registro de workspaces.")?;
         self.workspaces = entries;
-        Ok(())
+        result
     }
 
     pub fn add_workspace(&mut self, name: &str, folder: &str) -> Result<(), &'static str> {
@@ -82,19 +85,22 @@ impl Transport {
             return Err("Indica un nombre y la ruta absoluta de una carpeta existente.");
         }
         let path = path.canonicalize().map_err(|_| "No se pudo abrir la carpeta.")?;
-        if self.workspaces.iter().any(|entry| entry["path"] == json!(path)) {
-            return Err("La carpeta ya está registrada.");
-        }
-        let mut entries = self.workspaces.clone();
-        entries.push(json!({"name":name,"path":path}));
-        self.save_workspaces(entries)
+        self.edit_registry(|entries| {
+            if entries.iter().any(|entry| entry.path == path) {
+                return Err("La carpeta ya está registrada.");
+            }
+            entries.push(Workspace { name: name.to_owned(), path });
+            Ok(())
+        })
     }
 
-    pub fn remove_workspace(&mut self, index: usize) -> Result<(), &'static str> {
-        let mut entries = self.workspaces.clone();
-        if index >= entries.len() { return Err("El workspace ya no está registrado."); }
-        entries.remove(index);
-        self.save_workspaces(entries)
+    pub fn remove_workspace(&mut self, path: &std::path::Path) -> Result<(), &'static str> {
+        self.edit_registry(|entries| {
+            let index = entries.iter().position(|entry| entry.path == path)
+                .ok_or("El workspace ya no está registrado.")?;
+            entries.remove(index);
+            Ok(())
+        })
     }
 
     fn save_policy(&self, policy: &Value) -> std::io::Result<()> {
@@ -386,6 +392,12 @@ impl Transport {
     }
 
     pub fn refresh(&mut self) {
+        if let Ok(entries) = workspaces::read(&self.directory.join("state")) {
+            if entries != self.workspaces {
+                self.workspaces = entries;
+                self.snapshot_changed = true;
+            }
+        }
         if self.phase == "cleanup_pending" { self.refresh_cleanup(); return; }
         if let Some(events) = &self.events {
             for event in events.try_iter() {
@@ -482,6 +494,22 @@ impl Drop for Transport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn live_registry_keeps_dot_changes_during_owner_edits() {
+        let mut app = test_transport();
+        let root = app.directory.clone();
+        fs::create_dir_all(root.join("state")).unwrap();
+        let mut dot = Transport::new(root.clone(),0,0,String::new());
+        dot.add_workspace("Dot",root.to_str().unwrap()).unwrap();
+        app.refresh();
+        assert_eq!(app.workspaces.len(),1);
+        app.add_workspace("Owner",root.join("state").to_str().unwrap()).unwrap();
+        dot.remove_workspace(&root.canonicalize().unwrap()).unwrap();
+        app.refresh();
+        assert_eq!(app.workspaces.len(),1);
+        assert_eq!(app.workspaces[0].name,"Owner");
+        fs::remove_dir_all(root).unwrap();
+    }
 
     fn test_transport() -> Transport {
         let root = std::env::temp_dir().join(format!("scheduler-{}", getrandom::u64().unwrap()));
@@ -497,9 +525,9 @@ mod tests {
         app.add_workspace("Second",root.join("state").to_str().unwrap()).unwrap();
         let mut next = Transport::new(root.clone(),0,0,String::new());
         assert_eq!(next.workspaces.len(),2);
-        next.remove_workspace(0).unwrap();
+        next.remove_workspace(&root.canonicalize().unwrap()).unwrap();
         let last = Transport::new(root.clone(),0,0,String::new());
-        assert_eq!(last.workspaces[0]["name"],"Second");
+        assert_eq!(last.workspaces[0].name,"Second");
         fs::remove_dir_all(root).unwrap();
     }
 

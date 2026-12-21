@@ -6,6 +6,8 @@ Consulta el [alta de Dot](desktop/README.md) y la [guía de agentes](docs/dot-wi
 
 Vuelve a autorizar a Dot en **Conexión**. El registro empieza vacío. En **Workspaces → Agregar**, indica el nombre y la ruta absoluta de cada carpeta. Dot consulta `list_workspaces` y usa el `path` devuelto como `workspace`. Los cambios se ven en la siguiente llamada.
 
+Con **Full access**, Dot puede llamar a `register_workspace` con `path` (ruta absoluta de una carpeta existente) y `name` opcional. Si omite el nombre, se usa el de la carpeta. Si ya está registrada, recibe la entrada original. Para quitarla, llama a `remove_workspace` con el `path` de `list_workspaces`. Ambos cambios se reflejan en **Conexión**. Con un nivel menor, ambas herramientas devuelven `full_access_required`.
+
 Elige el máximo al aprobar OAuth o antes de publicar Secure MCP Tunnel. Read-only es la selección inicial: permite consultar sesiones y recibir avisos, pero rechaza encargos y cambios. Los demás niveles, de menor a mayor, son Supervised, Auto-accept edits, Auto y Full access.
 
 En `delegate` y `follow_up` incluye `runtimeMode`: `supervised`, `auto-accept-edits`, `auto` o `full-access`. Si falta, el core responde `runtime_mode_required`; si supera el máximo, `runtime_mode_exceeds_ceiling`. El control limita la solicitud. Cada agente mantiene sus propios controles de ejecución.

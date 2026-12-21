@@ -589,15 +589,15 @@ pub(super) fn view(state: &State) -> El {
     let transport = &server.transport;
     let mut entries = vec![];
     for (index,entry) in transport.workspaces.iter().enumerate() {
-        let name = entry["name"].as_str().unwrap_or_default();
-        let path = entry["path"].as_str().unwrap_or_default();
+        let name = &entry.name;
+        let path = entry.path.clone();
         entries.push(row().key(format!("workspace-{index}")).w_full().center_y().gap(8.0)
-            .child(col().grow(1.0).child(detail(name.to_owned())).child(line(path.to_owned())))
+            .child(col().grow(1.0).child(detail(name.to_owned())).child(line(path.display().to_string())))
             .child(button_face("remove-workspace","Quitar",false).key(format!("remove-{index}"))
                 .label(format!("Quitar {name}"))
                 .on_press(move |s: &mut State| {
                     if let Some(server) = &mut s.server {
-                        s.connections.registry_error = server.transport.remove_workspace(index).err();
+                        s.connections.registry_error = server.transport.remove_workspace(&path).err();
                     }
                 })));
     }

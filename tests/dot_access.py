@@ -3,6 +3,54 @@ from pathlib import Path
 import http_events
 
 class DotAccess(unittest.TestCase):
+    def test_remove_workspace_preserves_history_and_blocks_new_turns(self):
+        self.policy.write_text('{"runtimeModeCeiling":"full-access"}')
+        self.registry.write_text(json.dumps(self.projects))
+        with self.workspace_mcp(self.state, '', extra=self.extra) as (rpc,call):
+            item = self.projects[0]
+            args = dict(workspace=item['path'], prompt='hello', runtimeMode='supervised')
+            error,ids = call('delegate',args)
+            self.assertFalse(error,ids)
+            self.assertIn('remove_workspace',[t['name'] for t in rpc('tools/list',{})['tools']])
+            self.assertEqual(call('remove_workspace',dict(path=item['path'])),(False,item))
+            self.assertEqual(call('list_workspaces',{}),(False,self.projects[1:]))
+            self.assertTrue(Path(item['path']).is_dir())
+            self.assertFalse(call('inspect_session',ids)[0])
+            self.assertEqual(call('delegate',args)[1]['status'],'workspace_not_registered')
+            self.assertEqual(call('follow_up',dict(ids,prompt='more',runtimeMode='auto'))[1]['status'],'workspace_not_registered')
+
+    def test_registration_requires_existing_absolute_folder_and_preserves_first_name(self):
+        self.policy.write_text('{"runtimeModeCeiling":"full-access"}')
+        with self.workspace_mcp(self.state, '', extra=self.extra) as (_,call):
+            for path in ['.',str(self.state/'missing'),str(self.policy)]:
+                self.assertEqual(call('register_workspace',dict(path=path)),(True,dict(status='invalid_workspace')))
+            item = self.projects[0]
+            self.assertEqual(call('register_workspace',dict(path=item['path'])),(False,item))
+            alias = self.state/'alias'
+            alias.symlink_to(item['path'],target_is_directory=True)
+            self.assertEqual(call('register_workspace',dict(path=str(alias),name='Other')),(False,item))
+            self.assertEqual(call('list_workspaces',{}),(False,[item]))
+
+    def test_lower_ceilings_require_full_access_to_change_registry(self):
+        with self.workspace_mcp(self.state, '', extra=self.extra) as (_,call):
+            for level in ['read-only','supervised','auto-accept-edits','auto']:
+                self.policy.write_text(json.dumps(dict(runtimeModeCeiling=level)))
+                for tool in ['register_workspace','remove_workspace']:
+                    self.assertEqual(call(tool,dict(path=self.projects[0]['path'])),
+                                     (True,dict(status='full_access_required')))
+
+    def test_full_access_registers_then_delegates(self):
+        self.policy.write_text('{"runtimeModeCeiling":"full-access"}')
+        with self.workspace_mcp(self.state, '', extra=self.extra) as (rpc,call):
+            tools = {t['name']:t['inputSchema'] for t in rpc('tools/list',{})['tools']}
+            self.assertEqual(tools['register_workspace']['required'],['path'])
+            item = dict(self.projects[0],name='Custom')
+            self.assertEqual(call('register_workspace',item),(False,item))
+            self.assertEqual(call('list_workspaces',{}),(False,[item]))
+            error,ids = call('delegate',dict(workspace=item['path'],prompt='hello',runtimeMode='supervised'))
+            self.assertFalse(error,ids)
+            self.assertIn('session_id',ids)
+
     raw_modes = True
     workspace_mcp = http_events.HttpEvents.workspace_mcp
 

@@ -59,6 +59,9 @@ pub fn authorize(name: &str, args: &Value, caller: Option<&Value>) -> Result<(),
     if matches!(name, "list_workspaces" | "list_sessions" | "inspect_session" | "list_providers" | "confirm_event") {
         return Ok(());
     }
+    if matches!(name, "register_workspace" | "remove_workspace") && !matches!(ceiling, Ceiling::Mode(RuntimeMode::FullAccess)) {
+        return Err("full_access_required");
+    }
     let Ceiling::Mode(maximum) = ceiling else { return Err("read_only"); };
     if matches!(name, "delegate" | "follow_up") {
         let requested = args.get("runtimeMode").ok_or("runtime_mode_required")?;
@@ -85,23 +88,61 @@ pub fn snapshot() -> Value {
     json!({"runtimeModeCeiling":p["runtimeModeCeiling"],"revoked":p["revoked"]==true,"harnesses":harnesses})
 }
 
-#[derive(Deserialize, Serialize)]
-pub struct Workspace {
-    name: String,
-    path: PathBuf,
-}
-
-pub fn registry() -> Vec<Workspace> {
-    env::var_os("SESSION_SCHEDULER_STATE_DIR")
-        .and_then(|dir| std::fs::read(PathBuf::from(dir).join("workspaces.json")).ok())
-        .and_then(|data| serde_json::from_slice(&data).ok())
-        .unwrap_or_default()
-}
-
 pub fn registered(path: &Path) -> bool {
     path.is_absolute() && path.is_dir() && registry().iter().any(|entry| {
         // Rust returns verbatim paths on Windows, including for ordinary drive paths.
         entry.path == path || (cfg!(windows) && entry.path.is_absolute()
             && entry.path.canonicalize().is_ok_and(|p| p == path))
     })
+}
+
+#[path = "workspaces.rs"]
+mod workspaces;
+
+pub fn registry() -> Vec<workspaces::Workspace> {
+    env::var_os("SESSION_SCHEDULER_STATE_DIR")
+        .and_then(|dir| workspaces::read(Path::new(&dir)).ok()).unwrap_or_default()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Registration {
+    path: PathBuf,
+    name: Option<String>,
+}
+
+pub fn change_workspace(tool: &str, args: &Value) -> Value {
+    let Ok(Registration { path, name }) = serde_json::from_value(args.clone()) else {
+        return result(json!({"status":"invalid_workspace"}), true);
+    };
+    let remove = tool == "remove_workspace";
+    if !path.is_absolute() || (remove && name.is_some()) {
+        return result(json!({"status":"invalid_workspace"}), true);
+    }
+    // A missing directory can still be removed using its listed path.
+    let path = if remove {
+        path
+    } else if let Some(folder) = path.canonicalize().ok().filter(|p| p.is_dir()) {
+        folder
+    } else {
+        return result(json!({"status":"invalid_workspace"}), true);
+    };
+    let saved = env::var_os("SESSION_SCHEDULER_STATE_DIR").and_then(|dir| {
+        workspaces::update(Path::new(&dir), |entries| {
+            let index = entries.iter().position(|w| w.path == path);
+            if remove { return index.map(|i| entries.remove(i)); }
+            if let Some(i) = index { return Some(entries[i].clone()); }
+            let name = name.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
+                path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
+            });
+            let entry = workspaces::Workspace { name, path };
+            entries.push(entry.clone());
+            Some(entry)
+        }).ok()
+    });
+    match saved {
+        Some(Some(entry)) => result(json!(entry), false),
+        Some(None) => result(json!({"status":"workspace_not_registered"}), true),
+        None => result(json!({"status":"workspace_registry_unavailable"}), true),
+    }
 }
