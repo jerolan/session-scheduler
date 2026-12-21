@@ -798,8 +798,8 @@ mod tests {
         transport.receive("unreachable");
         transport.receive("denied");
         let text = labels(&diagnostics(&state, Some(&transport)));
-        assert!(text.windows(8).any(|rows| rows == ["Servicio local", "Pendiente", "Túnel", "Sin comprobar",
-            "Ruta (HTTPS)", "Primer fallo", "Dot", "Falló"]), "{text:?}");
+        assert!(text.windows(9).any(|rows| rows == ["Servicio local", "Pendiente", "Túnel", "Sin comprobar",
+            "Ruta (HTTPS)", "Falló la comprobación HTTPS del túnel propio.", "Primer fallo", "Dot", "Falló"]), "{text:?}");
         assert!(labels(&diagnostics(&state, None)).windows(2).any(|pair| pair == ["Servicio local", "Primer fallo"]));
     }
 
@@ -831,7 +831,7 @@ mod tests {
         let view = diagnostics(&state, Some(&transport));
         assert!(view.children[0].children[1].cold.a11y.disabled);
         transport.receive("reconnecting");
-        assert!(labels(&diagnostics(&state, Some(&transport))).windows(2).any(|pair| pair == ["Túnel", "Primer fallo"]));
+        assert!(labels(&diagnostics(&state, Some(&transport))).windows(2).any(|pair| pair == ["OpenTunnel se desconectó.", "Primer fallo"]));
     }
 
     #[test]

@@ -29,7 +29,12 @@ pub fn diagnostics(state: &State, transport: Option<&Transport>) -> El {
             }
             Status::Pending => muted("Sin comprobar"),
         };
-        setting(key, name, vec![], Some(status))
+        let lines = if first == Some(stage) {
+            super::banner::stage_cause(&health.problems(), stage).into_iter().map(line).collect()
+        } else {
+            Vec::new()
+        };
+        setting(key, name, lines, Some(status))
     }).collect();
     let heading = row().w_full().center_y().gap(8.0)
         .child(label("Revisión por etapas").grow(1.0))

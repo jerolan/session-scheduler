@@ -1,9 +1,17 @@
-use crate::health::{Health, Problem};
+use crate::health::{Classification, Health, Problem, Stage};
 use rune::{El, row, text};
 use std::time::Duration;
 
 fn cause(health: &Health) -> Option<&'static str> {
-    health.problems().into_iter().find_map(|problem| Some(match problem {
+    let problems = health.problems();
+    health.stages().into_iter().find_map(|(stage, _)| stage_cause(&problems, stage))
+}
+
+pub(super) fn stage_cause(problems: &[Problem], stage: Stage) -> Option<&'static str> {
+    // Stable ties keep Dot access ahead of subscription and delivery.
+    let problem = problems.iter().copied().filter(|p| p.stage() == stage)
+        .min_by_key(|p| p.classification() == Classification::Transient)?;
+    Some(match problem {
         Problem::TransportExited => "El proceso de transporte terminó.",
         Problem::SecureDisconnected => "El túnel seguro se desconectó.",
         Problem::OpenDisconnected => "OpenTunnel se desconectó.",
@@ -15,7 +23,7 @@ fn cause(health: &Health) -> Option<&'static str> {
         Problem::DeliveryFailed => "Falló la entrega del aviso a Dot.",
         Problem::Retrying { since, observed } if observed.duration_since(since) <= Duration::from_secs(60) => return None,
         Problem::Retrying { .. } => "La entrega del aviso a Dot lleva más de un minuto en reintentos.",
-    }))
+    })
 }
 
 pub(crate) fn banner(health: &Health) -> Option<El> {

@@ -70,6 +70,14 @@ impl Health {
 pub enum Classification { Transient, Permanent }
 
 impl Problem {
+    pub fn stage(self) -> Stage {
+        match self {
+            Self::TransportExited | Self::SecureDisconnected | Self::OpenDisconnected | Self::IdentityMissing => Stage::Tunnel,
+            Self::HttpsFailed => Stage::Route,
+            Self::Denied | Self::CoreRejected | Self::SubscriptionFailed | Self::DeliveryFailed | Self::Retrying { .. } => Stage::Dot,
+        }
+    }
+
     pub fn classification(self) -> Classification {
         match self {
             Self::IdentityMissing | Self::HttpsFailed | Self::Denied | Self::CoreRejected | Self::SubscriptionFailed | Self::DeliveryFailed => Classification::Permanent,
