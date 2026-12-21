@@ -1403,7 +1403,7 @@ impl State {
                 }
                 let local = if name == "delegate" { args["agent"] == "acp" } else { local_session };
                 match name {
-                    "queue" => queue::manage(self, args),
+                    "queue" => queue::manage(self, args, &request["params"]["_schedulerGrant"]),
                     "list_workspaces" => result(json!(access::registry()), false),
                     "register_workspace" | "remove_workspace" => access::change_workspace(name, args),
                     "list_providers" => result(json!(Provider::catalog(&self.local_clients)), false),

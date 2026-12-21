@@ -901,6 +901,27 @@ for line in sys.stdin:
                 for action in ['edit', 'cancel', 'reorder', 'resume']:
                     self.assertEqual(call('queue', dict(args, action=action, text='change')), (True, dict(status='read_only')))
 
+    def dispatched(self, root, call, sid, last):
+        Path(root, 'release-turn').touch()
+        self.wait_queue_end(call, dict(session_id=sid, message_id=last))
+        return Path(root, 'reconciliation-prompts').read_text().splitlines()
+
+    def test_manage_edit_dispatches_replacement(self):
+        with tempfile.TemporaryDirectory() as root, self.workspace_mcp(root, root) as (_, call):
+            sid, [mid] = self.queued(call, root, 'original')
+            args = dict(session_id=sid, action='edit', message_id=mid)
+            self.assertTrue(call('queue', dict(args, text=''))[0])
+            self.assertFalse(call('queue', dict(args, text='updated'))[0])
+            self.assertEqual(self.dispatched(root, call, sid, mid), ['hold_turn', 'updated'])
+
+    def test_manage_rejects_dispatched_message(self):
+        with tempfile.TemporaryDirectory() as root, self.workspace_mcp(root, root) as (_, call):
+            sid, [mid] = self.queued(call, root, 'B')
+            self.dispatched(root, call, sid, mid)
+            for action in ['edit', 'cancel', 'reorder']:
+                args = dict(session_id=sid, action=action, message_id=mid, text='new')
+                self.assertEqual(call('queue', args), (True, dict(status='message_not_queued', message_id=mid)))
+
     def test_queue_rechecks_original_grant(self):
         with tempfile.TemporaryDirectory() as root:
             policy = Path(root, 'grant.json')

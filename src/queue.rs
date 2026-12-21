@@ -123,16 +123,18 @@ pub fn tool() -> Value {
         "inputSchema":{"type":"object","required":["session_id","action"],"additionalProperties":false,
             "properties":{
                 "session_id":{"type":"string"},
-                "action":{"type":"string","enum":["list","read"]},
+                "action":{"type":"string","enum":["list","read","edit"]},
                 "message_id":{"type":"string"},
+                "text":{"type":"string","minLength":1},
                 "offset":{"type":"integer","minimum":0,"default":0},
                 "limit":{"type":"integer","minimum":1,"maximum":100,"default":20}
             }}})
 }
 
-pub fn manage(state: &State, args: &Value) -> Value {
+pub fn manage(state: &State, args: &Value, grant: &Value) -> Value {
     let Some(id) = args["session_id"].as_str() else { return result(json!("Session required"), true) };
-    let sessions = state.sessions.lock().unwrap();
+    let _admission = state.admission.lock().unwrap();
+    let mut sessions = state.sessions.lock().unwrap();
     let Some(row) = sessions.get(id) else { return result(json!("Session not found"), true) };
     let items = waiting(row);
     if args["action"] == "list" {
@@ -150,10 +152,27 @@ pub fn manage(state: &State, args: &Value) -> Value {
     }
     let locate = |key: &Value| items.iter().position(|item| item["receipt"]["message_id"] == *key);
     let message = &args["message_id"];
-    let Some(index) = locate(message) else { return result(json!({"status":"message_not_queued"}), true) };
+    let Some(index) = locate(message) else { return result(json!({"status":"message_not_queued","message_id":message}), true) };
     let item = &items[index];
     if args["action"] == "read" {
         return result(json!({"message_id":message,"text":item["args"]["prompt"]}), false);
     }
-    result(json!({"status":"invalid_queue_action"}), true)
+    // A caller cannot replace the prompt of a more privileged turn.
+    if let Err(status) = access::authorize("follow_up", &item["args"], Some(grant)) {
+        return result(json!({"status":status}), true);
+    }
+    match args["action"].as_str() {
+        Some("edit") => {
+            let Some(text) = args["text"].as_str().filter(|s| !s.is_empty()) else {
+                return result(json!({"status":"text_required"}), true);
+            };
+            if row["agent"] == "acp" && text.len() > local_acp::MAX_PROMPT {
+                return result(json!({"status":"unsupported_option"}), true);
+            }
+            sessions.get_mut(id).unwrap()["queue"][index]["args"]["prompt"] = json!(text);
+        }
+        _ => return result(json!({"status":"invalid_queue_action"}), true),
+    }
+    state.sessions.wake_queue();
+    result(json!({"message_id":message}), false)
 }
