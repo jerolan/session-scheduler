@@ -146,10 +146,13 @@ fn load_records(
                 crate::claude::expire(&mut record);
             }
         }
-        record["restart_blocked"] = json!(active || unresolved);
+        record["restart_blocked"] = json!(active || (unresolved && record["native_adapter"] != true));
         if record["native_adapter"] == true {
             if record["agent"] == "acp" {
                 record["restart_blocked"] = json!(true);
+                if !active && !crate::queue::waiting(&record).is_empty() && record["queue_pause"].is_null() {
+                    record["queue_pause"] = json!("recovery_required");
+                }
                 record["capabilities"]["continue"] = json!(false);
                 record["capabilities"]["change_model"] = json!(false);
             }

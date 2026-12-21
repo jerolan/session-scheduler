@@ -84,6 +84,7 @@ Consulta `capabilities.steer` en `inspect_session`. Cada envío aceptado devuelv
 En HTTP, el core conserva la cola al reiniciar. Antes de enviar el siguiente
 mensaje comprueba el acceso de Dot y el registro del workspace. Si se perdió
 la conexión, debe confirmar el desenlace del turno anterior sin reenviarlo.
+Si no puede observar ese turno, la cola queda en `recovery_required`. En Claude, `resume` permite continuar la sesión sin repetir el turno interrumpido. ACP local pierde su conexión al reiniciar.
 
 Para gestionar los mensajes pendientes, llama a `queue` con `session_id` y `action`:
 

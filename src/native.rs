@@ -111,9 +111,6 @@ impl State {
             if old["native_adapter"] != true
                 || old["archived"] == true
                 || (old["restart_blocked"] == true && old["queue_pause"].is_null())
-                || old["unresolved_turn_ids"]
-                    .as_array()
-                    .is_some_and(|ids| !ids.is_empty())
                 || old["workspace"] != json!(workspace)
             {
                 return denied("session_unavailable");
@@ -220,6 +217,7 @@ impl State {
             row[key] = Value::Null;
         }
         if row["agent"] == "claude" {
+            row["capabilities"]["continue"] = json!(true);
             row["capabilities"]["answer"] = json!(true);
         }
         if row["status"] == "failed" {
@@ -543,7 +541,7 @@ pub(super) fn restore(state: &State) {
         .values()
         .filter(|r| {
             r["native_adapter"] == true
-                && matches!(r["agent"].as_str(), Some("opencode" | "codex"))
+                && (matches!(r["agent"].as_str(), Some("opencode" | "codex")) || !queue::waiting(r).is_empty())
                 && (r["question_event_pending"] == true
                     || matches!(
                         r["status"].as_str(),
@@ -556,6 +554,13 @@ pub(super) fn restore(state: &State) {
         let (Some(id), Some(tid)) = (row["session_id"].as_str(), row["turn_id"].as_str()) else {
             continue;
         };
+        if row["status"] == "pending_confirmation" && !queue::waiting(&row).is_empty()
+            && (!recoverable(&row, tid) || !row["native_session_id"].is_string())
+        {
+            update(&state.sessions, id, |r| r["status"] = json!("recovering"));
+            require_recovery(&state.sessions, state.events.as_deref(), id, tid);
+            continue;
+        }
         if !access::active() {
             continue;
         }

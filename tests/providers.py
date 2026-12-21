@@ -358,6 +358,21 @@ class Providers(unittest.TestCase):
                 self.assertEqual(self.success(call, 'inspect_session', ref), initial)
                 self.assertEqual(self.wire(log), [])
 
+    def test_restart_pauses_live_only_acp_queue(self):
+        with self.harness() as (state, workspace, log, env, _):
+            with self.workspace_mcp(state, workspace, extra=env) as (_, call):
+                ids = self.success(call, 'delegate', self.delegate_args(workspace, 'hold turn'))
+                self.await_value(lambda: self.wire(log, 'session/prompt'), bool)
+                ref = self.session_ref(ids)
+                receipt = self.success(call, 'follow_up', dict(ref, prompt='second'))
+            with self.workspace_mcp(state, workspace, extra=env) as (_, call):
+                row = self.success(call, 'inspect_session', ref)
+                self.assertEqual(row.get('queue_pause'), 'recovery_required')
+                self.assertEqual(self.denied(call, 'queue', dict(ref, action='resume'))['status'], 'session_unavailable')
+                self.assertEqual(self.success(call, 'inspect_session', ref)['queue_pause'], 'recovery_required')
+                self.assertEqual(self.success(call, 'queue', dict(ref, action='list'))['messages'][0]['message_id'], receipt['message_id'])
+                self.assertEqual(len(self.wire(log, 'session/prompt')), 1)
+
     def test_busy_acp_session_queues_second_turn_without_resending_first(self):
         with self.harness() as (state, workspace, log, env, _):
             with self.workspace_mcp(state, workspace, extra=env) as (_, call):

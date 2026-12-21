@@ -67,6 +67,7 @@ function result(id, content, is_error) {
   } });
 }
 
+if (expected !== "restart hold") {
 const denied = await permission("Bash", { command: "echo forbidden" }, "toolu_bash");
 assert.equal(denied.behavior, "deny");
 assert.equal(denied.message, "Keep original");
@@ -78,6 +79,7 @@ assert.deepEqual(allowed.updatedInput,edit);
 if(resumed) assert.deepEqual(allowed.updatedPermissions,[{type:'addRules',behavior:'allow',destination:'session',rules:[{toolName:'Edit',ruleContent:'a.txt'}]}]);
 else assert.equal(allowed.updatedPermissions,undefined);
 result('toolu_edit','Edited',false);
+}
 const questions = [{
   question: "Color?", header: "Color", multiSelect: resumed,
   options: ["Blue", "Red"].map(label => ({ label, description: "Choose " + label })),
