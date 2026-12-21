@@ -88,7 +88,9 @@ impl State {
             self.rows = server.list();
             return true;
         }
-        consent_changed || before != transport_status(transport)
+        let banner_changed = self.pane == Pane::Connection
+            && self.connections.tick_banner(&transport.health, std::time::Instant::now());
+        banner_changed || consent_changed || before != transport_status(transport)
     }
 
     fn show(&mut self, pane: Pane) {

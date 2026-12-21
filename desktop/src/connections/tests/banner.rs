@@ -140,3 +140,15 @@ fn opens_diagnostics() {
     press(rune_el::states::States::one(&mut state), &mut rune::Tx::default());
     assert!(state.pane == crate::Pane::Diagnostics);
 }
+
+#[test]
+fn tick_redraws_once_when_retry_crosses_one_minute_without_events() {
+    let (mut state, mut transport) = connection();
+    let start = Instant::now();
+    let snapshot = serde_json::from_str(r#"{"sessions":[],"delivery":"retrying"}"#).unwrap();
+    transport.health.snapshot(Some(&snapshot), start);
+    let minute = start + Duration::from_secs(60);
+    assert!(!state.connections.tick_banner(&transport.health, minute));
+    assert!(state.connections.tick_banner(&transport.health, minute + Duration::from_millis(1)));
+    assert!(!state.connections.tick_banner(&transport.health, minute + Duration::from_secs(1)));
+}

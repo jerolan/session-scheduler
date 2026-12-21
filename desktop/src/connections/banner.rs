@@ -27,3 +27,11 @@ pub(crate) fn banner(health: &Health, now: Instant) -> Option<El> {
             state.show(crate::Pane::Diagnostics);
         })))
 }
+
+impl super::Setup {
+    // The retry grace period can expire between transport events.
+    pub(crate) fn tick_banner(&mut self, health: &Health, now: Instant) -> bool {
+        let next = cause(health, now);
+        std::mem::replace(&mut self.last_banner, next) != next
+    }
+}

@@ -35,6 +35,7 @@ impl Route {
 
 #[derive(Default)]
 pub(super) struct Setup {
+    last_banner: Option<&'static str>,
     draft: Option<Draft>,
     review: Option<Value>,
     consent_handle: Option<String>,
