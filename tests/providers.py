@@ -301,18 +301,19 @@ class Providers(unittest.TestCase):
     def test_policy_injection_and_native_option_writes_are_rejected_before_dispatch(self):
         with self.harness(scoped=True) as (state, workspace, log, env, _):
             with self.workspace_mcp(state, workspace, extra=env) as (_, call):
-                self.assertTrue(all(self.catalog(call)[a]['configured'] for a in PROVIDERS))
+                catalog = self.catalog(call)
+                self.assertEqual({a for a in PROVIDERS if catalog[a]['configured']}, PROVIDERS - {'claude'})
                 for agent in sorted(PROVIDERS):
                     args = dict(agent=agent, workspace=str(workspace), prompt='must not run')
                     for key, value in PROHIBITED_POLICY.items():
                         with self.subTest(agent=agent, policy=key):
-                            self.denied(call, 'delegate', dict(args, options={key: value}))
-                            self.denied(call, 'delegate', dict(args, **{key: value}))
+                            self.assertEqual(self.denied(call, 'delegate', dict(args, options={key: value}))['status'], 'unsupported_option')
+                            self.assertEqual(self.denied(call, 'delegate', dict(args, **{key: value}))['status'], 'unsupported_option')
                     if agent != 'acp':
                         for key, value in {'model': 'large', 'effort': 'high', 'mode': 'other',
                                            'context': 'extra'}.items():
                             with self.subTest(agent=agent, option=key):
-                                self.denied(call, 'delegate', dict(args, options={key: value}))
+                                self.assertEqual(self.denied(call, 'delegate', dict(args, options={key: value}))['status'], 'unsupported_option')
                 self.assertEqual(self.success(call, 'list_sessions', {}), [])
                 self.assertEqual(self.wire(log), [])
 
