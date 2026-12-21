@@ -108,6 +108,10 @@ impl State {
             }
             if let Source::FollowUp(grant) = source {
                 let record = sessions.get_mut(args["session_id"].as_str().unwrap()).unwrap();
+                if args["mode"] == "steer" || (provider == Provider::Codex && record["status"] == "running"
+                    && args["mode"] != "queue" && record["runtimeMode"] == args["runtimeMode"]) {
+                    return (queue::steer(self, sessions, args, grant, None), None);
+                }
                 if let Some(reply) = queue::enqueue(record, args, grant) { return (reply, None); }
             }
             if !matches!(old["status"].as_str(), Some("completed" | "idle" | "cancelled" | "failed" | "unknown"))
@@ -285,7 +289,7 @@ pub(super) fn execute(
                 (Some(_), Some(ready)) if can_dispatch(&row) => Ok(*ready),
                 _ => Err("codex_unavailable".into()),
             };
-            ready.and_then(|ready| ready.send(prompt, mode, emit))
+            ready.and_then(|ready| ready.send(&tid, prompt, mode, emit))
         }
         Some("claude") if !recover => claude::run(workspace, native, prompt, &tid, mode, emit),
         Some("opencode") => v2::run(workspace, native, prompt, &tid, mode, || can_dispatch(&row), emit),

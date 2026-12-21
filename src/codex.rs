@@ -18,6 +18,39 @@ fn executable() -> Option<PathBuf> {
 pub(crate) fn configured() -> bool {
     executable().is_some()
 }
+use std::{collections::BTreeMap, sync::{Arc, LazyLock, Mutex}};
+type Writer = Arc<Mutex<std::process::ChildStdin>>;
+struct Control {
+    writer: Writer,
+    thread: String,
+    turn: String,
+    pending: BTreeMap<String, mpsc::Sender<bool>>,
+}
+static ACTIVE: LazyLock<Mutex<BTreeMap<String, Control>>> = LazyLock::new(Mutex::default);
+struct Lease<'a>(&'a str);
+impl Drop for Lease<'_> {
+    fn drop(&mut self) { ACTIVE.lock().unwrap().remove(self.0); }
+}
+
+// Only a matching acknowledgement on the original writer proves delivery.
+pub(crate) fn steer(tid: &str, text: &Value) -> Result<(), &'static str> {
+    let id = uuid::Uuid::new_v4().to_string();
+    let (tx, rx) = mpsc::channel();
+    let (writer, request) = {
+        let mut active = ACTIVE.lock().unwrap();
+        let live = active.get_mut(tid).ok_or("turn_not_ready")?;
+        live.pending.insert(id.clone(), tx);
+        (live.writer.clone(), json!({"id":id,"method":"turn/steer","params":{
+            "threadId":live.thread,"expectedTurnId":live.turn,"input":[{"type":"text","text":text}]}}))
+    };
+    writeln!(writer.lock().unwrap(), "{request}").map_err(|_| "steer_unconfirmed")?;
+    match rx.recv_timeout(Duration::from_secs(10)) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("steer_rejected"),
+        Err(_) => Err("steer_unconfirmed"),
+    }
+}
+
 struct Server {
     child: Child,
     writer: std::sync::Arc<std::sync::Mutex<std::process::ChildStdin>>,
@@ -129,13 +162,21 @@ impl Server {
             }
         }
     }
-    fn follow(&self, thread: &str, turn: &str, mut emit: impl FnMut(Value) -> bool) -> Result<String, String> {
+    fn follow(&self, tid: &str, thread: &str, turn: &str, mut emit: impl FnMut(Value) -> bool) -> Result<String, String> {
         let deadline = Instant::now() + Duration::from_secs(3600);
         let mut answer = None;
         let mut changes = std::collections::BTreeMap::new();
         let mut pending = std::collections::BTreeMap::new();
         loop {
             let event = self.input.recv_timeout(deadline.saturating_duration_since(Instant::now())).map_err(|_| RECOVER)?;
+            if event["method"].is_null() {
+                if let Some(id) = event["id"].as_str() {
+                    if let Some(reply) = ACTIVE.lock().unwrap().get_mut(tid).and_then(|c| c.pending.remove(id)) {
+                        let _ = reply.send(event["result"]["turnId"] == turn);
+                    }
+                }
+                continue;
+            }
             let p = &event["params"];
             if p["threadId"] != thread {
                 continue;
@@ -307,6 +348,7 @@ fn turn_policy(mode: crate::mode::RuntimeMode) -> Value {
 impl Ready {
     pub(crate) fn send(
         mut self,
+        tid: &str,
         prompt: &str,
         mode: crate::mode::RuntimeMode,
         mut emit: impl FnMut(Value) -> bool,
@@ -321,10 +363,14 @@ impl Ready {
         params["input"] = json!([{"type":"text","text":prompt}]);
         let started = self.server.call(4, "turn/start", params)?;
         let turn = started["turn"]["id"].as_str().ok_or(RECOVER)?;
+        ACTIVE.lock().unwrap().insert(tid.into(), Control {
+            writer:self.server.writer.clone(), thread:thread.clone(), turn:turn.into(), pending:BTreeMap::new(),
+        });
+        let _lease = Lease(tid);
         if !emit(json!({"native_run_id":turn})) {
             return Err(RECOVER.into());
         }
-        self.server.follow(thread, turn, emit)
+        self.server.follow(tid, thread, turn, emit)
     }
 }
 

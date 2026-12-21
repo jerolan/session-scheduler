@@ -5,6 +5,29 @@ import http_events
 class NativeCodex(unittest.TestCase):
     workspace_mcp = http_events.HttpEvents.workspace_mcp
 
+    def test_steer_active_turn(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root, 'state')
+            state.mkdir(mode=0o700)
+            Path(root, 'codex-scenario').write_text('own-thread')
+            env = dict(SESSION_SCHEDULER_CODEX_COMMAND=str(Path(__file__).with_name('codex_fixture.py').resolve()))
+            with self.workspace_mcp(state, root, extra=env) as (_, call):
+                _, first = call('delegate', dict(agent='codex', workspace=root, prompt='active'))
+                for _ in range(100):
+                    row = call('inspect_session', first)[1]
+                    if row.get('native_run_id'): break
+                    time.sleep(.02)
+                self.assertTrue(row['capabilities']['steer'])
+                for mode in ['steer', 'auto']:
+                    args = dict(session_id=first['session_id'], mode=mode, prompt=mode, clientRequestId=mode)
+                    error, receipt = call('follow_up', args)
+                    self.assertFalse(error, receipt)
+                    self.assertEqual((receipt['delivery'],receipt['turn_id']), ('steered',first['turn_id']))
+                    self.assertEqual(call('follow_up', args), (False, receipt))
+                row = http_events.HttpEvents.workspace_session(self, call, first, 'completed')
+                self.assertEqual(row['result'], 'steer auto')
+                self.assertEqual(Path(root,'prompts').read_text().splitlines(), ['active'])
+
     def test_pause_native_recovery_resume_checks_thread(self):
         with tempfile.TemporaryDirectory() as root:
             state = Path(root, 'state')
@@ -56,7 +79,7 @@ class NativeCodex(unittest.TestCase):
                     time.sleep(.02)
                 receipts = []
                 for prompt in ['B', 'C', 'D']:
-                    args = dict(ref, prompt=prompt, request_id=prompt)
+                    args = dict(ref, prompt=prompt, mode="queue", request_id=prompt)
                     error, receipt = call('follow_up', args)
                     self.assertFalse(error, receipt)
                     self.assertEqual(receipt['delivery'], 'queued')
@@ -82,7 +105,7 @@ class NativeCodex(unittest.TestCase):
                 while not call('inspect_session', first)[1].get('native_run_id'):
                     self.assertLess(time.monotonic(), deadline)
                     time.sleep(.02)
-                args = dict(session_id=first['session_id'], prompt='B', clientRequestId='restart')
+                args = dict(session_id=first['session_id'], prompt='B', mode='queue', clientRequestId='restart')
                 error, second = call('follow_up', args)
                 self.assertFalse(error, second)
                 self.assertEqual(second['delivery'], 'queued')

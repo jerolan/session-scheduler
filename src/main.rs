@@ -1368,7 +1368,7 @@ impl State {
                 for tool in catalog["tools"].as_array_mut().unwrap() {
                     if tool["name"] == "follow_up" {
                         tool["description"] = json!("Start a turn or queue it if busy or paused. Returns delivery and message_id (the future turn_id). Reuse clientRequestId for retries within this session.");
-                        tool["inputSchema"]["properties"]["mode"] = json!({"type":"string","enum":["auto","queue"],"default":"auto"});
+                        tool["inputSchema"]["properties"]["mode"] = json!({"type":"string","enum":["auto","queue","steer"],"default":"auto"});
                         tool["inputSchema"]["properties"]["clientRequestId"] = json!({"type":"string","minLength":1,"maxLength":128});
                     }
                     if matches!(tool["name"].as_str(), Some("delegate" | "follow_up")) {
@@ -1414,8 +1414,8 @@ impl State {
                     "list_workspaces" => result(json!(access::registry()), false),
                     "register_workspace" | "remove_workspace" => access::change_workspace(name, args),
                     "list_providers" => result(json!(Provider::catalog(&self.local_clients)), false),
-                    "follow_up" if args.get("mode").is_some_and(|m| m != "auto" && m != "queue") =>
-                        result(json!({"status":"unsupported_follow_up_mode","supported":["auto","queue"]}),true),
+                    "follow_up" if args.get("mode").is_some_and(|m| m != "auto" && m != "queue" && m != "steer") =>
+                        result(json!({"status":"unsupported_follow_up_mode","supported":["auto","queue","steer"]}),true),
                     "follow_up" if args.get("clientRequestId").is_some_and(|v| !v.as_str().is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= 128)) =>
                         result(json!({"status":"invalid_client_request_id"}),true),
                     _ if !providers::validate(name,args,local) => result(json!({"status":"unsupported_option"}),true),

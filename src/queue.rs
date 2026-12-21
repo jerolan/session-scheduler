@@ -46,10 +46,46 @@ pub fn waiting(row: &Value) -> &[Value] {
 pub fn retry(row: &Value, args: &Value) -> Option<Value> {
     if let Some(key) = args["clientRequestId"].as_str() {
         if let Some(receipt) = row["receipts"].get(key) {
-            return Some(result(receipt.clone(), false));
+            return Some(result(receipt.clone(), receipt["status"] == "steer_unconfirmed"));
         }
     }
     None
+}
+
+// Admission stays locked while the provider responds; the registry must remain
+// available to the turn reader. Persist uncertainty before crossing the wire.
+pub fn steer(state: &State, mut sessions: session_registry::SessionGuard<'_>, args: &Value, grant: &Value, index: Option<usize>) -> Value {
+    let id = args["session_id"].as_str().unwrap();
+    let row = sessions.get_mut(id).unwrap();
+    let fail = |status: &str| result(json!({"status":status}), true);
+    if row["native_adapter"] != true || row["agent"] != "codex" { return fail("steer_unsupported"); }
+    if row["status"] != "running" { return fail("no_running_turn"); }
+    if row["runtimeMode"] != args["runtimeMode"] { return fail("steer_runtime_mode_mismatch"); }
+    if !access::registered(Path::new(row["workspace"].as_str().unwrap_or_default()))
+        || access::authorize("follow_up", args, Some(grant)).is_err() { return fail("access_denied"); }
+    let tid = row["turn_id"].clone();
+    let item = index.map(|i| row["queue"].as_array_mut().unwrap().remove(i));
+    let message = item.as_ref().map(|m| m["receipt"]["message_id"].clone()).unwrap_or_else(|| json!(Uuid::new_v4()));
+    let uncertain = json!({"status":"steer_unconfirmed","message_id":message,"turn_id":tid});
+    if item.is_none() { remember(row, args, &uncertain); }
+    drop(sessions);
+    let outcome = codex::steer(tid.as_str().unwrap(), &args["prompt"]);
+    let mut sessions = state.sessions.lock().unwrap();
+    let row = sessions.get_mut(id).unwrap();
+    if let Err(status) = outcome {
+        if status == "steer_unconfirmed" { return result(uncertain, true); }
+        if let (Some(i), Some(item)) = (index, item) {
+            row["queue"].as_array_mut().unwrap().insert(i, item);
+            state.sessions.wake_queue();
+        } else if let Some(key) = args["clientRequestId"].as_str() {
+            row["receipts"].as_object_mut().unwrap().remove(key);
+        }
+        return fail(status);
+    }
+    row["messages"].as_array_mut().unwrap().push(json!({"author":"Dot","kind":"steer","text":args["prompt"],"turn_id":tid}));
+    let receipt = json!({"delivery":"steered","session_id":id,"message_id":message,"turn_id":tid});
+    if index.is_none() { remember(row, args, &receipt); }
+    result(receipt, false)
 }
 
 pub fn enqueue(row: &mut Value, args: &Value, grant: &Value) -> Option<Value> {

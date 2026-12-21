@@ -142,6 +142,19 @@ for line in sys.stdin:
         if prompt == "fail":
             send(method="turn/completed",params=dict(threadId=thread["id"],turn=dict(id="native-turn",status="failed")))
             continue
+        if prompt == "active":
+            texts = []
+            while True:
+                control = json.loads(sys.stdin.readline())
+                assert control['method'] == 'turn/steer'
+                text = control['params']['input'][0]['text']
+                assert control['params'] == dict(threadId=thread['id'], expectedTurnId='native-turn', input=[dict(type='text',text=text)])
+                texts.append(text)
+                send(id=control['id'],result=dict(turnId='native-turn'))
+                if text in ('auto','promoted'): break
+            send(method='item/completed', params=dict(threadId=thread['id'],turnId='native-turn',item=dict(type='agentMessage',text=' '.join(texts))))
+            send(method='turn/completed',params=dict(threadId=thread['id'],turn=dict(id='native-turn',status='completed')))
+            continue
         if prompt == "hold":
             sys.stdin.read()
             break
