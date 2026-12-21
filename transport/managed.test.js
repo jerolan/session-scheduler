@@ -244,3 +244,33 @@ test('Secure renews only on authenticated MCP and retires the grant after idle r
   service=await launch()
   assert.equal((await send(bearer)).status,401)
 })
+
+test('expiry retries publication before reporting revocation', async t => {
+  const {createIssuer} = await import('./issuer.js')
+  const now = Date.now()
+  const grant = {id:'test', expires:Math.floor(now/1000)+60}
+  const reports = []
+  let attempts = 0
+  const issuer = await createIssuer({
+    config:{resource:'https://example.org/mcp', generation},
+    vault:()=>({
+      getPassword:async()=>JSON.stringify({version:1,grant}),
+      setPassword:async()=>{}
+    }),
+    publishGrant:async value=>{
+      if (!value && ++attempts === 1) throw Error('offline')
+    },
+    report:event=>reports.push(event)
+  })
+  const clock = t.mock.timers
+  clock.enable({apis:['Date'],now:now+61000})
+  try {
+    await assert.rejects(issuer.expire(), /offline/)
+    assert.deepEqual(reports,[])
+    await issuer.expire()
+    assert.deepEqual(reports,['revoked'])
+    assert.equal(attempts,2)
+  } finally {
+    clock.reset()
+  }
+})

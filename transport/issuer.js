@@ -131,8 +131,8 @@ export async function createIssuer({config, vault, publishGrant = async () => {}
   async function save(change) {
     const next = {...state, ...change}
     await entry.setPassword(JSON.stringify(next))
+    if (Object.hasOwn(change, "grant")) await publishGrant(next.grant)
     state = next
-    if (Object.hasOwn(change, "grant")) await publishGrant(state.grant)
   }
 
   function serialize(operation) {
