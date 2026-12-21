@@ -42,6 +42,8 @@ struct Access {
     #[serde(rename="runtimeModeCeiling")]
     ceiling: Option<String>,
     revoked: bool,
+    #[serde(rename="expiresAt")]
+    expires_at: Option<String>,
     harnesses: Vec<String>,
 }
 
@@ -86,6 +88,14 @@ impl Snapshot {
         let total = rows.len();
         rows.truncate(limit);
         (rows, total)
+    }
+
+    pub fn dot_expiry(&self) -> Option<String> {
+        let access = self.access.as_ref().filter(|a| !a.revoked)?;
+        Some(match &access.expires_at {
+            None => "No caduca".into(),
+            Some(date) => format!("30 días sin uso · Vence el {date}"),
+        })
     }
 
     pub fn dot_permissions(&self) -> String {

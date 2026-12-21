@@ -3,6 +3,18 @@ from pathlib import Path
 import http_events
 
 class DotAccess(unittest.TestCase):
+    def test_expired_grant_blocks_core_even_before_transport_cleanup(self):
+        with self.workspace_mcp(self.state, '', extra=self.extra) as (rpc,_):
+            for mode in ['open','https','secure']:
+                config = dict(mode=mode,generation='a'*32,idleExpiry=True)
+                self.policy.write_text(json.dumps(dict(connection=config,runtimeModeCeiling='auto')))
+                grant = self.state / 'oauth-grant.json'
+                for deadline,denied in [(4102444800,False),(1,True)]:
+                    grant.write_text(json.dumps(dict(generation=config['generation'],grant='b'*64,
+                        runtimeModeCeiling='auto',expiresAt=deadline)))
+                    result = rpc('tools/call',dict(name='list_workspaces',arguments={},_schedulerGrant='b'*64))
+                    self.assertEqual(result['isError'],denied,mode)
+
     def test_remove_workspace_preserves_history_and_blocks_new_turns(self):
         self.policy.write_text('{"runtimeModeCeiling":"full-access"}')
         self.registry.write_text(json.dumps(self.projects))

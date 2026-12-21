@@ -226,21 +226,20 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         false,
         State::refresh,
     ));
-    let mut panel = col()
+    let panel = col()
         .grow(1.0)
         .h_full()
         .padding(24.0)
         .gap(12.0)
         .fill(k.c.surface_raised)
         .child(heading);
-    if state.pane == Pane::Connection
-        && let Some(handle) = consent
-    {
-        panel = panel.child(connections::pending_consent(state, handle));
-    }
     let body = match state.pane {
         Pane::Sessions => sessions(state),
-        Pane::Connection => connections::view(state),
+        Pane::Connection => match consent {
+            Some(handle) => col().w_full().gap(12.0)
+                .child(connections::pending_consent(state, handle)).child(connections::view(state)),
+            None => connections::view(state),
+        },
     };
     row()
         .w_full()

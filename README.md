@@ -10,6 +10,8 @@ Con **Full access**, Dot puede llamar a `register_workspace` con `path` (ruta ab
 
 Elige el máximo al aprobar OAuth o antes de publicar Secure MCP Tunnel. Read-only es la selección inicial: permite consultar sesiones y recibir avisos, pero rechaza encargos y cambios. Los demás niveles, de menor a mayor, son Supervised, Auto-accept edits, Auto y Full access.
 
+El acceso de Dot **No caduca** de forma predeterminada. Si eliges **30 días sin uso**, cada llamada MCP autenticada vuelve a iniciar el plazo. Renovar el token OAuth no cuenta como uso. **Conexión** muestra la fecha de vencimiento en UTC. Cuando vence, los turnos en curso terminan, la cola se pausa y se cancelan los avisos pendientes. Para volver a conectar, autoriza a Dot de nuevo. Con Secure, retira la conexión y genera otro bearer. El acceso local por stdio no caduca.
+
 En `delegate` y `follow_up` incluye `runtimeMode`: `supervised`, `auto-accept-edits`, `auto` o `full-access`. Si falta, el core responde `runtime_mode_required`; si supera el máximo, `runtime_mode_exceeds_ceiling`. El control limita la solicitud. Cada agente mantiene sus propios controles de ejecución.
 
 ```json

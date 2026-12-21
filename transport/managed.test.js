@@ -77,17 +77,24 @@ test('revoked Secure cleanup resumes after transport startup and core cleanup fa
   assert.equal((await send()).status,418)
 })
 
-test('managed OpenTunnel preserves delivery through refresh and restart, and denies expired and revoked grants',async t=>{
+for (const idle of [false,true]) test(idle ? 'MCP renews idle OAuth access but refresh and delivery do not' :
+  'default OAuth access survives inactivity until explicit revocation',async t=>{
   const {createServer}=await import('node:http')
   const directory=await mkdtemp(join(tmpdir(),'managed-'))
   const entries=new Map()
   const vault=name=>({getPassword:async()=>entries.get(name),setPassword:async v=>entries.set(name,v),deletePassword:async()=>entries.delete(name)})
   const origin='https://scheduler.example'
   const reports=[]
-  let base,service,grant,registered=0,reads=0
+  let base,service,grant,registered=0,reads=0,cleanupAvailable=false,retired
   const core=createServer(async(req,res)=>{
     assert.equal(req.headers.authorization,'Bearer local-core')
-    if (req.url==='/revoke-grant') return res.end('{"revoked":true}')
+    if (req.url==='/revoke-grant') {
+      if (!cleanupAvailable) return res.writeHead(503).end()
+      let body=''
+      for await (const chunk of req) body+=chunk
+      retired=JSON.parse(body).grant
+      return res.end('{"revoked":true}')
+    }
     if(req.url==='/mcp') {
       let body=''
       for await (const chunk of req) body+=chunk
@@ -130,7 +137,7 @@ test('managed OpenTunnel preserves delivery through refresh and restart, and den
   const params={client_id,redirect_uri,resource:origin+'/mcp'}
   const page=await fetch(base+'/oauth/authorize?'+new URLSearchParams({...params,response_type:'code',code_challenge_method:'S256',code_challenge:'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM'}))
   const handle=reports.at(-1).split(' ')[1]
-  assert.equal(await service.approve(handle,'auto'),true)
+  assert.equal(await service.approve(handle,'auto',idle),true)
   const redirect=await fetch(base+'/oauth/authorize',{method:'POST',redirect:'manual',headers:{origin,cookie:page.headers.get('set-cookie').split(';')[0]},body:new URLSearchParams({handle})})
   const code=new URL(redirect.headers.get('location')).searchParams.get('code')
   const {access_token,refresh_token}=await (await fetch(base+'/oauth/token',{method:'POST',body:new URLSearchParams({...params,grant_type:'authorization_code',code,code_verifier:'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk'})})).json()
@@ -150,20 +157,32 @@ test('managed OpenTunnel preserves delivery through refresh and restart, and den
     assert.equal(response.status,200)
     return response.json()
   }
-  const first=await refresh(refresh_token)
-  const second=await refresh(first.refresh_token)
-  assert.equal((await permit()).status,200,'delivery continues without another MCP call')
   const current=Date.now()
   t.mock.timers.enable({apis:['Date'],now:current})
-  t.mock.timers.setTime(current+31*86400*1000)
-  assert.equal((await permit()).status,403,'expired grant cannot deliver')
-  t.mock.timers.setTime(current)
+  const deadline=async()=>JSON.parse(await readFile(join(directory,'oauth-grant.json'),'utf8')).expiresAt
+  const initial=await deadline()
+  t.mock.timers.setTime(current+29*86400000)
+  const first=await refresh(refresh_token)
+  assert.equal(await deadline(),initial)
+  assert.equal((await read(first.access_token)).status,200)
+  assert.equal(reports.includes('deadline_changed'),idle)
+  assert.equal(await deadline(),idle ? Math.floor(current/1000)+59*86400 : null)
+  t.mock.timers.setTime(current+59*86400000-10000)
+  const second=await refresh(first.refresh_token)
+  assert.equal((await permit()).status,200,'delivery continues without another MCP call')
+  assert.equal(second.expires_in,3600)
+  t.mock.timers.setTime(current+59*86400000+1000)
+  assert.equal((await read(second.access_token)).status,idle ? 401 : 200)
+  assert.equal(reports.includes('revoked'),idle)
+  assert.equal((await permit()).status,idle ? 403 : 200)
   assert.equal((await fetch(base+'/oauth/revoke',{method:'POST',body:new URLSearchParams({client_id,token:second.refresh_token})})).status,200)
   assert.equal((await permit()).status,403,'revoked grant cannot deliver')
   await service.close()
+  cleanupAvailable=true
   service=await launch()
+  assert.equal(retired,grant,'restart finishes interrupted expiry cleanup')
   assert.equal((await read(access_token)).status,401)
-  assert.equal(reads,2)
+  assert.equal(reads,idle ? 3 : 4)
   await service.close()
   assert.ok([...entries.keys()].some(name=>name.startsWith('issuer-')))
   await cleanupRevocation({directory,port:core.address().port,key:'local-core'},{mode:'open',generation},vault)
@@ -181,4 +200,47 @@ test('managed OpenTunnel preserves delivery through refresh and restart, and den
   assert.match(reports.at(-1),/^consent /)
   assert.equal((await (await json('/oauth/register',{redirect_uris:[redirect_uri]})).json()).client_id,client_id)
   assert.equal((await read(second.access_token)).status,401)
+})
+
+test('Secure renews only on authenticated MCP and retires the grant after idle restart', async t=>{
+  const {createServer}=await import('node:http')
+  const directory=await mkdtemp(join(tmpdir(),'idle-'))
+  const secrets=new Map()
+  const vault=name=>({getPassword:async()=>secrets.get(name),setPassword:async v=>secrets.set(name,v),deletePassword:async()=>secrets.delete(name)})
+  const reports=[]
+  let retired, service
+  const core=createServer(async(req,res)=>{
+    let body=''
+    for await (const chunk of req) body+=chunk
+    if (req.url==='/revoke-grant') retired=JSON.parse(body).grant
+    res.end('{"revoked":true,"result":{}}')
+  })
+  const listen=s=>new Promise(resolve=>s.listen(0,'127.0.0.1',()=>resolve(s.address().port)))
+  const port=await listen(core)
+  t.after(async()=>{service?.close();core.close();await rm(directory,{recursive:true,force:true})})
+  const reserve=createServer()
+  const ingress=await listen(reserve)
+  await new Promise(resolve=>reserve.close(resolve))
+  const launch=()=>start({directory,mode:'secure',port,guardPort:0,key:'local-admin'},
+    {generation,platformWorkspace:'Trial',port:ingress,readyPort:1,idleExpiry:true,runtimeModeCeiling:'auto'},vault,s=>reports.push(s))
+  const current=Date.now()
+  t.mock.timers.enable({apis:['Date'],now:current})
+  service=await launch()
+  const bearer=secrets.get('secure-'+generation)
+  const send=token=>fetch('http://127.0.0.1:'+ingress+'/mcp',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})})
+  t.mock.timers.setTime(current+20*86400000)
+  assert.equal((await send(bearer)).status,200)
+  const grant=secrets.get('grant-'+generation)
+  assert.ok(grant)
+  service.close()
+  t.mock.timers.setTime(current+40*86400000)
+  service=await launch()
+  assert.equal((await send('invalid')).status,401)
+  t.mock.timers.setTime(current+51*86400000)
+  assert.equal((await send(bearer)).status,401)
+  assert.equal(retired,grant)
+  assert.ok(reports.includes('revoked'))
+  service.close()
+  service=await launch()
+  assert.equal((await send(bearer)).status,401)
 })

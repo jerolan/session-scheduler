@@ -37,10 +37,15 @@ pub fn policy() -> Value {
         .and_then(|data| serde_json::from_slice::<Value>(&data).ok())
         .and_then(|route| {
             let config = &route["connection"];
-            if !matches!(config["mode"].as_str(), Some("open" | "https")) { return Some(route); }
+            let secure_idle = config["mode"] == "secure" && config["idleExpiry"] == true;
+            if !secure_idle && !matches!(config["mode"].as_str(), Some("open" | "https")) { return Some(route); }
             if route["revoked"] == true { return None; }
             let data = std::fs::read(path.with_file_name("oauth-grant.json")).ok()?;
             let grant: Value = serde_json::from_slice(&data).ok()?;
+            if secure_idle && !grant["expiresAt"].is_i64() { return None; }
+            if !grant["expiresAt"].is_null() && grant["expiresAt"].as_i64()? <= chrono::Utc::now().timestamp() {
+                return None;
+            }
             (grant["generation"].is_string() && grant["generation"] == config["generation"]
                 && grant["grant"].is_string()).then_some(grant)
         })
@@ -85,7 +90,9 @@ pub fn snapshot() -> Value {
         .into_iter()
         .filter(|name| Provider::parse(&json!(name)).is_some_and(Provider::configured))
         .collect();
-    json!({"runtimeModeCeiling":p["runtimeModeCeiling"],"revoked":p["revoked"]==true,"harnesses":harnesses})
+    let expires = p["expiresAt"].as_i64().and_then(|at| chrono::DateTime::from_timestamp(at, 0))
+        .map(|at| at.format("%Y-%m-%d %H:%M UTC").to_string());
+    json!({"expiresAt":expires,"runtimeModeCeiling":p["runtimeModeCeiling"],"revoked":p["revoked"]==true,"harnesses":harnesses})
 }
 
 pub fn registered(path: &Path) -> bool {

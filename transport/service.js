@@ -3,7 +3,7 @@ import { readFile, writeFile, rename } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { identityStore } from './profile.js'
-import { authorized, ingress } from './ingress.js'
+import { authorized, ingress, grantLifetime } from './ingress.js'
 
 
 const digest = value => createHash('sha256').update(value).digest('hex')
@@ -147,6 +147,7 @@ export async function start({directory,mode,port,key,guardPort,trialResource}, c
   const grant = claims => digest(JSON.stringify([mode,config.resource,config.issuer,config.subject,config.clientId,claims.grant_id]))
   let issuer, probe, nonce, lastGrant
   const controls = {}
+  const accessEntry = id => vault(accessEntryName(mode,config,id))
   const grantEntry = () => vault('grant-'+generation)
   let grantWork = Promise.resolve()
   function serializeGrant(operation) {
@@ -162,7 +163,45 @@ export async function start({directory,mode,port,key,guardPort,trialResource}, c
     await grantEntry().deletePassword()
     lastGrant = undefined
   }
+  // A failed withdrawal leaves the grant marker in the vault. Never retry
+  // against a new grant that has already replaced it.
+  let cleanupPending = false
+  function retireOAuth(retry = false) {
+    return serializeGrant(async()=>{
+      if (retry && !cleanupPending) return
+      try {
+        await forget()
+        cleanupPending = false
+      } catch {
+        cleanupPending = true
+        report('cleanup_pending')
+      }
+    })
+  }
   const secure = mode === 'secure'
+  const publishGrant = async current => {
+    const path = join(directory,'oauth-grant.json')
+    const data = current ? {generation, grant:grant({grant_id:current.id}),
+      runtimeModeCeiling:current.runtimeModeCeiling, expiresAt:current.expires} : {revoked:true}
+    await writeFile(path+'.new',JSON.stringify(data),{mode:0o600})
+    await rename(path+'.new',path)
+    if (current?.expires) report('deadline_changed')
+  }
+  const idleSecure = managed && secure && config.idleExpiry === true
+  const ceiling = config.runtimeModeCeiling
+  const now = () => Math.floor(Date.now()/1000)
+  let secureGrant
+  async function expireSecure() {
+    if (!secureGrant.retired && secureGrant.expires > now()) return false
+    if (!secureGrant.retired) {
+      await publishGrant(null)
+      secureGrant.retired = true
+      report('revoked')
+    }
+    if (!secureGrant.cleaned) await forget()
+    secureGrant.cleaned = true
+    return true
+  }
   let client
   let introspect
   let secureBearer
@@ -171,12 +210,24 @@ export async function start({directory,mode,port,key,guardPort,trialResource}, c
     if (managed && !config.platformWorkspace?.trim()) throw Error()
     config = {port:config.port, readyPort:config.readyPort, resource:'secure',subject:'secure',clientId:'secure'}
     const entry = vault(managed ? 'secure-'+generation : 'secure')
-    if (managed && !await entry.getPassword()) await entry.setPassword(randomBytes(32).toString('hex'))
+    const fresh = managed && !await entry.getPassword()
+    if (fresh) await entry.setPassword(randomBytes(32).toString('hex'))
     const bearer = await credential(entry, report, 32)
     secureBearer = bearer
+    if (idleSecure) {
+      const id = digest(bearer)
+      let expires = now() + grantLifetime
+      if (!fresh) {
+        const saved = JSON.parse(await readFile(join(directory,'oauth-grant.json'),'utf8'))
+        expires = saved.generation === generation && saved.grant === grant({grant_id:id}) &&
+          Number.isSafeInteger(saved.expiresAt) ? saved.expiresAt : 0
+      }
+      secureGrant = {id,expires,runtimeModeCeiling:ceiling}
+      if (!await expireSecure()) await publishGrant(secureGrant)
+    }
     const expected = Buffer.from(digest(bearer))
     introspect = async token => ({
-      active: timingSafeEqual(Buffer.from(digest(token)),expected),aud:config.resource,
+      active: (!idleSecure || !await serializeGrant(expireSecure)) && timingSafeEqual(Buffer.from(digest(token)),expected),aud:config.resource,
       sub:config.subject,client_id:config.clientId,iss:config.issuer,
       token_type:'bearer',scope:'mcp',exp:Math.floor(Date.now()/1000)+60,grant_id:digest(bearer)
     })
@@ -210,32 +261,27 @@ export async function start({directory,mode,port,key,guardPort,trialResource}, c
       const {createIssuer} = await import('./issuer.js')
       // Only a committed OAuth grant supplies a ceiling. Keep route revocation
       // independent so an exchange cannot overwrite a concurrent desktop revoke.
-      const publishGrant = async current => {
-        const path = join(directory,'oauth-grant.json')
-        const data = current ? {generation, grant:grant({grant_id:current.id}),
-          runtimeModeCeiling:current.runtimeModeCeiling} : {revoked:true}
-        await writeFile(path+'.new',JSON.stringify(data),{mode:0o600})
-        await rename(path+'.new',path)
-      }
       issuer = await createIssuer({config,vault,publishGrant,report:status=>{
-        if (status === 'revoked') serializeGrant(forget).catch(()=>report('cleanup_pending'))
+        if (status === 'revoked') retireOAuth()
         report(status)
       }})
       if (issuer.active()) report('authorized')
+      else await retireOAuth()
       introspect = token=>issuer.introspect(token)
-      controls.approve = (handle,ceiling)=>issuer.approve(handle,ceiling)
+      controls.approve = (handle,ceiling,idleExpiry)=>issuer.approve(handle,ceiling,idleExpiry)
       controls.deny = handle=>issuer.deny(handle)
     }
     report('url '+config.resource)
   }
 
   const grants = new Map()
-  const accessEntry = id => vault(accessEntryName(mode,config,id))
   const permit = async id => {
     if (issuer) {
       const liveId = await issuer.grantId()
       return liveId !== undefined && grant({grant_id:liveId}) === id
     }
+    // Never call back into core revocation while core waits on this delivery check.
+    if (idleSecure) return !secureGrant.retired && secureGrant.expires > now() && grant({grant_id:secureGrant.id}) === id
     const credential = secureBearer ?? grants.get(id) ?? await accessEntry(id).getPassword()
     if (!credential) throw Error()
     const claims = await introspect(credential)
@@ -244,19 +290,27 @@ export async function start({directory,mode,port,key,guardPort,trialResource}, c
   const guard = deliveryGuard({key, permit, report})
   await listen(guard,guardPort)
   const gateway = ingress(config, introspect, async (request,version,claims,token)=>{
+    if (issuer) await issuer.renew(claims.grant_id)
     const id = grant(claims)
     if (managed) await serializeGrant(async()=>{
+      if (idleSecure) {
+        if (await expireSecure()) throw Error('Inactive grant')
+        const next = {...secureGrant,expires:now()+grantLifetime}
+        await publishGrant(next)
+        secureGrant = next
+      }
       if (lastGrant === id) return
       const saved = lastGrant ?? await grantEntry().getPassword()
       if (saved != null && saved !== id) await forget()
       await grantEntry().setPassword(id)
+      cleanupPending = false
       lastGrant = id
     })
     if (!secure && !managed && grants.get(id) !== token) {
       await accessEntry(id).setPassword(token)
       grants.set(id,token)
     }
-    if ((issuer && request.method==='tools/call') || ['events/subscribe','events/unsubscribe'].includes(request.method) ||
+    if (((issuer || idleSecure) && request.method==='tools/call') || ['events/subscribe','events/unsubscribe'].includes(request.method) ||
         (request.method==='tools/call' && request.params?.name==='confirm_event')) {
       request.params = {...request.params,_schedulerGrant:grant(claims)}
     }
@@ -274,6 +328,22 @@ export async function start({directory,mode,port,key,guardPort,trialResource}, c
     return issuer ? issuer.handle(req,res) : false
   })
   const local = await listen(gateway,secure || own ? config.port : 0).catch(e=>{guard.close();throw e})
+  if (issuer || idleSecure) {
+    const expire = async () => {
+      if (!issuer) return serializeGrant(expireSecure)
+      if (cleanupPending) await retireOAuth(true)
+      await issuer.expire()
+    }
+    let checking = false
+    const timer = setInterval(async()=>{
+      if (checking) return
+      checking = true
+      try { await expire() }
+      catch { report('cleanup_pending') }
+      finally { checking = false }
+    },1000)
+    gateway.once('close',()=>clearInterval(timer))
+  }
   if (own) {
     const check = async()=>report(await probe(config.resource,nonce,trialResource))
     await check()

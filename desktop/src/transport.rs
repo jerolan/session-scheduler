@@ -26,6 +26,7 @@ pub struct Transport {
     pub verified:bool,
     pub snapshot_changed:bool,
     pub authorized:bool,
+    pub grant_revoked:bool,
     pub destination:Option<String>,
     managed:bool,
     directory: PathBuf,
@@ -45,7 +46,7 @@ impl Transport {
             workspaces: workspaces::read(&directory.join("state")).unwrap_or_default(),
             phase:"local".into(),
             route_failed: false,
-            consent:None,verified:false,snapshot_changed:false,authorized:false,destination:None,managed:false,
+            consent:None,verified:false,snapshot_changed:false,grant_revoked:false,authorized:false,destination:None,managed:false,
             directory,
             port,
             guard,
@@ -146,6 +147,7 @@ impl Transport {
             let ceiling = input["runtimeModeCeiling"].as_str().unwrap_or("read-only");
             if !LEVELS.iter().any(|(value,_)| *value == ceiling) { return; }
             policy["runtimeModeCeiling"] = json!(ceiling);
+            policy["connection"]["idleExpiry"] = json!(input["idleExpiry"] == true);
         }
         if self.save_policy(&policy).is_err() {
             self.notice=Some("No se guardó el alcance. No se publicó nada."); return;
@@ -181,6 +183,7 @@ impl Transport {
         self.destination=config["port"].as_u64().map(|p|format!("http://127.0.0.1:{p}/mcp"));
         self.resource=config["resource"].as_str().map(String::from);
         self.subscription="Sin comprobar en esta apertura";
+        self.grant_revoked=false;
         self.managed=true;
         self.connection=Some(config.clone());
         self.retry();
@@ -252,16 +255,16 @@ impl Transport {
     }
 
     fn control(&mut self, action:&str, handle:&str) {
-        self.send_control(action,handle,None);
+        self.send_control(action,handle,None,false);
     }
-    fn send_control(&mut self, action:&str, handle:&str, ceiling:Option<&str>) {
+    fn send_control(&mut self, action:&str, handle:&str, ceiling:Option<&str>, idle:bool) {
         if self.phase == "cleanup_pending" { return; }
-        let msg=json!({"action":action,"handle":handle,"runtimeModeCeiling":ceiling});
+        let msg=json!({"action":action,"handle":handle,"idleExpiry":idle,"runtimeModeCeiling":ceiling});
         if !self.process.as_mut().and_then(|p|p.stdin.as_mut()).is_some_and(|pipe|writeln!(pipe,"{msg}").is_ok()) {
             self.notice=Some("No hay conexión con el transporte. Actualiza y reintenta.");
         }
     }
-    pub fn approve(&mut self, handle:&str, ceiling:&str) { self.send_control("approve",handle,Some(ceiling)); }
+    pub fn approve(&mut self, handle:&str, ceiling:&str, idle:bool) { self.send_control("approve",handle,Some(ceiling),idle); }
     pub fn deny(&mut self, handle:&str) { self.control("deny",handle); }
     pub fn copy_bearer(&mut self) { if self.mode=="secure" { self.control("copy",""); } }
 
@@ -402,7 +405,9 @@ impl Transport {
         if let Some(events) = &self.events {
             for event in events.try_iter() {
                 match event.as_str() {
-                    "authorized" => {self.snapshot_changed=true; self.authorized=true; self.phase="verify".into(); self.consent=None; self.access="Autorizado · falta comprobar lectura";}
+                    "deadline_changed" => self.snapshot_changed=true,
+                    "accepted" | "read_verified" if self.grant_revoked => {},
+                    "authorized" => {self.grant_revoked=false;self.snapshot_changed=true; self.authorized=true; self.phase="verify".into(); self.consent=None; self.access="Autorizado · falta comprobar lectura";}
                     "read_verified" => {self.authorized=true;self.verified=true;self.phase="manage".into();self.access="Lectura MCP comprobada";}
                     "verified" => {self.route_failed=false;self.tunnel="HTTPS verificado";self.notice=None;self.phase = self.ready_phase();}
                     "tls_failed"|"auth_failed"|"wrong_ingress"|"unreachable"|"identity_missing" => {
@@ -415,7 +420,7 @@ impl Transport {
                             _=>"Dot necesita una URL HTTPS pública y alcanzable.",
                         });
                     }
-                    "revoked" => {self.snapshot_changed=true; self.authorized=false;self.verified=false;self.phase="authorize".into(); self.access="Autorización revocada"; self.consent=None;}
+                    "revoked" => {self.grant_revoked=true;self.snapshot_changed=true; self.authorized=false;self.verified=false;self.phase="authorize".into(); self.access="Autorización revocada"; self.consent=None;}
                     "copied" => self.notice=Some("Credencial copiada. Pégala solo en ChatGPT y limpia el portapapeles."),
                     "control_failed"=>self.notice=Some("La solicitud ya no está disponible. Actualiza la conexión."),
                     "consent_closed"=>self.consent=None,
@@ -631,7 +636,7 @@ mod tests {
         let mut app = test_transport();
         let (tx,rx) = mpsc::channel();
         app.events = Some(rx);
-        for event in ["authorized", "authorized", "revoked"] {
+        for event in ["authorized", "deadline_changed", "authorized", "revoked"] {
             tx.send(event.to_string()).unwrap();
             app.refresh();
             assert!(std::mem::take(&mut app.snapshot_changed),"{event}");

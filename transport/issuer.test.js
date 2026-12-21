@@ -295,3 +295,15 @@ test('desktop cleanup keeps only public registration for the same resource and r
   assert.equal((await f.issuer().introspect(fresh.access_token)).active, true)
   assert.equal((await f.issuer().introspect(old.access_token)).active, false)
 })
+
+test('default grant survives a year without use', async t => {
+  const current = Date.now()
+  t.mock.timers.enable({apis:['Date'], now:current})
+  const f = await fixture(t)
+  const {client_id} = await (await f.register()).json()
+  const tokens = await issueTokens(f, client_id)
+  t.mock.timers.setTime(current + 365 * 86400000)
+  await f.restart()
+  assert.equal((await f.issuer().introspect(tokens.access_token)).active, false)
+  assert.equal((await f.form('/oauth/token', refreshFields(client_id, tokens.refresh_token))).status, 200)
+})
