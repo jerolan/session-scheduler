@@ -13,11 +13,6 @@ class NativeCodex(unittest.TestCase):
             env = dict(SESSION_SCHEDULER_CODEX_COMMAND=str(Path(__file__).with_name('codex_fixture.py').resolve()))
             with self.workspace_mcp(state, root, extra=env) as (_, call):
                 _, first = call('delegate', dict(agent='codex', workspace=root, prompt='active'))
-                for _ in range(100):
-                    row = call('inspect_session', first)[1]
-                    if row.get('native_run_id'): break
-                    time.sleep(.02)
-                self.assertTrue(row['capabilities']['steer'])
                 for mode in ['steer', 'auto']:
                     args = dict(session_id=first['session_id'], mode=mode, prompt=mode, clientRequestId=mode)
                     error, receipt = call('follow_up', args)
@@ -25,6 +20,7 @@ class NativeCodex(unittest.TestCase):
                     self.assertEqual((receipt['delivery'],receipt['turn_id']), ('steered',first['turn_id']))
                     self.assertEqual(call('follow_up', args), (False, receipt))
                 row = http_events.HttpEvents.workspace_session(self, call, first, 'completed')
+                self.assertTrue(row['capabilities']['steer'])
                 self.assertEqual(row['result'], 'steer auto')
                 self.assertEqual(Path(root,'prompts').read_text().splitlines(), ['active'])
 

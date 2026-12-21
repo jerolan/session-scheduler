@@ -100,6 +100,10 @@ fn sdk_paths() -> Option<(PathBuf, PathBuf)> {
 
 static ACTIVE: LazyLock<Mutex<BTreeMap<String, Arc<Mutex<ChildStdin>>>>> = LazyLock::new(Mutex::default);
 
+pub(crate) fn active(tid: &str) -> bool {
+    ACTIVE.lock().unwrap().contains_key(tid)
+}
+
 pub(crate) fn interrupt(turn: &str) -> bool {
     let pipe = ACTIVE.lock().unwrap().get(turn).cloned();
     pipe.is_some_and(|p| writeln!(p.lock().unwrap(), "{}", json!({"type":"interrupt"})).is_ok())

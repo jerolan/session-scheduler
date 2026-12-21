@@ -5,6 +5,10 @@ use local_acp::Client;
 use std::sync::{LazyLock, mpsc::SyncSender};
 static ACTIVE: LazyLock<Mutex<BTreeMap<String, (SyncSender<Value>, bool)>>> = LazyLock::new(Mutex::default);
 
+pub(crate) fn active(tid: &str) -> bool {
+    ACTIVE.lock().unwrap().contains_key(tid)
+}
+
 pub fn interrupt(tid: &str, session: &Value) -> bool {
     let mut active = ACTIVE.lock().unwrap();
     let Some((tx, sent)) = active.get_mut(tid) else { return false };

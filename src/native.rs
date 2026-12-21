@@ -112,7 +112,7 @@ impl State {
                     return (queue::restart(self, sessions, args, grant), None);
                 }
                 if args["mode"] == "steer" || (provider.capabilities().steer && record["status"] == "running"
-                    && args["mode"] != "queue" && record["runtimeMode"] == args["runtimeMode"]) {
+                    && args["mode"] != "queue" && queue::same_mode(record, args)) {
                     return (queue::steer(self, sessions, args, grant, None), None);
                 }
                 if let Some(reply) = queue::enqueue(record, args, grant) { return (reply, None); }

@@ -52,21 +52,51 @@ pub fn retry(row: &Value, args: &Value) -> Option<Value> {
     None
 }
 
+// A delegation receipt may precede the provider's start acknowledgement.
+// Admission pins the turn; release the registry so its reader can publish it.
+fn ready<'a>(state: &'a State, mut sessions: session_registry::SessionGuard<'a>, id: &str) -> session_registry::SessionGuard<'a> {
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        let row = &sessions[id];
+        if row["status"] != "running" || row["native_adapter"] != true { break; }
+        let tid = row["turn_id"].as_str().unwrap();
+        let available = match row["agent"].as_str() {
+            Some("codex") => row["native_run_id"].is_string(),
+            Some("opencode") => row["native_cursor"].is_number(),
+            Some("acp") => local::active(tid),
+            Some("claude") => claude::active(tid),
+            _ => false,
+        };
+        if available { break; }
+        drop(sessions);
+        thread::sleep(Duration::from_millis(15));
+        sessions = state.sessions.lock().unwrap();
+    }
+    sessions
+}
+
+pub fn same_mode(row: &Value, args: &Value) -> bool {
+    if row["agent"] == "opencode" { row["runtimeMode"] == json!(local::applied_mode(args)) }
+    else { row["runtimeMode"] == args["runtimeMode"] }
+}
+
 // Admission stays locked while the provider responds; the registry must remain
 // available to the turn reader. Persist uncertainty before crossing the wire.
-pub fn steer(state: &State, mut sessions: session_registry::SessionGuard<'_>, args: &Value, grant: &Value, index: Option<usize>) -> Value {
+pub fn steer(state: &State, sessions: session_registry::SessionGuard<'_>, args: &Value, grant: &Value, index: Option<usize>) -> Value {
     let id = args["session_id"].as_str().unwrap();
+    let mut sessions = ready(state, sessions, id);
     let row = sessions.get_mut(id).unwrap();
     let fail = |status: &str| result(json!({"status":status}), true);
     if row["native_adapter"] != true || !Provider::parse(&row["agent"]).is_some_and(|p| p.capabilities().steer) { return fail("steer_unsupported"); }
     if row["status"] != "running" { return fail("no_running_turn"); }
-    if row["runtimeMode"] != args["runtimeMode"] { return fail("steer_runtime_mode_mismatch"); }
-    if !access::registered(Path::new(row["workspace"].as_str().unwrap_or_default()))
+    if !same_mode(row, args) { return fail("steer_runtime_mode_mismatch"); }
+    if state.session_workspace(row).is_err()
         || access::authorize("follow_up", args, Some(grant)).is_err() { return fail("access_denied"); }
     let tid = row["turn_id"].clone();
     let opencode = row["agent"] == "opencode";
     let session = row["native_session_id"].clone();
-    if !row["native_run_id"].is_string() { return fail("turn_not_ready"); }
+    if !row["native_run_id"].is_string() && !(opencode && row["native_cursor"].is_number()) { return fail("turn_not_ready"); }
     let item = index.map(|i| row["queue"].as_array_mut().unwrap().remove(i));
     let message = item.as_ref().map(|m| m["receipt"]["message_id"].clone()).unwrap_or_else(|| json!(Uuid::new_v4()));
     let uncertain = json!({"status":"steer_unconfirmed","message_id":message,"turn_id":tid});
@@ -105,8 +135,9 @@ pub fn steer(state: &State, mut sessions: session_registry::SessionGuard<'_>, ar
 
 // Reserve the next dispatch before requesting cancellation. The normal worker
 // waits for durable publication of A and rechecks the grant before starting B.
-pub fn restart(state: &State, mut sessions: session_registry::SessionGuard<'_>, args: &Value, grant: &Value) -> Value {
+pub fn restart(state: &State, sessions: session_registry::SessionGuard<'_>, args: &Value, grant: &Value) -> Value {
     let id = args["session_id"].as_str().unwrap();
+    let mut sessions = ready(state, sessions, id);
     let row = sessions.get_mut(id).unwrap();
     if row["status"] != "running" { return result(json!({"status":"no_running_turn"}), true); }
     if !row["queue_pause"].is_null() || access::authorize("follow_up", args, Some(grant)).is_err() {
