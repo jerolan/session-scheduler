@@ -219,7 +219,7 @@ impl Client {
             return Ok(());
         }
         let result = self.change_model(&selector, model);
-        if result.is_err() && result != Err(CANCELLED) {
+        if result.is_err() {
             self.wire.close();
         }
         result
