@@ -12,6 +12,7 @@ use scheduler_desktop::workspaces;
 use workspaces::Workspace;
 
 pub struct Transport {
+    pub health: crate::health::Health,
     pub mode: &'static str,
     pub notice: Option<&'static str>,
     pub tunnel: &'static str,
@@ -42,6 +43,7 @@ pub struct Transport {
 impl Transport {
     pub fn new(directory: PathBuf, port: u16, guard: u16, key: String) -> Self {
         let mut transport = Self {
+            health: Default::default(),
             workspaces: workspaces::read(&directory.join("state")).unwrap_or_default(),
             phase:"local".into(),
             route_failed: false,
@@ -392,6 +394,9 @@ impl Transport {
         if self.phase == "cleanup_pending" { self.refresh_cleanup(); return; }
         if let Some(events) = &self.events {
             for event in events.try_iter() {
+                if !self.grant_revoked || !matches!(event.as_str(), "accepted" | "read_verified") {
+                    self.health.observe(self.mode, &event);
+                }
                 match event.as_str() {
                     "deadline_changed" => self.snapshot_changed=true,
                     "accepted" | "read_verified" if self.grant_revoked => {},
@@ -464,6 +469,7 @@ impl Transport {
             .is_some_and(|p| !matches!(p.try_wait(), Ok(None)))
         {
             self.stop();
+            self.health.exited();
             self.route_failed=true; self.phase="failed".into(); self.consent=None; self.verified=false; self.authorized=false;
             self.tunnel = match self.mode {
                 "secure" => {
@@ -614,6 +620,10 @@ mod tests {
         transport.process = Some(child);
         transport.refresh();
         assert!(transport.route_failed);
+        use crate::health::{Classification, Problem, Stage};
+        assert_eq!(transport.health.problems(), [Problem::TransportExited]);
+        assert_eq!(Problem::TransportExited.classification(), Classification::Transient);
+        assert_eq!(transport.health.first_failure(), Some(Stage::Tunnel));
         assert_eq!(transport.resource.as_deref(), Some("https://first.example/mcp"));
         transport.receive("url https://next.example/mcp");
         assert_eq!(transport.resource.as_deref(), Some("https://next.example/mcp"));

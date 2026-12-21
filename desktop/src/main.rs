@@ -3,6 +3,7 @@
 mod connections;
 mod local;
 mod snapshot;
+mod health;
 mod transport;
 
 use local::Local;
