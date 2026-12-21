@@ -200,7 +200,7 @@ pub fn tool() -> Value {
         "inputSchema":{"type":"object","required":["session_id","action"],"additionalProperties":false,
             "properties":{
                 "session_id":{"type":"string"},
-                "action":{"type":"string","enum":["list","read","edit","cancel","reorder","resume"]},
+                "action":{"type":"string","enum":["list","read","edit","cancel","reorder","promote_to_steer","resume"]},
                 "message_id":{"type":"string"},
                 "text":{"type":"string","minLength":1},
                 "before_message_id":{"type":["string","null"]},
@@ -259,6 +259,10 @@ pub fn manage(state: &State, args: &Value, grant: &Value) -> Value {
         return result(json!({"status":status}), true);
     }
     match args["action"].as_str() {
+        Some("promote_to_steer") => {
+            let prompt = item["args"].clone();
+            return steer(state, sessions, &prompt, grant, Some(index));
+        }
         Some("reorder") => {
             let before = &args["before_message_id"];
             let target = if before.is_null() {
