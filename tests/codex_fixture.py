@@ -23,6 +23,7 @@ for line in sys.stdin:
     if method == "initialize":
         result = {}
     elif method == "thread/start":
+        if case == "remove-at-start": Path("state/workspaces.json").write_text("[]")
         assert params == {"cwd": os.getcwd()}
         result = settings
     elif method == "thread/read":

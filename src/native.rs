@@ -12,7 +12,7 @@ fn denied(reason: &str) -> (Value, Option<Launch>) {
     (result(json!({"status":reason}), true), None)
 }
 
-fn can_continue_codex(row: &Value) -> bool {
+fn can_dispatch(row: &Value) -> bool {
     access::permits("follow_up", row)
         && resolve_workspace(row).is_some_and(|path| access::registered(&path))
 }
@@ -130,7 +130,7 @@ impl State {
                 row["native_session_id"].as_str(),
                 &row["native_settings"],
                 previous.as_ref().and_then(|old| serde_json::from_value(old["runtimeMode"].clone()).ok()),
-                |observed| observed == head && can_continue_codex(&row),
+                |observed| observed == head && can_dispatch(&row),
             );
             let ready = match ready {
                 Ok(ready) => ready,
@@ -230,12 +230,8 @@ pub(super) fn execute(
             }
         }
         drop(records);
-        // The initial settings patch is persisted before turn/start. A grant
-        // revoked during that write must still stop the native dispatch.
-        row["agent"] != "codex"
-            || native.is_none()
-            || patch.get("native_settings").is_none()
-            || can_continue_codex(&row)
+        // Every adapter persists the session ID immediately before sending the prompt.
+        recover || patch.get("native_session_id").is_none() || can_dispatch(&row)
     };
     let mode = serde_json::from_value(row["runtimeMode"].clone()).unwrap_or(mode::RuntimeMode::Supervised);
     let mut outcome = match row["agent"].as_str() {
@@ -243,10 +239,11 @@ pub(super) fn execute(
             .ok_or_else(|| "opencode_recovery_required".to_owned())
             .and_then(|n| v2::resume(workspace, n, &tid, &row["question"], emit)),
         Some("codex") if recover => Err("codex_recovery_required".into()),
+        _ if !recover && !can_dispatch(&row) => Err("access_denied".into()),
         Some("codex") if !recover => {
             let ready = match (native, prepared) {
                 (None, None) => codex::prepare(workspace, None, &Value::Null, None, |_| false),
-                (Some(_), Some(ready)) if can_continue_codex(&row) => Ok(*ready),
+                (Some(_), Some(ready)) if can_dispatch(&row) => Ok(*ready),
                 _ => Err("codex_unavailable".into()),
             };
             ready.and_then(|ready| ready.send(prompt, mode, emit))

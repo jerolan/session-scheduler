@@ -200,6 +200,24 @@ class NativeCodex(unittest.TestCase):
                 with self.workspace_mcp(state, root, extra=extra) as (_, call):
                     self.assertEqual(call("import_session", args), (True, {"status": "attach_unavailable"}))
 
+    def test_removed_workspace_stops_initial_prompt(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root, "state")
+            state.mkdir(mode=0o700)
+            Path(root, "codex-scenario").write_text("remove-at-start")
+            env = dict(SESSION_SCHEDULER_CODEX_COMMAND=str(Path(__file__).with_name("codex_fixture.py").resolve()))
+            with self.workspace_mcp(state, root, extra=env) as (_, call):
+                error, ids = call("delegate", dict(agent="codex", workspace=root, prompt="hello"))
+                self.assertFalse(error, ids)
+                for _ in range(150):
+                    _, row = call("inspect_session", ids)
+                    if row["status"] != "running": break
+                    time.sleep(.02)
+                trace = Path(root, "methods").read_text()
+                self.assertIn("thread/start", trace)
+                self.assertNotIn("turn/start", trace)
+                self.assertEqual(row["status"], "cancelled")
+
     def test_owned_thread_survives_restart_with_registry(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root)

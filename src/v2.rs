@@ -154,12 +154,12 @@ pub(crate) fn run(
     let api = Api::new()?;
     let session = api.session(workspace, native, turn_id, mode)?;
     let message = format!("msg_{turn_id}");
-    if !emit(json!({"native_session_id":session,"native_message_id":message})) {
-        return Err(CANCELLED.into());
-    }
     if native.is_some() {
         api.request_with_method(&format!("/api/session/{session}"), Some(json!({"permissions":rules(mode)})), true)
             .map_err(|_| INVALID)?;
+    }
+    if !emit(json!({"native_session_id":session,"native_message_id":message})) {
+        return Err(CANCELLED.into());
     }
     let ack = api.data(
         &format!("/api/session/{session}/prompt"),
