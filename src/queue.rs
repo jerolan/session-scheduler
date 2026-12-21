@@ -384,7 +384,7 @@ pub fn manage(state: &State, args: &Value, grant: &Value) -> Value {
             sessions.get_mut(id).unwrap()["queue"].as_array_mut().unwrap().remove(index);
         }
         Some("edit") => {
-            let Some(text) = args["text"].as_str().filter(|s| !s.is_empty()) else {
+            let Some(text) = args["text"].as_str().filter(|s| !s.trim().is_empty()) else {
                 return result(json!({"status":"text_required"}), true);
             };
             if row["agent"] == "acp" && text.len() > local_acp::MAX_PROMPT {

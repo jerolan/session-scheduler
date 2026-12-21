@@ -1050,6 +1050,7 @@ for line in sys.stdin:
             sid, [mid] = self.queued(call, root, 'original')
             args = dict(session_id=sid, action='edit', message_id=mid)
             self.assertTrue(call('queue', dict(args, text=''))[0])
+            self.assertEqual(call("queue", dict(args, text="  \t")), (True, dict(status="text_required")))
             self.assertFalse(call('queue', dict(args, text='updated'))[0])
             self.assertEqual(self.dispatched(root, call, sid, mid), ['hold_turn', 'updated'])
 

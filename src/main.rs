@@ -825,7 +825,7 @@ impl State {
         };
         let (Some(executable), Some(prompt)) = (
             executable.clone(),
-            args["prompt"].as_str().filter(|p| !p.is_empty()),
+            args["prompt"].as_str().filter(|p| !p.trim().is_empty()),
         ) else {
             return (result(json!("Adapter or prompt unavailable"), true), None);
         };
@@ -1096,7 +1096,7 @@ impl State {
     fn follow_up(&self, args: &Value, source: Source<'_>) -> (Value, Option<Launch>) {
         let (Some(id), Some(prompt)) = (
             args["session_id"].as_str(),
-            args["prompt"].as_str().filter(|p| !p.is_empty()),
+            args["prompt"].as_str().filter(|p| !p.trim().is_empty()),
         ) else {
             return (result(json!("Session and prompt required"), true), None);
         };
