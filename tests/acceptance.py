@@ -12,6 +12,7 @@ class Acceptance(unittest.TestCase):
     def start_scheduler(self, *, opencode_command=None, local_default=False):
         env = dict(os.environ, SESSION_SCHEDULER_RUNTIME_MODE_CEILING='supervised', SESSION_SCHEDULER_ACP_COMMAND=FIXTURE, SESSION_SCHEDULER_BEARER_TOKEN='secret', SESSION_SCHEDULER_CALLBACK_URL='secret', SESSION_SCHEDULER_ACCOUNT='secret', SESSION_SCHEDULER_STATE_DIR=self.tmp.name)
         Path(self.tmp.name,'workspaces.json').write_text(json.dumps([dict(name='local',path=self.tmp.name)]))
+        Path(self.tmp.name,'workspaces.json').chmod(0o600)
         if local_default:
             env.pop('SESSION_SCHEDULER_RUNTIME_MODE_CEILING')
             route = Path(self.tmp.name, 'environment.json')

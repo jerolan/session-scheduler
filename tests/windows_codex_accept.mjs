@@ -89,7 +89,7 @@ async function withCore(action) {
     }
     const {result} = await (await call(token, 'events/list')).json()
     assert.ok(result.events.some(event => event.name === 'turn.completed'))
-    await writeFile(join(state,'workspaces.json'), JSON.stringify([{name:'Orchard',path:workspace}]))
+    await writeFile(join(state,'workspaces.json'), JSON.stringify([{name:'Orchard',path:workspace}]),{mode:0o600})
     return await action(tool)
   } finally {
     child.stdin.end()

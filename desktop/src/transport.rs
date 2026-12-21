@@ -8,8 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[path = "../../src/workspaces.rs"]
-mod workspaces;
+use scheduler_desktop::workspaces;
 use workspaces::Workspace;
 
 pub struct Transport {
@@ -503,7 +502,7 @@ mod tests {
     fn live_registry_keeps_dot_changes_during_owner_edits() {
         let mut app = test_transport();
         let root = app.directory.clone();
-        fs::create_dir_all(root.join("state")).unwrap();
+        fs::create_dir_all(&root).unwrap();
         let mut dot = Transport::new(root.clone(),0,0,String::new());
         dot.add_workspace("Dot",root.to_str().unwrap()).unwrap();
         app.refresh();
@@ -525,7 +524,7 @@ mod tests {
     fn registry_survives_restart_and_removal() {
         let mut app = test_transport();
         let root = app.directory.clone();
-        fs::create_dir_all(root.join("state")).unwrap();
+        fs::create_dir_all(&root).unwrap();
         app.add_workspace("First",root.to_str().unwrap()).unwrap();
         app.add_workspace("Second",root.join("state").to_str().unwrap()).unwrap();
         let mut next = Transport::new(root.clone(),0,0,String::new());

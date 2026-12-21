@@ -53,7 +53,7 @@ test('OpenTunnel route discovers, subscribes and receives a signed completion fr
   const key = randomBytes(32).toString('hex')
   const readKey = randomBytes(32).toString('hex')
   const [port,guardPort,readPort] = await reservePorts()
-  await writeFile(join(directory,'workspaces.json'),JSON.stringify([{name:'local',path:directory}]))
+  await writeFile(join(directory,'workspaces.json'),JSON.stringify([{name:'local',path:directory}]),{mode:0o600})
   const core = spawn(binary,[],{cwd:directory,env:{
     PATH:'/usr/bin:/bin', SESSION_SCHEDULER_HTTP_PORT:String(port),
     SESSION_SCHEDULER_BEARER_TOKEN:key, SESSION_SCHEDULER_ACCOUNT:'test',

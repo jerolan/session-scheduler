@@ -1,4 +1,4 @@
-import json, tempfile, time, unittest
+import json, os, tempfile, time, unittest
 from pathlib import Path
 import http_events
 
@@ -6,6 +6,7 @@ class DotAccess(unittest.TestCase):
     def test_legacy_acp_applies_mode_per_turn(self):
         self.policy.write_text('{"runtimeModeCeiling":"full-access"}')
         self.registry.write_text(json.dumps(self.projects))
+        self.registry.chmod(0o600)
         with self.workspace_mcp(self.state, '', extra=self.extra) as (_,call):
             error,ids = call('delegate',dict(workspace=self.projects[0]['path'],prompt='permit',runtimeMode='full-access'))
             self.assertFalse(error, ids)
@@ -47,6 +48,7 @@ class DotAccess(unittest.TestCase):
     def test_remove_workspace_preserves_history_and_blocks_new_turns(self):
         self.policy.write_text('{"runtimeModeCeiling":"full-access"}')
         self.registry.write_text(json.dumps(self.projects))
+        self.registry.chmod(0o600)
         with self.workspace_mcp(self.state, '', extra=self.extra) as (rpc,call):
             item = self.projects[0]
             args = dict(workspace=item['path'], prompt='hello', runtimeMode='supervised')
@@ -59,6 +61,25 @@ class DotAccess(unittest.TestCase):
             self.assertFalse(call('inspect_session',ids)[0])
             self.assertEqual(call('delegate',args)[1]['status'],'workspace_not_registered')
             self.assertEqual(call('follow_up',dict(ids,prompt='more',runtimeMode='auto'))[1]['status'],'workspace_not_registered')
+
+    @unittest.skipUnless(os.name == 'posix', 'Unix file modes')
+    def test_registry_is_private_and_refuses_symlinks(self):
+        self.policy.write_text('{"runtimeModeCeiling":"full-access"}')
+        target = self.state / 'other'
+        target.write_text('[]')
+        (self.state / 'workspaces.new').symlink_to(target)
+        with self.workspace_mcp(self.state, '', extra=self.extra) as (_, call):
+            item = self.projects[0]
+            self.assertEqual(call('register_workspace',item), (False,item))
+            self.assertEqual(target.read_text(), '[]')
+            self.assertEqual(self.registry.stat().st_mode & 0o777, 0o600)
+            self.registry.chmod(0o644)
+            self.assertEqual(call('list_workspaces',{}), (False,[]))
+            self.registry.chmod(0o600)
+            self.registry.replace(target)
+            self.registry.symlink_to(target)
+            self.assertEqual(call('list_workspaces',{}), (False,[]))
+            self.assertEqual(call('remove_workspace',dict(path=item['path']))[1]['status'], 'workspace_registry_unavailable')
 
     def test_registration_requires_existing_absolute_folder_and_preserves_first_name(self):
         self.policy.write_text('{"runtimeModeCeiling":"full-access"}')
@@ -114,6 +135,7 @@ class DotAccess(unittest.TestCase):
                     env={"SESSION_SCHEDULER_STATE_DIR":str(self.state)}) as proc:
                 for entries in [self.projects, self.projects[1:]]:
                     self.registry.write_text(json.dumps(entries))
+                    self.registry.chmod(0o600)
                     proc.stdin.write(json.dumps(dict(jsonrpc="2.0",id=1,method="tools/call",
                         params=dict(name="list_workspaces",arguments={}))) + "\n")
                     proc.stdin.flush()
@@ -125,10 +147,12 @@ class DotAccess(unittest.TestCase):
         with self.workspace_mcp(self.state, '', extra=self.extra) as (_,call):
             self.assertEqual(call('list_workspaces',{}), (False, []))
             self.registry.write_text(json.dumps(self.projects))
+            self.registry.chmod(0o600)
             self.assertEqual(call('list_workspaces',{}), (False, self.projects))
 
     def test_delegate_in_both_then_remove_and_keep_history(self):
         self.registry.write_text(json.dumps(self.projects))
+        self.registry.chmod(0o600)
         with self.workspace_mcp(self.state, '', extra=self.extra) as (_,call):
             for item in self.projects:
                 args = dict(workspace=item['path'], prompt='hello', runtimeMode='supervised')
@@ -136,6 +160,7 @@ class DotAccess(unittest.TestCase):
                 self.assertFalse(error,ids)
                 self.assertIn('session_id',ids)
             self.registry.write_text('[]')
+            self.registry.chmod(0o600)
             self.assertEqual(call('delegate',args)[1]['status'],'workspace_not_registered')
             self.assertFalse(call('inspect_session',ids)[0])
             self.assertEqual(len(call('list_sessions',{})[1]),2)
@@ -143,6 +168,7 @@ class DotAccess(unittest.TestCase):
 
     def test_required_mode_and_ceiling(self):
         self.registry.write_text(json.dumps(self.projects))
+        self.registry.chmod(0o600)
         with self.workspace_mcp(self.state, '', extra=self.extra) as (_,call):
             args = dict(workspace=self.projects[0]['path'], prompt='hello')
             for name in ['delegate','follow_up']:
@@ -171,6 +197,7 @@ class DotAccess(unittest.TestCase):
 
     def test_each_ceiling_accepts_its_own_mode_and_rejects_the_next(self):
         self.registry.write_text(json.dumps(self.projects))
+        self.registry.chmod(0o600)
         levels = ['supervised','auto-accept-edits','auto','full-access']
         with self.workspace_mcp(self.state, '', extra=self.extra) as (rpc,call):
             tools = {t['name']:t['inputSchema'] for t in rpc('tools/list',{})['tools']}

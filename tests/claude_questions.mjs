@@ -13,7 +13,7 @@ assert.ok(process.argv[2] && process.argv[3] && (!fixture || process.argv[4]))
 const root=await mkdtemp(join(tmpdir(),'scheduler31-claude-'))
 const workspace=join(root,'workspace')
 await mkdir(workspace)
-await writeFile(join(root,'workspaces.json'),JSON.stringify([{name:'Trial',path:workspace}]))
+await writeFile(join(root,'workspaces.json'),JSON.stringify([{name:'Trial',path:workspace}]),{mode:0o600})
 const cli=resolve(process.argv[fixture?4:3])
 const env={PATH:process.env.PATH,SystemRoot:process.env.SystemRoot,COMSPEC:process.env.COMSPEC,
   HOME:root,USERPROFILE:root,APPDATA:root,LOCALAPPDATA:root,TEMP:root,TMP:root,TMPDIR:root,

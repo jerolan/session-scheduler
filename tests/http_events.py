@@ -44,6 +44,7 @@ class RecoveringReceiver(Receiver):
 def register(state, *paths):
     Path(state, 'workspaces.json').write_text(json.dumps([
         dict(name=Path(path).name, path=str(Path(path).resolve())) for path in paths]))
+    Path(state, "workspaces.json").chmod(0o600)
 
 def turn_ref(reply):
     return {key: reply[key] for key in ('session_id', 'turn_id')}

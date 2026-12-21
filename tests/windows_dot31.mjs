@@ -150,7 +150,7 @@ try{
   }
   await writeFile(access,JSON.stringify({runtimeModeCeiling:'read-only'}))
   await start()
-  await writeFile(join(root,'state','workspaces.json'),JSON.stringify([{name:'Trial',path:workspace}]))
+  await writeFile(join(root,'state','workspaces.json'),JSON.stringify([{name:'Trial',path:workspace}]),{mode:0o600})
   const args={runtimeMode:'supervised',workspace,agent:cli??'opencode',prompt:'Reply OK only. Do not use tools.',request_id:'trial'}
   await call('delegate',args,true)
   await writeFile(access,JSON.stringify({runtimeModeCeiling:'supervised'}))

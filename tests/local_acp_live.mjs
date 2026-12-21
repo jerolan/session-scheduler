@@ -50,7 +50,7 @@ try {
     if (n>=50) throw Error('Scheduler unavailable')
     await pause(100)
   }
-  await writeFile(join(root,'state','workspaces.json'),JSON.stringify([{name:'Trial',path:workspace}]))
+  await writeFile(join(root,'state','workspaces.json'),JSON.stringify([{name:'Trial',path:workspace}]),{mode:0o600})
   const provider = (await call('list_providers',{})).find(p=>p.agent==='acp')
   assert.ok(provider?.configured)
   assert.deepEqual(await call('list_sessions',{}),[])
