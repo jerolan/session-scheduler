@@ -7,6 +7,10 @@ pub enum Source<'a> {
     Head(&'a Value, &'a Value), // waiting item and authorized grant
 }
 
+pub fn dispatchable(row: &Value) -> bool {
+    matches!(row["status"].as_str(), Some("completed" | "failed" | "cancelled" | "idle" | "unknown"))
+}
+
 impl Source<'_> {
     pub fn queued(self) -> bool { matches!(self, Self::Head(..)) }
 
@@ -14,7 +18,7 @@ impl Source<'_> {
         let Self::Head(head, grant) = self else { return true };
         waiting(row).first() == Some(head)
             && row["queue_pause"].is_null()
-            && matches!(row["status"].as_str(), Some("completed" | "failed" | "cancelled" | "idle" | "unknown"))
+            && dispatchable(row)
             && access::authorize("follow_up", &head["args"], Some(grant)).is_ok()
     }
 }
@@ -261,7 +265,7 @@ fn drain(weak: std::sync::Weak<State>) {
                 let head = waiting(row).first()?;
                 if !row["queue_pause"].is_null() && !(row["queue_pause"] == "recovery_required" && row["status"] == "pending_confirmation") { return None; }
                 match row["status"].as_str()? {
-                    "completed" | "failed" | "cancelled" | "idle" | "unknown" => Some((false, row["native_adapter"] == true, head.clone())),
+                    _ if dispatchable(row) => Some((false, row["native_adapter"] == true, head.clone())),
                     "pending_confirmation" => Some((true, row["native_adapter"] == true, head.clone())),
                     _ => None,
                 }

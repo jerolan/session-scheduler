@@ -133,7 +133,7 @@ impl State {
                 }
                 if let Some(reply) = queue::enqueue(record, args, grant) { return (reply, None); }
             }
-            if !matches!(old["status"].as_str(), Some("completed" | "idle" | "cancelled" | "failed" | "unknown"))
+            if !queue::dispatchable(old)
                 || !old["native_session_id"].is_string()
             {
                 return denied("session_unavailable");
