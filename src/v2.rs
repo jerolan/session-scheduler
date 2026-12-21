@@ -305,7 +305,7 @@ impl Api {
                     reconcile(&mut pending, &mut emit)?;
                 }
                 if !emit(
-                    json!({"native_cursor":seq,"native_run_id":run,"native_session_id":session,"native_message_id":message}),
+                    json!({"native_cursor":seq,"native_run_id":run}),
                 ) {
                     return Err(CANCELLED.into());
                 }
