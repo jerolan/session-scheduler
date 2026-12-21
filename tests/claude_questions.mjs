@@ -43,7 +43,7 @@ async function wait(ids,check){
   for(let i=0;i<(fixture?200:1200);i++){
     const row=await call('inspect_session',ids)
     if(check(row))return row
-    assert.ok(['running','recovering'].includes(row.status),row.unavailable_reason??row.status)
+    assert.ok(['running','recovering','cancelling','cancelled'].includes(row.status),row.unavailable_reason??row.status)
     await delay(100)
   }
   throw Error('Timed out')
@@ -127,6 +127,16 @@ try{
       assert.equal(turn.runtimeMode,runtimeMode)
       assert.equal((await wait(turn,r=>r.status==='completed')).result,permission)
     }
+    const busy=await call('delegate',{runtimeMode:'supervised',workspace,agent:'claude',prompt:'hold'})
+    await rejectBash(busy)
+    await approveEdit(busy,'once')
+    const active=await wait(busy,r=>r.question?.status==='pending')
+    assert.equal(active.capabilities.steer,false)
+    const replacement=await call('follow_up',{session_id:busy.session_id,runtimeMode:'auto',mode:'restart',prompt:'auto'})
+    assert.equal(replacement.delivery,'restarted')
+    const restarted=await wait(replacement,r=>r.turn_id===replacement.turn_id && r.status==='completed')
+    assert.equal(restarted.native_session_id,active.native_session_id)
+    assert.equal(restarted.result,'auto')
     console.log({root,...ids,native:done.native_session_id,request:done.question.id,status:done.status,continued:next.turn_id})
   }
 }finally{child.stdin.end()}

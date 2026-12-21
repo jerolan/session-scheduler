@@ -98,6 +98,13 @@ fn sdk_paths() -> Option<(PathBuf, PathBuf)> {
     .then_some((node, script))
 }
 
+static ACTIVE: LazyLock<Mutex<BTreeMap<String, Arc<Mutex<ChildStdin>>>>> = LazyLock::new(Mutex::default);
+
+pub(crate) fn interrupt(turn: &str) -> bool {
+    let pipe = ACTIVE.lock().unwrap().get(turn).cloned();
+    pipe.is_some_and(|p| writeln!(p.lock().unwrap(), "{}", json!({"type":"interrupt"})).is_ok())
+}
+
 struct Pending {
     id: String,
     pipe: Arc<Mutex<ChildStdin>>,
@@ -171,6 +178,7 @@ fn sdk_turn(
     let mut approvals = BTreeMap::new();
     let result = (|| -> Result<String, String> {
         writeln!(pipe.lock().unwrap(), "{start}").map_err(|_| RECOVER)?;
+        ACTIVE.lock().unwrap().insert(turn.into(), pipe.clone());
         loop {
             let mut line = String::new();
             reader
@@ -183,6 +191,7 @@ fn sdk_turn(
             }
             let frame: Value = serde_json::from_str(&line).map_err(|_| RECOVER)?;
             match frame["type"].as_str() {
+                Some("interrupted") => return Err("claude_cancelled".into()),
                 Some("approval") => {
                     let id = frame["id"].as_str().ok_or(RECOVER)?.to_owned();
                     let key = id.clone();
@@ -243,6 +252,7 @@ fn sdk_turn(
             }
         }
     })();
+    ACTIVE.lock().unwrap().remove(turn);
     LIVE.lock().unwrap().remove(turn);
     drop(approvals);
     drop(pipe);
