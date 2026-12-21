@@ -64,6 +64,14 @@ class Providers(unittest.TestCase):
             self.assert_capabilities(row['capabilities'])
         return {row['agent']: row for row in rows}
 
+    def test_steer_support(self):
+        with self.harness() as (state, workspace, _, env, _):
+            with self.workspace_mcp(state, workspace, extra=env) as (_, call):
+                catalog = self.catalog(call)
+                for agent in sorted(PROVIDERS):
+                    with self.subTest(agent=agent):
+                        self.assertIs(catalog[agent]['capabilities']['steer'], agent == 'codex')
+
     def assert_capabilities(self, capabilities):
         self.assertTrue(CAPABILITIES <= capabilities.keys(), capabilities)
         for key in CAPABILITIES:

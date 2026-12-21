@@ -15,6 +15,7 @@ pub(crate) struct Capabilities {
     pub attach: bool,
     pub reconnect: bool,
     pub cancel: bool,
+    pub steer: bool,
     pub archive: bool,
     pub change_model: bool,
 }
@@ -45,7 +46,7 @@ impl Provider {
     pub fn capabilities(self) -> Capabilities {
         let mut caps = Capabilities { start: true, follow: true, ..Default::default() };
         match self {
-            Self::Codex => { caps.attach = true; caps.reconnect = true; }
+            Self::Codex => { caps.steer = true; caps.attach = true; caps.reconnect = true; }
             Self::Opencode => { caps.answer = access::managed(); caps.reconnect = true; }
             Self::Claude => caps.answer = claude::configured(),
             Self::Acp => caps.follow = false, // granted only to a negotiated, live session
@@ -93,6 +94,7 @@ impl Provider {
 // Project just the identifiers whose semantics the adapter has verified. In
 // particular, do not publish the resume baseline or provider environment.
 pub fn public_session(row: &mut Value) {
+    row["capabilities"]["steer"] = json!(row["native_adapter"] == true && row["agent"] == "codex");
     if row["native_adapter"] == true && row["agent"] != "acp" {
         let settings = &row["native_settings"];
         row["effective_options"] = json!({"model":local_acp::safe_id(&settings["model"]),
