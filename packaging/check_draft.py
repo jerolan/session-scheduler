@@ -17,3 +17,8 @@ for asset in assets:
         digest = hashlib.file_digest(stream, 'sha256').hexdigest()
     if asset.get('digest') != 'sha256:' + digest:
         sys.exit(f'Unconfirmed SHA-256 for {path}')
+
+targets = json.loads(Path('latest.json').read_bytes())['release']['targets']
+if set(targets) != {'windows-x86_64', 'macos-arm64'} or any(
+        not target.get('signature') or not target.get('url_signature') for target in targets.values()):
+    sys.exit('Draft manifest requires both signed desktop targets')
