@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 
-expected = {'SessionSchedulerSetup.exe', 'windows-x86_64.tar.zst', 'latest.json'}
+expected = {'SessionSchedulerSetup.exe', 'windows-x86_64.tar.zst', 'SessionScheduler.pkg', 'macos-arm64.zip', 'latest.json'}
 assets = json.load(sys.stdin)
 if len(assets) != len(expected) or {a['name'] for a in assets} != expected:
     sys.exit('Incomplete or unexpected draft asset list')

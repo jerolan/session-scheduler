@@ -11,7 +11,7 @@ class ReleaseGate(unittest.TestCase):
         cmd = ['python3', str(Path('packaging/check_draft.py').resolve())]
         with tempfile.TemporaryDirectory() as root:
             assets = []
-            for name in ('SessionSchedulerSetup.exe', 'windows-x86_64.tar.zst', 'latest.json'):
+            for name in ('SessionSchedulerSetup.exe', 'windows-x86_64.tar.zst', 'SessionScheduler.pkg', 'macos-arm64.zip', 'latest.json'):
                 data = name.encode()
                 (Path(root) / name).write_bytes(data)
                 assets.append(dict(name=name, state='uploaded', size=len(data),

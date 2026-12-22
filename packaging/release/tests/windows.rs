@@ -28,6 +28,7 @@ fn windows_release_round_trip() {
         fs::create_dir_all(stage.join(name).parent().unwrap()).unwrap();
         fs::write(stage.join(name), name).unwrap();
     }
+    fs::write(dir.join("macos-arm64.zip"), b"mac archive").unwrap();
     let key = generate_keypair().unwrap();
     let seed = key.secret_key_base64();
     let output = Command::new(env!("CARGO_BIN_EXE_scheduler-release"))
@@ -47,21 +48,26 @@ fn windows_release_round_trip() {
     let body = fs::read_to_string(dir.join("latest.json")).unwrap();
     assert!(!body.contains(seed.as_str()));
     let doc: Value = serde_json::from_str(&body).unwrap();
+    let mac = &doc["release"]["targets"]["macos-arm64"];
+    assert_eq!(mac["size"], 11);
+    assert_eq!(mac["sha256"], sha256_checksum(b"mac archive").to_hex());
+    assert_eq!(mac["url"], "https://github.com/owner/repo/releases/download/v1.2.3/macos-arm64.zip");
     let target = &doc["release"]["targets"]["windows-x86_64"];
     let bytes = fs::read(archive).unwrap();
     assert_eq!(target["size"], bytes.len());
     assert_eq!(target["sha256"], sha256_checksum(&bytes).to_hex());
     assert_eq!(target["url"], "https://github.com/owner/repo/releases/download/v1.2.3/windows-x86_64.tar.zst");
-    let verify = |doc: &Value| {
+    let verify = |doc: &Value, preferred_targets: &[&str]| {
         let feed = StaticJsonFeed::new("https://github.com/owner/repo/releases/latest/download/latest.json")
             .with_expected_identity("session-scheduler", "desktop", "stable");
         let ctx = CheckCtx {
             transport: &Offline, current_version: "1.0.0", installed_sha256: None,
             platform: TargetPlatform { os: TargetOs::Windows, arch: TargetArch::X86_64, install: InstallKind::WindowsBundle },
             build_channel: BuildChannel::Stable, feed_channel: "stable", rollout_bucket: 0,
-            preferred_targets: &[], cache: None,
+            preferred_targets, cache: None,
         };
         let FeedOutcome::Available(c) = feed.parse_body(&doc.to_string(), &ctx, false).unwrap() else { panic!() };
+        assert_eq!(c.target_key, preferred_targets.first().copied().unwrap_or("windows-x86_64"));
         let p = c.offer.payload.as_ref().unwrap();
         assert_eq!(c.offer.version, "1.2.3");
         assert_eq!(c.offer.sequence, Some(12));
@@ -78,12 +84,13 @@ fn windows_release_round_trip() {
         let signature = doc["release"]["targets"][&c.target_key]["url_signature"].as_str().unwrap_or("");
         (standard, verify_signature_strict(&[key.public_key], &message, signature).is_ok())
     };
-    assert_eq!(verify(&doc), (true, true));
+    assert_eq!(verify(&doc, &[]), (true, true));
+    assert_eq!(verify(&doc, &["macos-arm64"]), (true, true));
     for (field, replacement) in [("size", json!(1)), ("sha256", json!("00".repeat(32))),
                                   ("url", json!("https://example.org/other.tar.zst"))] {
         let mut changed = doc.clone();
         changed["release"]["targets"]["windows-x86_64"][field] = replacement;
-        assert_eq!(verify(&changed), (field == "url", false), "{field}");
+        assert_eq!(verify(&changed, &[]), (field == "url", false), "{field}");
     }
     let check = || Command::new(env!("CARGO_BIN_EXE_scheduler-release"))
         .current_dir(&dir).args(["--check", "installed"]).output().unwrap().status.success();
