@@ -5,7 +5,7 @@ Ejecuta [la verificación local](../SKILL.md) desde la raíz. Cada ficha indica 
 | Recorrido | Evidencia local | Comprobación adicional |
 | --- | --- | --- |
 | [Acceso, workspaces y revocación](access.md) | `dot_access`, `revocation`, `acceptance` (stdio) | Consentimiento y vencimiento en Conexión |
-| [Conexión y Diagnóstico en Rune](connections.md) | Pruebas de `desktop/` y `desktop_delivery.py` por separado | Filas y acciones en Windows con publicación de ensayo |
+| [Conexión, recuperación de la Ruta y Diagnóstico](connections.md) | `http_events`; aparte, `transport/`, `desktop/` y `desktop_delivery.py` | Filas y acciones en Windows con publicación de ensayo |
 | [Turnos e historial](sessions.md) | `acceptance`, `http_events` | Sesiones en Rune, con y sin archivadas |
 | [Cola de mensajes](queue.md) | `http_events`, `native_codex`, `forms`, `providers` | Conteo y motivo en Sesiones; aviso de pausa en Dot |
 | [Importación de Codex](codex.md) | `native_codex` | Hilo persistente liberado por su propietario |
