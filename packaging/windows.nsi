@@ -5,6 +5,11 @@ OutFile "${INSTALLER}"
 InstallDir "$LOCALAPPDATA\Programs\SessionSchedulerConnections"
 SetCompressor zlib
 Page instfiles
+UninstPage uninstConfirm
+UninstPage instfiles
+
+!define PRODUCT_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\SessionSchedulerConnections"
+!define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
 
 !include FileFunc.nsh
 
@@ -55,6 +60,15 @@ Section
   CreateShortCut "$4\Session Scheduler.lnk" "$INSTDIR\scheduler-desktop.exe"
   IfErrors failed
   IfSilent done
+  WriteUninstaller "$INSTDIR\Uninstall.exe"
+  IfErrors failed
+  WriteRegStr HKCU "${PRODUCT_KEY}" "DisplayName" "Session Scheduler"
+  WriteRegStr HKCU "${PRODUCT_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+  IfErrors failed
+  ExecWait '"$INSTDIR\scheduler-desktop.exe" --install-login' $0
+  IfErrors failed
+  StrCmp $0 0 +2
+  MessageBox MB_OK "No se pudo activar el inicio automático. Vuelve a intentarlo en Ajustes."
   Exec '"$INSTDIR\scheduler-desktop.exe"'
   Goto done
 
@@ -70,6 +84,60 @@ Section
   IfSilent +2
   MessageBox MB_OK "Session Scheduler setup did not complete."
   SetErrorLevel 3
+  Abort
+  done:
+SectionEnd
+
+!macro CheckPayloadDirectory name
+  IfFileExists "$INSTDIR\${name}" 0 checked_${name}
+  !insertmacro RequirePlainDirectory "$INSTDIR\${name}"
+  checked_${name}:
+!macroend
+
+Section "Uninstall"
+  SetShellVarContext current
+  StrCmp $INSTDIR "$LOCALAPPDATA\Programs\SessionSchedulerConnections" 0 unsafe
+  !insertmacro RequirePlainDirectory "$LOCALAPPDATA"
+  !insertmacro RequirePlainDirectory "$LOCALAPPDATA\Programs"
+  !insertmacro RequirePlainDirectory "$INSTDIR"
+  !insertmacro RequirePlainDirectory "$SMPROGRAMS"
+  !insertmacro CheckPayloadDirectory transport
+  !insertmacro CheckPayloadDirectory adapter
+  !insertmacro CheckPayloadDirectory claude
+  ; Delete only the installed payload. Keep the separate Connections profile.
+  ClearErrors
+  Delete "$INSTDIR\scheduler-desktop.exe"
+  IfErrors busy
+  DeleteRegValue HKCU "${RUN_KEY}" "com.jerolan.SessionScheduler"
+  ClearErrors
+  ReadRegStr $0 HKCU "${RUN_KEY}" "com.jerolan.SessionScheduler"
+  IfErrors removed
+  Goto unsafe
+  removed:
+  ClearErrors
+  Delete "$INSTDIR\session-scheduler.exe"
+  Delete "$INSTDIR\node.exe"
+  Delete "$INSTDIR\codex-acp.cmd"
+  RMDir /r "$INSTDIR\transport"
+  RMDir /r "$INSTDIR\adapter"
+  RMDir /r "$INSTDIR\claude"
+  IfErrors busy
+  IfFileExists "$SMPROGRAMS\Session Scheduler\Session Scheduler.lnk" 0 finish
+  !insertmacro RequirePlainDirectory "$SMPROGRAMS\Session Scheduler"
+  Delete "$SMPROGRAMS\Session Scheduler\Session Scheduler.lnk"
+  RMDir "$SMPROGRAMS\Session Scheduler"
+  finish:
+  DeleteRegKey HKCU "${PRODUCT_KEY}"
+  Delete "$INSTDIR\Uninstall.exe"
+  RMDir "$INSTDIR"
+  Goto done
+  busy:
+  IfSilent +2
+  MessageBox MB_OK "Elige Salir en la bandeja, espera a que termine Session Scheduler y vuelve a intentarlo."
+  SetErrorLevel 3
+  Abort
+  unsafe:
+  SetErrorLevel 2
   Abort
   done:
 SectionEnd

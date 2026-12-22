@@ -1,11 +1,23 @@
 use crate::{Local, State};
+use crate::login;
 use rune::{App, AppSpec, QuitReason, QuitResponse, Tx, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec};
 
-const ID: &str = "com.jerolan.SessionScheduler";
+pub const ID: &str = "com.jerolan.SessionScheduler";
+
+fn launch(app: App<State>, arg: Option<&str>, tray: bool) -> App<State> {
+    if tray && arg == Some(login::LOGIN) { app.windowless() } else { app }
+}
 
 pub fn run(spec: AppSpec<State>) {
     if !cfg!(windows) || rune::is_headless() {
         return rune::run(spec);
+    }
+    let arg = std::env::args_os().nth(1);
+    let arg = arg.as_deref().and_then(|a| a.to_str());
+    let login = login::startup_login(arg);
+    if arg == Some(login::INSTALL) {
+        if login.is_err() { std::process::exit(1); }
+        return;
     }
     // Claim before State::open starts the core. Rune restores the primary window on relaunch.
     if !rune::single_instance(ID) {
@@ -13,11 +25,13 @@ pub fn run(spec: AppSpec<State>) {
     }
     let app = App::new(spec).on_quit(|state, _| state.server = None);
     let handle = app.handle();
+    let settings = login::LoginSetting::new(handle.clone(), login);
+
     let status = "Iniciando";
     let spec = TraySpec::new(ID, "Session Scheduler", icon())
         .tooltip("Session Scheduler")
         .menu(menu(status));
-    match Tray::new(spec, move |event| match event {
+    let tray = Tray::new(spec, move |event| match event {
         TrayEvent::Activate { .. } => {
             let app = handle.clone();
             handle.update(move |state, _| {
@@ -28,20 +42,23 @@ pub fn run(spec: AppSpec<State>) {
         TrayEvent::Menu(id) if id == "quit" => handle.request_quit(),
         TrayEvent::Menu(id) if id == "force" => handle.quit(),
         _ => {}
-    }) {
-        Ok(tray) => app.keep_running()
+    });
+    let app = launch(app, arg, tray.is_ok());
+    let app = match &tray {
+        Ok(_) => app.keep_running()
             .on_reopen(|state, _, _| draining(state))
-            .on_quit_request_with_reason(request_quit)
-            .init(move || {
-                let mut state = State::open();
-                state.tray = Some(Indicator { tray, status, drain: None, remaining: None });
-                state
-            }).run(),
+            .on_quit_request_with_reason(request_quit),
         Err(error) => {
             eprintln!("Tray unavailable: {error}");
-            app.run();
+            app
         }
-    }
+    };
+    app.init(move || {
+        let mut state = State::open();
+        state.login = Some(settings);
+        state.tray = tray.ok().map(|tray| Indicator { tray, status, drain: None, remaining: None });
+        state
+    }).run();
 }
 
 pub struct Indicator {
@@ -170,4 +187,12 @@ fn quit_waits_for_the_last_turn_unless_forced() {
         TrayItem::action("force", "Salir ya"),
     ]);
     assert_eq!(exit_menu(Some(1))[0], TrayItem::action("status", "Saliendo cuando termine 1 turno").enabled(false));
+}
+
+#[test]
+fn login_starts_windowless_only_with_a_tray() {
+    let app = || App::new(AppSpec::new("Test", (500., 400.), State::open, crate::view));
+    assert!(!launch(app(), Some("--login"), true).opens_at_launch());
+    assert!(launch(app(), None, true).opens_at_launch());
+    assert!(launch(app(), Some("--login"), false).opens_at_launch());
 }
