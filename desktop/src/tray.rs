@@ -164,6 +164,7 @@ impl Indicator {
     #[cfg(any(windows, target_os = "macos"))]
     fn request_restart(&mut self, tx: &mut Tx) {
         if self.offered && self.drain.is_none() {
+            if let Some(updates) = &mut self.updates { updates.stop_checks(); }
             self.restart = true;
             tx.request_quit();
         }

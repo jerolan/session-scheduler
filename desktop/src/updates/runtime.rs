@@ -219,6 +219,10 @@ impl DesktopUpdates {
         }
     }
 
+    pub fn stop_checks(&mut self) {
+        self.service.set_auto_check_enabled(false);
+    }
+
     pub fn installable_version(&self) -> Option<&str> {
         if !self.service.installs_on_quit() { return None; }
         match &self.service.snapshot().state {
@@ -229,14 +233,22 @@ impl DesktopUpdates {
 
     pub fn install_on_exit(&mut self, restart: bool) {
         self.poll();
-        let Some(version) = self.installable_version() else { return };
-        let Some(platform) = self.platform.get() else { return };
+        if !self.hand_off(restart) && restart {
+            reopen_current();
+        }
+    }
+
+    fn hand_off(&self, restart: bool) -> bool {
+        let Some(version) = self.installable_version() else { return false };
+        let Some(platform) = self.platform.get() else { return false };
         #[cfg(target_os = "macos")]
         use rune_update::macos::receipt;
         #[cfg(windows)]
         use rune_update::windows::receipt;
-        let fail = |message: &str| receipt::record_apply_failure(
-            platform.updates_dir(), version, message);
+        let fail = |message: &str| {
+            receipt::record_apply_failure(platform.updates_dir(), version, message);
+            false
+        };
         #[cfg(target_os = "macos")]
         {
             if restart {
@@ -248,7 +260,7 @@ impl DesktopUpdates {
                     return fail(&format!("Could not record restart request: {error}"));
                 }
             }
-            if let Err(error) = platform.install() { fail(&error); }
+            if let Err(error) = platform.install() { return fail(&error); }
         }
         #[cfg(windows)]
         {
@@ -266,10 +278,24 @@ impl DesktopUpdates {
             }
         }
         // Both paths need the supervisor's readiness check and rollback.
-        if let Err(error) = platform.hand_off_child(true) {
-            fail(&error);
+        match platform.hand_off_child(true) {
+            Ok(Some(_)) => {}
+            Ok(None) => return false,
+            Err(error) => return fail(&error),
         }
         }
+        true
+    }
+}
+
+pub fn reopen_current() {
+    // Rune waits for the previous PID before claiming the instance. Start visibly
+    // without carrying over --login, verification arguments or readiness handles.
+    if let Err(error) = env::current_exe().and_then(|exe| std::process::Command::new(exe)
+        .env("RUNE_RELAUNCH_AFTER", std::process::id().to_string())
+        .env_remove("RUNE_READY_DIR").env_remove("RUNE_UPDATE_READY_FD")
+        .spawn()) {
+        eprintln!("Could not reopen Session Scheduler: {error}");
     }
 }
 

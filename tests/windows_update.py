@@ -237,18 +237,6 @@ def run(server):
     # Restore the exact signed archive. A different digest at this sequence is a replay.
     shutil.copy(TARGET / ARCHIVE, FEED)
     core = TARGET / "package/session-scheduler.exe"
-    # Force a pre-handoff failure after the user already chose restart.
-    marker = PROFILE / "restart-update"
-    marker.mkdir()
-    proc = launch("Ready")
-    (PROFILE / "fixture.json").unlink()
-    (PROFILE / "restart").touch()
-    assert proc.wait(30) == 0
-    wait(lambda: (PROFILE / "fixture.json").exists(), "current app reopened after handoff failure", 30)
-    installed("1.0.0", old, login, uninstaller)
-    marker.rmdir()
-    (PROFILE / "quit").touch()
-    wait(lambda: not any(p.info["exe"] == str(EXE) for p in psutil.process_iter(["exe"])), "fallback exit")
     proc = launch("Ready", visible=True)
     manifest = FEED / "latest.json"
     good = manifest.read_bytes()
@@ -339,6 +327,25 @@ def run(server):
     wait(lambda: log.exists() and "rollback restored previous install" in log.read_text(), "rollback")
     installed("1.0.2", image, login, uninstaller)
     reopened("1.0.2", "La versión v1.0.3 no arrancó. Se restauró la versión anterior.")
+    build("1.0.4")
+    sign(key, "1.0.4", 4294967300)
+    # Force a pre-handoff failure after the user already chose restart.
+    marker = PROFILE / "restart-update"
+    marker.unlink(missing_ok=True)
+    marker.mkdir()
+    proc = launch("Ready")
+    (PROFILE / "fixture.json").unlink()
+    (PROFILE / "status").unlink()
+    (PROFILE / "restart").touch()
+    assert proc.wait(30) == 0
+    wait(lambda: (PROFILE / "fixture.json").exists(), "current app reopened after handoff failure", 30)
+    installed("1.0.2", image, login, uninstaller)
+    marker.rmdir()
+    wait(lambda: (PROFILE / "status").exists() and (PROFILE / "status").read_text().startswith("Ready"),
+         "offer after handoff failure")
+    (PROFILE / "quit").touch()
+    wait(lambda: value(UNINSTALL, "DisplayVersion") == "1.0.4", "passive retry")
+    wait(lambda: not any(p.info["exe"] == str(EXE) for p in psutil.process_iter(["exe"])), "fallback exit")
     subprocess.check_call([APP / "Uninstall.exe", "/S"], timeout=60)
     wait(lambda: not APP.exists(), "uninstall")
     assert not value(RUN, ID) and not value(UNINSTALL, "DisplayVersion")
