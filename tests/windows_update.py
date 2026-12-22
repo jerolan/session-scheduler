@@ -278,12 +278,25 @@ def run(server):
     wait(lambda: (PROFILE / "draining").exists(), "restart deferred", 10)
     assert proc.poll() is None
     installed("1.0.1", new, login, uninstaller)
+    queued = call("follow_up", session_id=held["session_id"], prompt="after restart",
+                  mode="restart", clientRequestId="restart-queue")
+    assert queued["delivery"] == "queued"
+    (WORK / "reconciliation-state").write_text("idle")
+    server.acknowledge = threading.Event()
     (WORK / "release-turn").touch()
     event, signature, expected, subscription = server.messages.get(timeout=10)
     assert signature == expected and sub == subscription and event["data"]["turn_id"] == held["turn_id"]
+    assert proc.poll() is None
+    assert "after restart" not in (WORK / "reconciliation-prompts").read_text()
+    server.acknowledge.set()
     assert proc.wait(30) == 0
     wait(lambda: value(UNINSTALL, "DisplayVersion") == "1.0.2", "restart install")
     installed("1.0.2", image, login, uninstaller)
+    event, signature, expected, subscription = server.messages.get(timeout=30)
+    assert signature == expected and sub == subscription
+    assert event["data"]["turn_id"] == queued["message_id"] and event["data"]["reason"] == "end_turn"
+    assert (WORK / "reconciliation-prompts").read_text().splitlines().count("after restart") == 1
+    print("Restart waited for the first delivery and resumed the queued follow-up")
     reopened("1.0.2", "Al día")
     print("Rollback after missing core health confirmation")
     build("1.0.3")
