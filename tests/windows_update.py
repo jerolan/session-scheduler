@@ -60,7 +60,11 @@ def build(version):
     for binary in [TARGET / "debug/session-scheduler.exe", ROOT / "desktop/target/debug/scheduler-desktop.exe",
                    Path(shutil.which("node.exe"))]:
         shutil.copy(binary, stage)
-    (stage / "transport").mkdir(exist_ok=True)
+    for component in ("transport", "adapter", "claude"):
+        (stage / component).mkdir(exist_ok=True)
+        source = ROOT / component if component == "transport" else ROOT / "packaging" / component
+        shutil.copy(source / "package.json", stage / component)
+    shutil.copy(ROOT / "packaging/claude/ask.mjs", stage / "claude")
     # The real bundled node.exe receives the normal configuration over stdin.
     (stage / "transport/main.js").write_text("""
 const lines = require('node:readline').createInterface({input: process.stdin});
@@ -84,7 +88,7 @@ def sign(key, version, sequence):
 def launch(expected):
     for name in ["fixture.json", "status", "quit"]:
         (PROFILE / name).unlink(missing_ok=True)
-    proc = subprocess.Popen([EXE])
+    proc = subprocess.Popen([EXE, "--login"])
     def ready():
         assert proc.poll() is None, f"desktop exited {proc.returncode}"
         status = PROFILE / "status"
@@ -96,7 +100,12 @@ def launch(expected):
             assert text.startswith(expected), text
             return (PROFILE / "fixture.json").exists()
         return False
-    wait(ready, expected)
+    try:
+        wait(ready, expected)
+    except Exception:
+        print("Desktop children:", [c.name() for c in psutil.Process(proc.pid).children()] if proc.poll() is None else [])
+        print("Profile entries:", [file.name for file in PROFILE.iterdir()])
+        raise
     return proc
 
 
