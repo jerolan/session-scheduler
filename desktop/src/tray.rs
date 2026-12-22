@@ -39,7 +39,7 @@ fn run_desktop(spec: AppSpec<State>, arg: Option<&str>) {
         TrayEvent::Activate { .. } => {
             let app = handle.clone();
             handle.update(move |state, _| {
-                if !draining(state) { app.open(); }
+                activate(progress(state), || { app.open(); });
             });
         }
         TrayEvent::Menu(id) if id == "open" => handle.open(),
@@ -58,7 +58,7 @@ fn run_desktop(spec: AppSpec<State>, arg: Option<&str>) {
     } else { app };
     let app = match &tray {
         Ok(_) => app.keep_running()
-            .on_reopen(|state, _, _| draining(state))
+            .on_reopen(|state, _, _| suppress_reopen(progress(state)))
             .on_quit_request_with_reason(request_quit),
         Err(error) => {
             eprintln!("Tray unavailable: {error}");
@@ -76,7 +76,7 @@ fn run_desktop(spec: AppSpec<State>, arg: Option<&str>) {
 pub struct Indicator {
     tray: Tray,
     status: &'static str,
-    drain: Option<std::sync::mpsc::Receiver<Option<usize>>>,
+    drain: Option<Progress>,
     remaining: Option<usize>,
 }
 
@@ -109,8 +109,29 @@ impl Indicator {
     }
 }
 
-fn draining(state: &State) -> bool {
-    state.tray.as_ref().is_some_and(|tray| tray.drain.is_some())
+type Progress = std::sync::mpsc::Receiver<Option<usize>>;
+
+fn progress(state: &State) -> Option<&Progress> {
+    state.tray.as_ref()?.drain.as_ref()
+}
+
+fn suppress_reopen(drain: Option<&Progress>) -> bool {
+    drain.is_some()
+}
+
+fn activate(drain: Option<&Progress>, open: impl FnOnce()) {
+    if !suppress_reopen(drain) { open(); }
+}
+
+#[test]
+fn draining_suppresses_relaunch_and_tray_activation() {
+    let (_sender, drain) = std::sync::mpsc::channel();
+    assert!(suppress_reopen(Some(&drain)));
+    activate(Some(&drain), || panic!("opened while draining"));
+    assert!(!suppress_reopen(None));
+    let mut opened = false;
+    activate(None, || opened = true);
+    assert!(opened);
 }
 
 fn quit_response(reason: QuitReason, remaining: Option<usize>) -> QuitResponse {
