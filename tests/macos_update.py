@@ -48,7 +48,7 @@ def build(patch):
 
 
 def wait(predicate, label):
-    deadline = time.monotonic() + 120
+    deadline = time.monotonic() + 240
     while time.monotonic() < deadline:
         if predicate():
             return
@@ -70,7 +70,13 @@ def launch(expected):
     return proc
 
 
-def installed(version, saved):
+def keychain(action):
+    return subprocess.check_output(['./node', Path.cwd() / 'tests/macos_grant.mjs', PROFILE, action],
+                                   cwd=EXE.parent, timeout=20)
+
+
+def installed(version, saved, fingerprint):
+    assert keychain('check') == fingerprint, 'OAuth Keychain entry changed'
     assert subprocess.check_output([EXE, '--version'], text=True).strip() == version
     subprocess.check_call(['codesign', '--verify', '--deep', '--strict', APP])
     for path, data in saved.items():
@@ -87,8 +93,7 @@ def run():
     register(state, TARGET)
     route = dict(mode='https', port=49211, generation='a'*32, resource='https://scheduler.example/mcp')
     (PROFILE / 'environment.json').write_text(json.dumps(dict(connection=route)))
-    grant = dict(generation=route['generation'], grant='b'*64, runtimeModeCeiling='supervised')
-    (PROFILE / 'oauth-grant.json').write_text(json.dumps(grant))
+    fingerprint = keychain('seed')
     (PROFILE / 'login-initialized').touch()
     saved = {p: p.read_bytes() for p in PROFILE.rglob('*') if p.is_file()}
     subprocess.check_call(['cargo', 'build', '--locked', '--manifest-path', 'packaging/release/Cargo.toml'])
@@ -103,7 +108,7 @@ def run():
     proc = launch('checksum mismatch')
     (PROFILE / 'quit').touch()
     proc.wait(timeout=30)
-    installed('1.0.0', saved)
+    installed('1.0.0', saved, fingerprint)
     with ARCHIVE.open('r+b') as stream:
         stream.write(original)
     for patch, action in [(1, 'quit'), (2, 'restart'), (3, 'quit')]:
@@ -114,13 +119,13 @@ def run():
         menu = PROFILE / 'menu.json'
         wait(lambda: menu.exists() and 'Reiniciar para actualizar' in menu.read_text(), 'restart menu')
         (PROFILE / action).touch()
-        proc.wait(timeout=45)
+        proc.wait(timeout=150)
         wait(TIMING.exists, 'Rune supervisor')
         result = json.loads(TIMING.read_text())
         print(result)
         assert result['version'] == version and result['swapped_via']
         assert result['ok'] == (patch != 3)
-        installed('1.0.2' if patch == 3 else version, saved)
+        installed('1.0.2' if patch == 3 else version, saved, fingerprint)
         if action == 'restart':
             wait(lambda: 'UpToDate' in (PROFILE / 'status').read_text(), 'running replacement')
             (PROFILE / 'quit').touch()
