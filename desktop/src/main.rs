@@ -372,6 +372,10 @@ fn session_row(session: &Session) -> El {
 }
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--version")) {
+        println!("{}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     rune::ensure_el_hooks();
     tray::run(AppSpec::<State> {
         poll: Some(State::poll),

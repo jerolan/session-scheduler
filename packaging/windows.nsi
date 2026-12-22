@@ -2,6 +2,11 @@ Unicode true
 RequestExecutionLevel user
 Name "Session Scheduler"
 OutFile "${INSTALLER}"
+VIProductVersion "${VERSION}.0"
+VIAddVersionKey "ProductVersion" "${VERSION}"
+VIAddVersionKey "FileVersion" "${VERSION}"
+VIAddVersionKey "FileDescription" "Session Scheduler"
+VIAddVersionKey "LegalCopyright" "Session Scheduler"
 InstallDir "$LOCALAPPDATA\Programs\SessionSchedulerConnections"
 SetCompressor zlib
 Page instfiles
@@ -63,6 +68,7 @@ Section
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   IfErrors failed
   WriteRegStr HKCU "${PRODUCT_KEY}" "DisplayName" "Session Scheduler"
+  WriteRegStr HKCU "${PRODUCT_KEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${PRODUCT_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   IfErrors failed
   ExecWait '"$INSTDIR\scheduler-desktop.exe" --install-login' $0

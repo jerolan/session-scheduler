@@ -64,7 +64,9 @@ try {
         $define = '-D'
     }
     $stage = (Resolve-Path -LiteralPath $stage).ProviderPath
+    $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+    if (!$version) { throw "Missing product version" }
     $output = Join-Path (Split-Path $stage) 'SessionSchedulerSetup.exe'
-    & $makensis "${define}STAGE=$stage" "${define}INSTALLER=$output" (Resolve-Path -LiteralPath 'packaging/windows.nsi').ProviderPath
+    & $makensis "${define}VERSION=$version" "${define}STAGE=$stage" "${define}INSTALLER=$output" (Resolve-Path -LiteralPath 'packaging/windows.nsi').ProviderPath
     if ($LASTEXITCODE -or !(Test-Path -LiteralPath $output -PathType Leaf)) { throw 'NSIS packaging failed' }
 } finally { Pop-Location }

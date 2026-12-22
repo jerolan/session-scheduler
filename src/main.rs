@@ -1320,7 +1320,7 @@ impl State {
                 } else {
                     json!({"tools":{}})
                 };
-                json!({"protocolVersion":version,"capabilities":capabilities,"serverInfo":{"name":"session-scheduler","version":"0.1.0"}})
+                json!({"protocolVersion":version,"capabilities":capabilities,"serverInfo":{"name":"session-scheduler","version":env!("CARGO_PKG_VERSION")}})
             }
             "ping" => json!({}),
             "tools/list" => {
