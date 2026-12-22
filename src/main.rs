@@ -722,6 +722,7 @@ impl State {
         let (original, target, workspace, adapter) = {
             let _admission = self.admission.lock().unwrap();
             let sessions = self.sessions.lock().unwrap();
+            if sessions.exiting() { return result(json!({"status":"app_exiting"}), true); }
             let Some(record) = sessions.get(id) else {
                 return unavailable();
             };
@@ -894,6 +895,7 @@ impl State {
         };
         let _admission = self.admission.lock().unwrap();
         let mut sessions = self.sessions.lock().unwrap();
+        if sessions.exiting() { return (result(json!({"status":"app_exiting"}), true), None); }
         let Some(record) = sessions.get_mut(id) else {
             return (result(json!("Session not found"), true), None);
         };

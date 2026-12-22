@@ -11,7 +11,7 @@ use std::{
     io::{self, Read},
     net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs},
     path::PathBuf,
-    sync::Mutex,
+    sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex},
     time::Duration,
 };
 use url::Url;
@@ -169,7 +169,7 @@ mod subscription_secrets {
 struct PendingEvent {
     // Only this process's first delivery pass holds quit. ADR 0002 owns retries.
     #[serde(skip)]
-    first_pass: bool,
+    first_pass: Arc<AtomicBool>,
     #[serde(default)]
     event: TurnEvent,
     subscription_id: String,
@@ -975,7 +975,7 @@ impl Events {
                     return None;
                 }
                 Some(PendingEvent {
-                    first_pass: true,
+                    first_pass: Arc::new(AtomicBool::new(true)),
                     event: sub.event,
                     subscription_id: sub.id.clone(),
                     grant: sub.grant.clone(),
@@ -1067,7 +1067,7 @@ impl Events {
 
     pub fn include_pending_notices(&self, turns: &mut HashSet<String>) {
         let pending = self.pending.lock().unwrap();
-        turns.extend(pending.entries.iter().filter(|entry| entry.first_pass
+        turns.extend(pending.entries.iter().filter(|entry| entry.first_pass.load(Ordering::Relaxed)
             && matches!(entry.event, TurnEvent::Completed | TurnEvent::RecoveryRequired))
             .map(|entry| entry.turn_id.clone()));
     }
@@ -1082,131 +1082,190 @@ impl Events {
             self.sync_pending(&mut pending)?;
             pending.entries.clone()
         };
-        let first_pass: HashSet<_> = batch.iter().filter(|e| e.first_pass).map(|e| e.event_id.clone()).collect();
         let mut finished = HashSet::new();
+        let mut failure = None;
         for event in batch {
-            let current = self
-                .subscriptions
-                .lock()
-                .map_err(|_| io::Error::other("subscription lock poisoned"))?
-                .iter()
-                .find(|sub| sub.id == event.subscription_id && sub.expires > Utc::now())
-                .cloned();
-            if let Some(sub) = current {
-                if sub.delivered_questions.contains(&event.event_id) {
-                    finished.insert(event.event_id);
-                    continue;
-                }
-                let policy = crate::access::policy();
-                if policy.is_null() { continue; }
-                if policy["revoked"] == true {
-                    finished.insert(event.event_id);
-                    continue;
-                }
-                if !self.permits_delivery(&sub) {
-                    *self.last_delivery.lock().unwrap() = Some("authorization_required");
-                    continue;
-                }
-                // A permit can arrive after a revocation, unsubscribe, renewal or key rotation.
-                let _delivery = sub.grant.as_ref().map(|_| self.delivery.lock().unwrap());
-                if self.is_revoked(sub.grant.as_deref()) {
-                    continue;
-                }
-                if sub.grant.is_some()
-                    && !self
-                        .subscriptions
-                        .lock()
-                        .unwrap()
-                        .iter()
-                        .any(|current| current == &sub && current.expires > Utc::now())
-                {
-                    continue;
-                }
-                if sub.event != event.event
-                    || sub
-                        .session_id
-                        .as_ref()
-                        .is_some_and(|id| *id != event.session_id)
-                {
-                    finished.insert(event.event_id);
-                    *self.last_delivery.lock().unwrap() = Some("authorization_required");
-                    continue;
-                }
-                if !crate::access::active() { continue; }
-                let result = self.send(&sub, &event.event_id, &event.body());
-                *self.last_delivery.lock().unwrap() = Some(match &result {
-                    Ok(_) => "callback_accepted",
-                    Err("transient" | "timeout") => "retrying",
-                    Err(_) => "failed",
-                });
-                if result.is_ok() && (event.request_id.is_some() || crate::access::managed()) {
-                    // Persist before deleting the pending copy so a restart can reconcile both.
-                    let mut lock = self
-                        .subscriptions
-                        .lock()
-                        .map_err(|_| io::Error::other("subscription lock poisoned"))?;
-                    let mut next = lock.clone();
-                    if let Some(current) = next.iter_mut().find(|s| s.id == sub.id) {
-                        if event.request_id.is_some() {
-                            current.delivered_questions.insert(event.event_id.clone());
-                        }
-                        if crate::access::managed() {
-                            let accepted = if event.event == TurnEvent::Completed {
-                                AcceptedEvent::Completion(Receipt {
-                                    session_id: event.session_id.clone(),
-                                    turn_id: event.turn_id.clone(),
-                                    event_id: event.event_id.clone(),
-                                })
-                            } else {
-                                AcceptedEvent::Legacy(
-                                    event.session_id.clone(),
-                                    event.event_id.clone(),
-                                )
-                            };
-                            let already_accepted = current.accepted.iter().any(|entry| {
-                                entry.matches(&event.session_id, &event.event_id)
-                            });
-                            let already_confirmed = current.confirmed.as_ref()
-                                .is_some_and(|(_, id)| *id == event.event_id);
-                            if !already_accepted && !already_confirmed {
-                                current.accepted.push(accepted);
-                            }
-                            if current.accepted.len() > 32 {
-                                current.accepted.remove(0);
-                            }
-                        }
-                        self.persist(&next)?;
-                        *lock = next;
-                    }
-                }
-                if matches!(result, Err("transient" | "timeout")) {
-                    continue;
-                }
+            let outcome = self.deliver_one(&event);
+            // A failed receipt write must not hold quit or starve later notices.
+            // The batch snapshot shares this process-local flag with the outbox.
+            event.first_pass.store(false, Ordering::Relaxed);
+            match outcome {
+                Ok(true) => { finished.insert(event.event_id); }
+                Ok(false) => {}
+                Err(error) => failure = Some(error),
             }
-            finished.insert(event.event_id);
         }
-        if !finished.is_empty() || !first_pass.is_empty() {
-            let mut pending = self
-                .pending
-                .lock()
-                .map_err(|_| io::Error::other("pending events lock poisoned"))?;
+        if !finished.is_empty() {
+            let mut pending = self.pending.lock().unwrap();
             self.sync_pending(&mut pending)?;
-            for entry in &mut pending.entries {
-                if first_pass.contains(&entry.event_id) { entry.first_pass = false; }
-            }
-            if finished.is_empty() { return Ok(()); }
             let mut next = pending.entries.clone();
             next.retain(|event| !finished.contains(&event.event_id));
             self.persist_pending(&next)?;
             pending.entries = next;
         }
-        Ok(())
+        failure.map_or(Ok(()), Err)
+    }
+
+    // True when this entry can be removed from the durable retry queue.
+    fn deliver_one(&self, event: &PendingEvent) -> io::Result<bool> {
+        let current = self
+            .subscriptions
+            .lock()
+            .map_err(|_| io::Error::other("subscription lock poisoned"))?
+            .iter()
+            .find(|sub| sub.id == event.subscription_id && sub.expires > Utc::now())
+            .cloned();
+        if let Some(sub) = current {
+            if sub.delivered_questions.contains(&event.event_id) {
+                return Ok(true);
+            }
+            let policy = crate::access::policy();
+            if policy.is_null() { return Ok(false); }
+            if policy["revoked"] == true {
+                return Ok(true);
+            }
+            if !self.permits_delivery(&sub) {
+                *self.last_delivery.lock().unwrap() = Some("authorization_required");
+                return Ok(false);
+            }
+            // A permit can arrive after a revocation, unsubscribe, renewal or key rotation.
+            let _delivery = sub.grant.as_ref().map(|_| self.delivery.lock().unwrap());
+            if self.is_revoked(sub.grant.as_deref()) {
+                return Ok(false);
+            }
+            if sub.grant.is_some()
+                && !self
+                    .subscriptions
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|current| current == &sub && current.expires > Utc::now())
+            {
+                return Ok(false);
+            }
+            if sub.event != event.event
+                || sub
+                    .session_id
+                    .as_ref()
+                    .is_some_and(|id| *id != event.session_id)
+            {
+                *self.last_delivery.lock().unwrap() = Some("authorization_required");
+                return Ok(true);
+            }
+            if !crate::access::active() { return Ok(false); }
+            let result = self.send(&sub, &event.event_id, &event.body());
+            *self.last_delivery.lock().unwrap() = Some(match &result {
+                Ok(_) => "callback_accepted",
+                Err("transient" | "timeout") => "retrying",
+                Err(_) => "failed",
+            });
+            if result.is_ok() && (event.request_id.is_some() || crate::access::managed()) {
+                // Persist before deleting the pending copy so a restart can reconcile both.
+                let mut lock = self
+                    .subscriptions
+                    .lock()
+                    .map_err(|_| io::Error::other("subscription lock poisoned"))?;
+                let mut next = lock.clone();
+                if let Some(current) = next.iter_mut().find(|s| s.id == sub.id) {
+                    if event.request_id.is_some() {
+                        current.delivered_questions.insert(event.event_id.clone());
+                    }
+                    if crate::access::managed() {
+                        let accepted = if event.event == TurnEvent::Completed {
+                            AcceptedEvent::Completion(Receipt {
+                                session_id: event.session_id.clone(),
+                                turn_id: event.turn_id.clone(),
+                                event_id: event.event_id.clone(),
+                            })
+                        } else {
+                            AcceptedEvent::Legacy(
+                                event.session_id.clone(),
+                                event.event_id.clone(),
+                            )
+                        };
+                        let already_accepted = current.accepted.iter().any(|entry| {
+                            entry.matches(&event.session_id, &event.event_id)
+                        });
+                        let already_confirmed = current.confirmed.as_ref()
+                            .is_some_and(|(_, id)| *id == event.event_id);
+                        if !already_accepted && !already_confirmed {
+                            current.accepted.push(accepted);
+                        }
+                        if current.accepted.len() > 32 {
+                            current.accepted.remove(0);
+                        }
+                    }
+                    self.persist(&next)?;
+                    *lock = next;
+                }
+            }
+            if matches!(result, Err("transient" | "timeout")) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slow_question_does_not_hold_completed_turn_at_quit() {
+        use std::{process::Command, thread};
+        use tiny_http::{Response, Server};
+        if env::var_os("QUIT_CALLBACK_CHILD").is_none() {
+            let dir = env::temp_dir().join(Uuid::new_v4().to_string());
+            let status = Command::new(env::current_exe().unwrap())
+                .args(["--exact", "events::tests::slow_question_does_not_hold_completed_turn_at_quit"])
+                .env_clear()
+                .env("QUIT_CALLBACK_CHILD", "1")
+                .env("SESSION_SCHEDULER_STATE_DIR", &dir)
+                .env("SESSION_SCHEDULER_ACCOUNT", "test")
+                .env("SESSION_SCHEDULER_TEST_LOOPBACK_CALLBACK", "1")
+                .status().unwrap();
+            let _ = std::fs::remove_dir_all(dir);
+            assert!(status.success());
+            return;
+        }
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/callback", server.server_addr());
+        env::set_var("SESSION_SCHEDULER_CALLBACK_URL", &url);
+        let events = Events::from_env().unwrap();
+        let receive = || {
+            let mut request = server.recv_timeout(Duration::from_secs(3)).unwrap().unwrap();
+            let body: Value = serde_json::from_reader(request.as_reader()).unwrap();
+            (request, body)
+        };
+        thread::scope(|scope| {
+            for name in ["turn.completed", "question.asked"] {
+                let params = json!({"name":name,"arguments":{},
+                    "delivery":{"mode":"webhook","url":url,"secret":format!("whsec_{}",STANDARD.encode([7;32]))}});
+                let service = &events;
+                let subscription = scope.spawn(move || service.dispatch("events/subscribe", &params).unwrap().unwrap());
+                let (request, body) = receive();
+                request.respond(Response::from_string(json!({"challenge":body["challenge"]}).to_string())).unwrap();
+                subscription.join().unwrap();
+            }
+            events.queue_turn_event(TurnEvent::Completed, "one", "done", "end_turn", None, || {}).unwrap();
+            events.queue_question("two", "other", "request", false).unwrap();
+            let remaining = || {
+                let mut turns = HashSet::new();
+                events.include_pending_notices(&mut turns);
+                turns
+            };
+            assert_eq!(remaining(), HashSet::from(["done".to_owned()]));
+            scope.spawn(|| events.deliver_pending().unwrap());
+            let (completion, body) = receive();
+            assert_eq!(body["name"], "turn.completed");
+            completion.respond(Response::empty(200)).unwrap();
+            let (question, body) = receive();
+            assert_eq!(body["name"], "question.asked");
+            assert!(remaining().is_empty());
+            question.respond(Response::empty(200)).unwrap();
+        });
+    }
 
     #[test]
     fn question_webhooks_survive_restart_and_respect_session_filters() {
