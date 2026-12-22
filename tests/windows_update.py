@@ -87,10 +87,10 @@ def sign(key, version, sequence):
         shutil.copy(TARGET / name, FEED)
 
 
-def launch(expected):
-    for name in ["fixture.json", "status", "quit"]:
+def launch(expected, visible=False):
+    for name in ["fixture.json", "status", "quit", "restart", "draining", "menu.json"]:
         (PROFILE / name).unlink(missing_ok=True)
-    proc = subprocess.Popen([EXE, "--login"])
+    proc = subprocess.Popen([EXE] if visible else [EXE, "--login"])
     def ready():
         assert proc.poll() is None, f"desktop exited {proc.returncode}"
         status = PROFILE / "status"
@@ -110,6 +110,45 @@ def launch(expected):
         print("Profile entries:", [file.name for file in PROFILE.iterdir()])
         raise
     return proc
+
+
+def menu():
+    path = PROFILE / "menu.json"
+    wait(lambda: path.exists() and path.stat().st_size, "tray menu")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def diagnostics(pid, version, message):
+    subprocess.check_call(["pwsh.exe", "-NoProfile", "-File", "tests/windows_update_ui.ps1",
+                           str(pid), f"Versión instalada: v{version}", message], timeout=45)
+
+
+def restart(proc, version):
+    title = f"Reiniciar para actualizar a v{version}"
+    assert title in menu(), menu()
+    for name in ("fixture.json", "draining", "menu.json"):
+        (PROFILE / name).unlink(missing_ok=True)
+    # Prefer Explorer's native menu. Hosted sessions can lack a notification area.
+    result = subprocess.run(["pwsh.exe", "-NoProfile", "-File", "tests/windows_update_ui.ps1",
+                             "0", title, "restart"], timeout=30)
+    if result.returncode == 2:
+        print("No accessible tray icon; dispatching the same restart action via fixture")
+        (PROFILE / "restart").touch()
+    else:
+        result.check_returncode()
+
+
+def reopened(version, message):
+    path = PROFILE / "fixture.json"
+    wait(lambda: path.exists() and path.stat().st_size, "replacement route")
+    node = psutil.Process(json.loads(path.read_text())["pid"])
+    desktop = node.parent()
+    assert Path(desktop.exe()) == EXE
+    assert any(p.name() == "session-scheduler.exe" for p in desktop.children())
+    diagnostics(desktop.pid, version, message)
+    assert WORK.name in json.dumps(call("list_workspaces"))
+    print("Running with restored route:", version)
+    quit_app(desktop)
 
 
 def quit_app(proc):
@@ -183,10 +222,13 @@ def run(server):
         if case == "tampered archive":
             with (FEED / ARCHIVE).open("r+b") as f:
                 f.write(b"bad!")
-        proc = launch("Error")
+        proc = launch("Error", visible=case == "tampered archive")
         reason = {"lower sequence": "Invalid release sequence", "bad signature": "signature verification failed",
                   "tampered archive": "checksum mismatch"}[case]
         assert reason in (PROFILE / "status").read_text()
+        if case == "tampered archive":
+            diagnostics(proc.pid, "1.0.0", "Falló la verificación: el archivo no coincide con la descarga esperada.")
+            assert not any(item.startswith("Reiniciar") for item in menu())
         quit_app(proc)
         installed("1.0.0", old, login, uninstaller)
 
@@ -223,14 +265,37 @@ def run(server):
     assert WORK.name in json.dumps(call("list_workspaces"))
     print("Reopened with history, workspace, login, route and grant intact")
     quit_app(proc)
-    print("Rollback after missing core health confirmation")
+    print("Explicit restart during a delegated turn")
     build("1.0.2")
-    core.rename(TARGET / "broken-core.exe")
     sign(key, "1.0.2", 4294967298)
-    quit_app(launch("Ready"))
+    image = (TARGET / "package/scheduler-desktop.exe").read_bytes()
+    for name in ("prompt-ready", "release-turn"):
+        (WORK / name).unlink(missing_ok=True)
+    proc = launch("Ready")
+    held = call("delegate", workspace=str(WORK), prompt="hold_turn", runtimeMode="supervised")
+    wait(lambda: (WORK / "prompt-ready").exists(), "second delegated turn", 5)
+    restart(proc, "1.0.2")
+    wait(lambda: (PROFILE / "draining").exists(), "restart deferred", 10)
+    assert proc.poll() is None
+    installed("1.0.1", new, login, uninstaller)
+    (WORK / "release-turn").touch()
+    event, signature, expected, subscription = server.messages.get(timeout=10)
+    assert signature == expected and sub == subscription and event["data"]["turn_id"] == held["turn_id"]
+    assert proc.wait(30) == 0
+    wait(lambda: value(UNINSTALL, "DisplayVersion") == "1.0.2", "restart install")
+    installed("1.0.2", image, login, uninstaller)
+    reopened("1.0.2", "Al día")
+    print("Rollback after missing core health confirmation")
+    build("1.0.3")
+    core.rename(TARGET / "broken-core.exe")
+    sign(key, "1.0.3", 4294967299)
+    proc = launch("Ready")
+    restart(proc, "1.0.3")
+    assert proc.wait(30) == 0
     log = PROFILE / "updates/apply.log"
     wait(lambda: log.exists() and "rollback restored previous install" in log.read_text(), "rollback")
-    installed("1.0.1", new, login, uninstaller)
+    installed("1.0.2", image, login, uninstaller)
+    reopened("1.0.2", "La versión v1.0.3 no arrancó. Se restauró la versión anterior.")
     subprocess.check_call([APP / "Uninstall.exe", "/S"], timeout=60)
     wait(lambda: not APP.exists(), "uninstall")
     assert not value(RUN, ID) and not value(UNINSTALL, "DisplayVersion")
