@@ -1,6 +1,8 @@
 # Session Scheduler para escritorio
 
-Abre Session Scheduler. La ventana supervisa el servidor de su perfil. **Sesiones** muestra un resumen de las 20 sesiones más recientes: agente, proyecto, identificadores, estado y desenlace. Marca **Mostrar archivadas** para incluir las archivadas. **Conexión** reúne el estado del servicio local, los agentes, el nivel máximo de Dot y la ruta remota. **Diagnóstico** muestra las etapas de conexión, la lectura MCP, la suscripción de finalización y la entrega de eventos. **Actualizar** vuelve a consultar el servicio. Cerrar la ventana propietaria detiene el servidor. Finaliza los turnos en curso antes de cerrar.
+Abre Session Scheduler. La aplicación supervisa el servidor de su perfil. **Sesiones** muestra un resumen de las 20 sesiones más recientes: agente, proyecto, identificadores, estado y desenlace. Marca **Mostrar archivadas** para incluir las archivadas. **Conexión** reúne el estado del servicio local, los agentes, el nivel máximo de Dot y la ruta remota. **Diagnóstico** muestra las etapas de conexión, la lectura MCP, la suscripción de finalización y la entrega de eventos. **Actualizar** vuelve a consultar el servicio.
+
+En Windows, al cerrar la ventana, el servidor y la ruta siguen activos. Si usas **Solo local**, la app sigue sin publicar una ruta. Haz clic en el reloj de la bandeja o vuelve a iniciar la app para abrir la ventana. Con el botón derecho puedes consultar el estado, elegir **Abrir** o detener la app con **Salir**. **Salir** interrumpe los turnos en curso. Si Windows no permite crear el icono, cerrar la ventana también detiene la app.
 
 En Windows, el perfil nuevo está en `%LOCALAPPDATA%\Session Scheduler\Connections`. La app no importa las sesiones anteriores. Para un ensayo, define `SCHEDULER_DESKTOP_PROFILE` con la ruta de una carpeta vacía fuera del proyecto.
 
@@ -8,7 +10,7 @@ En Windows, el perfil nuevo está en `%LOCALAPPDATA%\Session Scheduler\Connectio
 
 1. Abre **Session Scheduler** desde Inicio. Comprueba el servidor en Conexión. Antes de publicar, la aplicación solo atiende en el equipo local.
 2. En **Conexión → Workspaces → Agregar**, escribe un nombre y la ruta absoluta de la carpeta. Pulsa **Guardar**. Puedes repetirlo sin reconectar a Dot. Elige **Conectar Dot**.
-3. Para usar el servicio de OpenCode que ya está en ejecución en Windows, activa la opción correspondiente. Después de guardar, cierra y vuelve a abrir Session Scheduler. La app comprueba la firma de la CLI y que el servicio escucha en loopback. Si tienes varios agentes, consulta la [guía de proveedores](../docs/proveedores.md).
+3. Para usar el servicio de OpenCode que ya está en ejecución en Windows, activa la opción correspondiente. Después de guardar, elige **Salir** en la bandeja y vuelve a abrir Session Scheduler. La app comprueba la firma de la CLI y que el servicio escucha en loopback. Si tienes varios agentes, consulta la [guía de proveedores](../docs/proveedores.md).
 4. Para Secure MCP Tunnel elige primero el nivel máximo. Revisa y confirma la publicación. Elige una de las rutas siguientes.
 
 ### Configurar por mí

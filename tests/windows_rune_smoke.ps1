@@ -33,7 +33,7 @@ if ($ExpectedTurn) {
         throw 'Missing trial turn in sessions or history'
     }
 }
-$first = Start-Process -FilePath $DesktopExe -WindowStyle Hidden -PassThru
+$first = Start-Process -FilePath $DesktopExe -PassThru
 try {
     $core = Join-Path (Split-Path $DesktopExe) 'session-scheduler.exe'
     $deadline = [DateTime]::UtcNow.AddSeconds(20)
@@ -42,8 +42,39 @@ try {
         $servers = @(Get-Process -Name session-scheduler -ErrorAction SilentlyContinue | Where-Object Path -eq $core)
     } until ($servers.Count -or [DateTime]::UtcNow -gt $deadline)
     if ($servers.Count -ne 1) { throw 'Expected one trial server' }
-    $duplicate = Save-RuneView duplicate
-    if (!$duplicate.Contains('primera ventana') -or $servers[0].HasExited) { throw 'Duplicate launch failed' }
+    function Wait-MainWindow([bool]$visible) {
+        $deadline = [DateTime]::UtcNow.AddSeconds(10)
+        do {
+            $first.Refresh()
+            if ($first.HasExited) { throw 'Closing the window stopped the desktop' }
+            if (($first.MainWindowHandle -ne [IntPtr]::Zero) -eq $visible) { return }
+            Start-Sleep -Milliseconds 100
+        } while ([DateTime]::UtcNow -lt $deadline)
+        throw "Expected main window visible: $visible"
+    }
+    Wait-MainWindow $true
+    if (!$first.CloseMainWindow()) { throw 'Could not close the main window' }
+    Wait-MainWindow $false
+    if ($servers[0].HasExited) { throw 'Closing stopped the original core' }
+    $duplicate = Start-Process -FilePath $DesktopExe -PassThru
+    try {
+        if (!$duplicate.WaitForExit(10000) -or $duplicate.ExitCode -ne 0) { throw 'Duplicate launch failed' }
+        Wait-MainWindow $true
+        $deadline = [DateTime]::UtcNow.AddSeconds(5)
+        do {
+            $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+            if ($focused -and $focused.Current.ProcessId -eq $first.Id) { break }
+            Start-Sleep -Milliseconds 100
+        } while ([DateTime]::UtcNow -lt $deadline)
+        if (!$focused -or $focused.Current.ProcessId -ne $first.Id) { throw 'Original window did not regain focus' }
+        $running = @(Get-Process -Name session-scheduler | Where-Object Path -eq $core)
+        if ($running.Count -ne 1 -or $running[0].Id -ne $servers[0].Id -or $servers[0].HasExited) {
+            throw 'Reopening must preserve the sole original core'
+        }
+    } finally {
+        if (!$duplicate.HasExited) { $duplicate.Kill() }
+        $duplicate.Dispose()
+    }
 } finally {
     if (!$first.HasExited) { $first.Kill(); $first.WaitForExit() }
 }

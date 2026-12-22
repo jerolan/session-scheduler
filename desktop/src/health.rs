@@ -234,3 +234,19 @@ impl RouteFailure {
         }
     }
 }
+
+impl Health {
+    pub fn tray_status(&self, published: bool) -> &'static str {
+        match self.first_failure() {
+            Some(Stage::Local) => "Servicio local no disponible",
+            Some(Stage::Tunnel | Stage::Route) => "Ruta caída",
+            Some(Stage::Dot) => "Acceso denegado",
+            None if self.local == Status::Pending => "Iniciando",
+            None if !published => "Solo local",
+            None if self.tunnel == Status::Reconnecting => "Reconectando",
+            None if self.read_verified => "Dot conectado",
+            None if self.tunnel == Status::Healthy || self.route == Status::Healthy => "Ruta disponible",
+            None => "Conectando",
+        }
+    }
+}

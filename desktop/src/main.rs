@@ -5,6 +5,7 @@ mod local;
 mod snapshot;
 mod health;
 mod transport;
+mod tray;
 
 use local::Local;
 use rune::{AppSpec, Cx, El, ScrollSpec, Tx, WakeKey, col, row, text};
@@ -28,6 +29,7 @@ struct State {
     show_archived: bool,
     connections: connections::Setup,
     transport_wake: f64,
+    tray: Option<tray::Indicator>,
 }
 
 impl State {
@@ -39,6 +41,7 @@ impl State {
             show_archived: false,
             connections: connections::Setup::default(),
             transport_wake: 0.0,
+            tray: None,
         };
         state.refresh();
         state
@@ -66,8 +69,16 @@ impl State {
     }
 
     fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
+        let changed = self.poll_service(now, tx);
+        if let Some(tray) = &mut self.tray {
+            tray.sync(self.server.as_ref());
+        }
+        changed
+    }
+
+    fn poll_service(&mut self, now: f64, tx: &mut Tx) -> bool {
         const TRANSPORT_WAKE: WakeKey = WakeKey::new(1);
-        let Some(server) = self.server.as_mut().filter(|server| self.pane != Pane::Sessions || !server.transport.mode.is_empty())
+        let Some(server) = self.server.as_mut().filter(|server| self.tray.is_some() || self.pane != Pane::Sessions || !server.transport.mode.is_empty())
         else {
             tx.cancel_wake(TRANSPORT_WAKE);
             self.transport_wake = 0.0;
@@ -349,7 +360,7 @@ fn session_row(session: &Session) -> El {
 
 fn main() {
     rune::ensure_el_hooks();
-    rune::run(AppSpec::<State> {
+    tray::run(AppSpec::<State> {
         poll: Some(State::poll),
         scenes: &[
             ("connections", |s| s.show(Pane::Connection)),
