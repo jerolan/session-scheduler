@@ -6,7 +6,7 @@ En Windows y macOS, al cerrar la ventana, el servidor y la ruta siguen activos. 
 
 **Salir** oculta la ventana y espera a que terminen los turnos en curso y se intente entregar sus avisos. Mientras espera, los mensajes de seguimiento quedan en cola. Al volver a abrir la app, se reanuda el procesamiento de la cola y se reintentan las entregas pendientes. Para interrumpir los turnos sin esperar, elige **Salir ya** en el menú del reloj.
 
-La instalación interactiva de Windows y el primer arranque de la app instalada en macOS 13 o posterior activan el inicio en segundo plano al iniciar sesión. Para desactivarlo, ve a **Ajustes → Abrir al iniciar sesión → Desactivar**. En macOS, el sistema puede pedir autorización en **Ajustes del Sistema → General → Ítems de inicio**. El inicio automático requiere que la app permanezca en `/Applications/Session Scheduler.app`.
+La instalación interactiva de Windows y el primer arranque de la app instalada en macOS 13 o posterior activan el inicio en segundo plano al iniciar sesión. Para desactivarlo, ve a **Ajustes → Abrir al iniciar sesión → Desactivar**. En macOS, el sistema puede pedir autorización en **Ajustes del Sistema → General → Ítems de inicio**. El agente de inicio usa el ejecutable dentro de `~/Applications/Session Scheduler.app`. Si todavía tienes la versión de `/Applications`, sigue la [guía de migración](../packaging/windows-release.md#macos-apple-silicon).
 
 En Windows, el perfil nuevo está en `%LOCALAPPDATA%\Session Scheduler\Connections`. La app no importa las sesiones anteriores. Para un ensayo, define `SCHEDULER_DESKTOP_PROFILE` con la ruta de una carpeta vacía fuera del workspace.
 
