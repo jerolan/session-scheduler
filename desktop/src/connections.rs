@@ -439,6 +439,10 @@ fn has_publication(transport: &Transport) -> bool {
     !transport.mode.is_empty() && transport.phase != "revoked"
 }
 
+pub(crate) fn published(transport: &Transport) -> bool {
+    has_publication(transport) && transport.phase != "cleanup_pending"
+}
+
 fn route_title(mode: &str) -> &str {
     match mode {
         "open" => Route::Open.title(),
@@ -546,8 +550,7 @@ fn manage(state: &State, transport: &Transport) -> El {
 
 fn connection_rows(state: &State, transport: &Transport, rows: &mut Vec<El>) {
     rows.push(route(state, transport));
-    let published = has_publication(transport) && transport.phase != "cleanup_pending";
-    if published {
+    if published(transport) {
         if transport.mode == "secure" && transport.grant_revoked {
             rows.push(setting("dot-authorization", "Dot", vec![line("No autorizado"),
                 line("Retira la conexión y vuelve a configurar Secure MCP Tunnel para generar otro bearer.")],
@@ -646,6 +649,7 @@ mod tests {
             show_archived: false,
             connections: Setup::default(),
             transport_wake: 0.0,
+            tray: None,
         };
         let root = std::env::temp_dir().join(format!("scheduler-{}", getrandom::u64().unwrap()));
         let mut transport = Transport::new(root, 0, 0, String::new());
