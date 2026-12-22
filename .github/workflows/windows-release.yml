@@ -1,4 +1,4 @@
-name: Windows release
+name: Desktop release
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
@@ -15,7 +15,38 @@ env:
   RUSTUP_TOOLCHAIN: 1.99.1-x86_64-pc-windows-msvc
 
 jobs:
+  macos:
+    runs-on: macos-15
+    permissions:
+      contents: read
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.22.0
+          architecture: arm64
+          package-manager-cache: false
+      - run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          test "v$(python3 packaging/release_gate.py --version)" = "$GITHUB_REF_NAME"
+          sh packaging/macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-release
+          path: |
+            target/SessionScheduler.pkg
+            target/macos-arm64.zip
+          compression-level: 0
+          if-no-files-found: error
   publish:
+    needs: macos
     if: github.event_name == 'push' && github.ref_type == 'tag'
     environment: windows-release
     permissions:
@@ -53,7 +84,11 @@ jobs:
           ./packaging/windows.ps1
           cargo test --locked --release --manifest-path packaging/release/Cargo.toml
           cargo build --locked --release --manifest-path packaging/release/Cargo.toml
-      - name: Sign the staged Windows release
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-release
+          path: target
+      - name: Sign both desktop archives
         working-directory: target
         shell: pwsh
         env:
@@ -79,9 +114,9 @@ jobs:
         run: |
           set -euo pipefail
           gh release create "$GITHUB_REF_NAME" --repo "$RELEASE_REPO" --verify-tag --draft \
-            --title "Session Scheduler $VERSION" --notes "Session Scheduler $VERSION for Windows x64"
+            --title "Session Scheduler $VERSION" --notes "Session Scheduler $VERSION for Windows x64 and macOS arm64"
           gh release upload "$GITHUB_REF_NAME" --repo "$RELEASE_REPO" \
-            SessionSchedulerSetup.exe windows-x86_64.tar.zst latest.json
+            SessionSchedulerSetup.exe windows-x86_64.tar.zst SessionScheduler.pkg macos-arm64.zip latest.json
           id=$(gh release view "$GITHUB_REF_NAME" --repo "$RELEASE_REPO" --json databaseId --jq .databaseId)
           gh api "repos/$RELEASE_REPO/releases/$id/assets" | python ../packaging/check_draft.py
           gh release edit "$GITHUB_REF_NAME" --repo "$RELEASE_REPO" --draft=false --latest

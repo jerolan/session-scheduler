@@ -23,3 +23,6 @@ windows-sys = { version = "0.61", features = ["Win32_Security_Authorization", "W
 
 [features]
 update-fixture = []
+
+[target.'cfg(target_os = "macos")'.dependencies]
+rune-host = { git = "https://github.com/anomalyco/rune", rev = "5366c8c73da0671d6c63e94520ac4b4d0451927b", default-features = false }

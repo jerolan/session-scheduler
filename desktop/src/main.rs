@@ -7,7 +7,7 @@ mod snapshot;
 mod health;
 mod transport;
 mod tray;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 mod updates;
 
 use local::Local;
@@ -381,7 +381,7 @@ fn session_row(session: &Session) -> El {
 }
 
 fn main() {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     updates::run_helper();
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--version")) {
         println!("{}", env!("CARGO_PKG_VERSION"));

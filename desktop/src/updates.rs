@@ -3,7 +3,7 @@ mod tests;
 
 use rune_update::{
     feed::{CheckCtx, Feed, FeedOutcome, GitHubReleasesFeed, StaticJsonFeed},
-    model::{Checksum, DeliveryMode, PayloadFormat, UpdateError},
+    model::{TargetOs, TargetArch, Checksum, DeliveryMode, PayloadFormat, UpdateError},
     trust::{SignatureMode, TargetSigningMeta, TrustPolicy, WindowsPublisherPolicy,
             target_signing_message, verify_signature_strict},
 };
@@ -20,6 +20,7 @@ impl SignedFeed {
             trust: TrustPolicy {
                 ed25519_public_keys: vec![key],
                 signature_mode: SignatureMode::Required,
+                mac_team: rune_update::MacTeamPolicy::Disabled,
                 windows_publisher: WindowsPublisherPolicy::Disabled,
                 enforce_monotonic_sequence: true,
                 ..Default::default()
@@ -48,10 +49,15 @@ impl Feed for SignedFeed {
             .parse_body(&raw.body, ctx, raw.from_cache)?;
         let FeedOutcome::Available(c) = &outcome else { return Ok(outcome) };
         let p = c.offer.payload.as_ref().ok_or_else(|| UpdateError::verification("Missing archive"))?;
-        if c.target_key != "windows-x86_64" || c.offer.delivery != DeliveryMode::InAppRestart
-            || p.format != PayloadFormat::TarZst || !matches!(p.checksum, Checksum::Sha256(_))
+        let (target, format) = match (ctx.platform.os, ctx.platform.arch) {
+            (TargetOs::Windows, TargetArch::X86_64) => ("windows-x86_64", PayloadFormat::TarZst),
+            (TargetOs::Macos, TargetArch::Aarch64) => ("macos-arm64", PayloadFormat::Zip),
+            _ => return Err(UpdateError::verification("Unsupported desktop target")),
+        };
+        if c.target_key != target || c.offer.delivery != DeliveryMode::InAppRestart
+            || p.format != format || !matches!(p.checksum, Checksum::Sha256(_))
             || !p.deltas.is_empty() || c.fallback.is_some() {
-            return Err(UpdateError::verification("Expected a single Windows x64 archive"));
+            return Err(UpdateError::verification("Expected a single native desktop archive"));
         }
         let next = sequence(&c.offer.version)?;
         if next <= sequence(ctx.current_version)? || c.offer.sequence != Some(next) {
@@ -78,7 +84,7 @@ impl Feed for SignedFeed {
     }
 }
 
-#[cfg(windows)]
-mod windows;
-#[cfg(windows)]
-pub use windows::*;
+#[cfg(any(windows, target_os = "macos"))]
+mod runtime;
+#[cfg(any(windows, target_os = "macos"))]
+pub use runtime::*;

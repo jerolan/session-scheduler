@@ -1,4 +1,5 @@
 #!/bin/sh
 set -eu
 base=$(dirname "$0")
+if [ -d "$base/../MacOS" ]; then base="$base/../MacOS"; fi
 exec "$base/node" "$base/adapter/node_modules/@agentclientprotocol/codex-acp/dist/index.js"

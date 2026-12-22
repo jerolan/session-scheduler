@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<installer-gui-script minSpecVersion="2">
+  <title>Session Scheduler</title>
+  <options customize="never" hostArchitectures="arm64"/>
+  <domains enable_anywhere="false" enable_currentUserHome="true" enable_localSystem="false"/>
+  <choices-outline><line choice="app"/></choices-outline>
+  <choice id="app" visible="false"><pkg-ref id="com.jerolan.session-scheduler.user"/></choice>
+  <pkg-ref id="com.jerolan.session-scheduler.user">app.pkg</pkg-ref>
+</installer-gui-script>

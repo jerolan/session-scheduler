@@ -37,6 +37,10 @@ if __name__ == '__main__':
         sync_version(version)
         sys.exit(0)
     desktop = tomllib.loads(Path('desktop/Cargo.toml').read_text())['package']['version']
+    if tag == "--version" and version == desktop:
+        sequence("v" + version)
+        print(version)
+        sys.exit(0)
     if tag != 'v' + version or desktop != version:
         sys.exit('Tag and desktop must match the root Cargo.toml version')
     current = sequence(tag)

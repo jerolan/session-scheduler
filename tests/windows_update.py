@@ -79,6 +79,8 @@ lines.once('line', line => {
 
 
 def sign(key, version, sequence):
+    # The production signer requires both targets even for a Windows-only exercise.
+    (TARGET / "macos-arm64.zip").write_bytes(b"unused Mac fixture")
     env = dict(os.environ, RUNE_PUBLIC_KEY=key.public_key().public_bytes_raw().hex(),
                RUNE_SIGNING_SEED=base64.b64encode(key.private_bytes_raw()).decode())
     subprocess.check_call([ROOT / "packaging/release/target/debug/scheduler-release.exe",

@@ -33,14 +33,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     pack_dir(Path::new("package"), archive, &PackOptions {
         symlinks: false, zstd_level: 3, ..Default::default()
     })?;
-    let (size, checksum) = sha256_reader(&mut fs::File::open(archive)?)?;
+    let mut targets = Vec::new();
+    for (target, file) in [("windows-x86_64", "windows-x86_64.tar.zst"), ("macos-arm64", "macos-arm64.zip")] {
+        let (size, checksum) = sha256_reader(&mut fs::File::open(file)?)?;
+        if size == 0 { return Err(format!("Empty archive: {file}").into()); }
+        targets.push(TargetArtifactInput {
+            target_key: target.into(), size, checksum, patches: vec![],
+            url: format!("https://github.com/{repo}/releases/download/v{version}/{file}"),
+        });
+    }
     let input = ManifestBuildInput {
         app: "session-scheduler".into(), artifact: "desktop".into(), channel: "stable".into(),
         version: version.clone(), sequence: sequence.parse()?, rollout_percent: 100, required: false, notes: None,
-        targets: vec![TargetArtifactInput {
-            target_key: "windows-x86_64".into(), size, checksum, patches: vec![],
-            url: format!("https://github.com/{repo}/releases/download/v{version}/windows-x86_64.tar.zst"),
-        }],
+        targets,
     };
     let body = build_and_sign_manifest(&input, Some(key.secret_key()))?;
     // Rune v1 omits the URL. Bind it separately without changing Rune's wire signature.

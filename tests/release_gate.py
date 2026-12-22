@@ -11,8 +11,12 @@ class ReleaseGate(unittest.TestCase):
         cmd = ['python3', str(Path('packaging/check_draft.py').resolve())]
         with tempfile.TemporaryDirectory() as root:
             assets = []
-            for name in ('SessionSchedulerSetup.exe', 'windows-x86_64.tar.zst', 'latest.json'):
+            for name in ('SessionSchedulerSetup.exe', 'windows-x86_64.tar.zst', 'SessionScheduler.pkg', 'macos-arm64.zip', 'latest.json'):
                 data = name.encode()
+                if name == 'latest.json':
+                    data = json.dumps({'release': {'targets': {
+                        key: {'signature': 'signed', 'url_signature': 'bound'}
+                        for key in ('windows-x86_64', 'macos-arm64')}}}).encode()
                 (Path(root) / name).write_bytes(data)
                 assets.append(dict(name=name, state='uploaded', size=len(data),
                                    digest='sha256:' + hashlib.sha256(data).hexdigest()))
@@ -25,6 +29,11 @@ class ReleaseGate(unittest.TestCase):
             self.assertFalse(ready([dict(assets[0], state='starter'), *assets[1:]]))
             self.assertFalse(ready([dict(assets[0], size=1), *assets[1:]]))
             self.assertFalse(ready([dict(assets[0], digest='sha256:' + '00' * 32), *assets[1:]]))
+
+            incomplete = b'{"release":{"targets":{"windows-x86_64":{}}}}'
+            (Path(root) / 'latest.json').write_bytes(incomplete)
+            assets[-1].update(size=len(incomplete), digest='sha256:' + hashlib.sha256(incomplete).hexdigest())
+            self.assertFalse(ready(assets))
 
     def test_root_version_generates_desktop_and_cargo_lock_versions(self):
         import shutil
@@ -40,6 +49,7 @@ class ReleaseGate(unittest.TestCase):
             cmd = ['python3', str(Path('packaging/release_gate.py').resolve())]
             self.assertNotEqual(subprocess.run(cmd + ['v9.8.7'], cwd=root, input=b'[]', capture_output=True).returncode, 0)
             subprocess.run(cmd + ['--sync'], cwd=root, check=True)
+            self.assertEqual(subprocess.check_output(cmd + ['--version'], cwd=root, text=True).strip(), '9.8.7')
             self.assertEqual(tomllib.loads((root / 'desktop/Cargo.toml').read_text())['package']['version'], '9.8.7')
             for path, name in [('Cargo.lock', 'session-scheduler'), ('desktop/Cargo.lock', 'scheduler-desktop')]:
                 packages = tomllib.loads((root / path).read_text())['package']
