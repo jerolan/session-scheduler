@@ -94,6 +94,11 @@ impl State {
         const TRANSPORT_WAKE: WakeKey = WakeKey::new(1);
         let Some(server) = self.server.as_mut().filter(|server| self.tray.is_some() || self.pane != Pane::Sessions || !server.transport.mode.is_empty())
         else {
+            // Update checks and tray commands must still run if the core never started.
+            if self.tray.is_some() {
+                tx.wake_at_key(TRANSPORT_WAKE, now + 0.25);
+                return false;
+            }
             tx.cancel_wake(TRANSPORT_WAKE);
             self.transport_wake = 0.0;
             return false;

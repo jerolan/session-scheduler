@@ -80,6 +80,8 @@ fn run_desktop(spec: AppSpec<State>, arg: Option<&str>) {
             && install_after_exit(tray.remaining, tray.session_end)
             && let Some(updates) = &mut tray.updates {
             updates.install_on_exit(tray.restart);
+        } else if state.tray.as_ref().is_some_and(|tray| tray.reopen && !tray.session_end) {
+            crate::updates::reopen_current();
         }
     });
     let handle = app.handle();
@@ -137,6 +139,8 @@ fn run_desktop(spec: AppSpec<State>, arg: Option<&str>) {
             #[cfg(any(windows, target_os = "macos"))]
             restart: false,
             #[cfg(any(windows, target_os = "macos"))]
+            reopen: false,
+            #[cfg(any(windows, target_os = "macos"))]
             offered: false,
             #[cfg(any(windows, target_os = "macos"))]
             updates: crate::updates::DesktopUpdates::start(),
@@ -154,6 +158,8 @@ pub struct Indicator {
     session_end: bool,
     #[cfg(any(windows, target_os = "macos"))]
     restart: bool,
+    #[cfg(any(windows, target_os = "macos"))]
+    reopen: bool,
     #[cfg(any(windows, target_os = "macos"))]
     offered: bool,
     #[cfg(any(windows, target_os = "macos"))]
@@ -190,7 +196,10 @@ impl Indicator {
             changed
         } else { false };
         if let Some(progress) = &self.drain {
-            if !server.is_some_and(Local::alive) {
+            if server.is_none_or(Local::exited) {
+                // Lost the drain receipt. Leave installation for a later clean exit.
+                #[cfg(any(windows, target_os = "macos"))]
+                if self.restart { self.reopen = true; }
                 tx.quit();
                 return changed;
             }
@@ -259,13 +268,18 @@ fn quit_response(reason: QuitReason, remaining: Option<usize>) -> QuitResponse {
 }
 
 fn request_quit(state: &mut State, reason: QuitReason, tx: &mut Tx) -> QuitResponse {
-    let (Some(tray), Some(server)) = (&mut state.tray, &mut state.server) else {
+    let Some(tray) = &mut state.tray else {
         return QuitResponse::Quit;
     };
     #[cfg(any(windows, target_os = "macos"))]
     if reason == QuitReason::SessionEnd { tray.session_end = true; }
-    if reason != QuitReason::SessionEnd && tray.drain.is_none() {
-        tray.remaining = server.pause_for_exit();
+    if reason == QuitReason::SessionEnd { return QuitResponse::Quit; }
+    let Some(server) = state.server.as_mut() else {
+        if tray.drain.is_none() { tray.remaining = Some(0); }
+        return QuitResponse::Quit;
+    };
+    if tray.drain.is_none() {
+        tray.remaining = if server.exited() { Some(0) } else { server.pause_for_exit() };
     }
     let response = quit_response(reason, tray.remaining);
     if response == QuitResponse::Defer && tray.drain.is_none() {
