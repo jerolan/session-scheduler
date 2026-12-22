@@ -10,5 +10,5 @@ with agent.open('rb') as stream:
     job = plistlib.load(stream)
 assert job['Label'] == label
 assert job['RunAtLoad'] is True and not job.get('KeepAlive')
-assert job['ProgramArguments'] == ['/usr/bin/open', '-g', '-a',
-                                   '/Applications/Session Scheduler.app', '--args', '--login']
+assert job['BundleProgram'] == 'Contents/MacOS/scheduler-desktop'
+assert job['ProgramArguments'] == ['scheduler-desktop', '--login']

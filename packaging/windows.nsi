@@ -2,8 +2,16 @@ Unicode true
 RequestExecutionLevel user
 Name "Session Scheduler"
 OutFile "${INSTALLER}"
+VIProductVersion "${VERSION}.0"
+VIAddVersionKey "ProductVersion" "${VERSION}"
+VIAddVersionKey "FileVersion" "${VERSION}"
+VIAddVersionKey "FileDescription" "Session Scheduler"
+VIAddVersionKey "LegalCopyright" "Session Scheduler"
 InstallDir "$LOCALAPPDATA\Programs\SessionSchedulerConnections"
 SetCompressor zlib
+!ifdef UPDATE_FIXTURE
+AutoCloseWindow true
+!endif
 Page instfiles
 UninstPage uninstConfirm
 UninstPage instfiles
@@ -63,13 +71,16 @@ Section
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   IfErrors failed
   WriteRegStr HKCU "${PRODUCT_KEY}" "DisplayName" "Session Scheduler"
+  WriteRegStr HKCU "${PRODUCT_KEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${PRODUCT_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   IfErrors failed
   ExecWait '"$INSTDIR\scheduler-desktop.exe" --install-login' $0
   IfErrors failed
   StrCmp $0 0 +2
   MessageBox MB_OK "No se pudo activar el inicio automático. Vuelve a intentarlo en Ajustes."
+  !ifndef UPDATE_FIXTURE
   Exec '"$INSTDIR\scheduler-desktop.exe"'
+  !endif
   Goto done
 
   occupied_menu:

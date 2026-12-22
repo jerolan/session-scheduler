@@ -41,6 +41,7 @@ jobs:
           choco install nsis --version=3.11 -y --no-progress
           $env:Path = "${env:ProgramFiles(x86)}\NSIS;$env:Path"
           makensis.exe /VERSION
+          node -e "const { publicKey } = require('node:crypto').generateKeyPairSync('ed25519'); require('node:fs').writeFileSync('packaging/update-public-key.hex', publicKey.export({type:'spki',format:'der'}).subarray(-32).toString('hex'))"
           ./packaging/windows.ps1
           rustc --edition=2021 tests/acp_fixture_windows.rs -o target/acp_fixture_windows.exe
       - name: Record source and payload hashes

@@ -409,7 +409,7 @@ impl Connection {
     }
 
     pub(super) fn initialize(&mut self) -> io::Result<Value> {
-        self.setup(1, "initialize", json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"session-scheduler","version":"0.1.0"}}))
+        self.setup(1, "initialize", json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"session-scheduler","version":env!("CARGO_PKG_VERSION")}}))
     }
 
     pub(super) fn input_handle(&self) -> Arc<Mutex<ChildStdin>> {

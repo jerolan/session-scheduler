@@ -5,14 +5,11 @@
     <string>com.jerolan.session-scheduler.login</string>
     <key>RunAtLoad</key>
     <true/>
-    <!-- Use Launch Services so an existing instance receives a reopen. -->
+    <key>BundleProgram</key>
+    <string>Contents/MacOS/scheduler-desktop</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/usr/bin/open</string>
-        <string>-g</string>
-        <string>-a</string>
-        <string>/Applications/Session Scheduler.app</string>
-        <string>--args</string>
+        <string>scheduler-desktop</string>
         <string>--login</string>
     </array>
 </dict>
