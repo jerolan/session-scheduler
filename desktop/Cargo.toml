@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 rune-update = { git = "https://github.com/anomalyco/rune", rev = "5366c8c73da0671d6c63e94520ac4b4d0451927b", default-features = false, features = ["in-app", "net", "ed25519", "tar-zst"] }
 uuid = { version = "1", features = ["v4"] }
 rune = { git = "https://github.com/anomalyco/rune", rev = "5366c8c73da0671d6c63e94520ac4b4d0451927b" }

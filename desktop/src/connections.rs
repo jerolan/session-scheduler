@@ -3,7 +3,7 @@ mod banner;
 pub(crate) use tests::banner_message;
 pub(super) use banner::banner;
 mod diagnostics;
-pub use diagnostics::diagnostics;
+pub use diagnostics::{diagnostics, UpdateStatus};
 use crate::{State, button, button_face, label, list, muted, transport::Transport};
 use rune::{El, TextEdit, Tx, col, row, text, text_input};
 use serde_json::{Value, json};
@@ -651,6 +651,7 @@ mod tests {
             transport_wake: 0.0,
             login: None,
             tray: None,
+            update: Default::default(),
         };
         let root = std::env::temp_dir().join(format!("scheduler-{}", getrandom::u64().unwrap()));
         let mut transport = Transport::new(root, 0, 0, String::new());
@@ -669,6 +670,18 @@ mod tests {
         }
         result.extend(el.children.iter().flat_map(labels));
         result
+    }
+
+    #[test]
+    fn update_failure_stays_in_diagnostics() {
+        use rune_update::machine::View;
+        let (mut state, mut transport) = connection();
+        transport.receive("connected");
+        state.update.view = View::Error("checksum mismatch".into());
+        let text = labels(&diagnostics(&state, Some(&transport)));
+        assert!(text.contains(&format!("Versión instalada: v{}", env!("CARGO_PKG_VERSION"))));
+        assert!(text.contains(&"Falló la verificación: el archivo no coincide con la descarga esperada.".into()));
+        assert!(state.connection_banner(&transport).is_none());
     }
 
     #[test]
