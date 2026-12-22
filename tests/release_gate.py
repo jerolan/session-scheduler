@@ -40,6 +40,7 @@ class ReleaseGate(unittest.TestCase):
             cmd = ['python3', str(Path('packaging/release_gate.py').resolve())]
             self.assertNotEqual(subprocess.run(cmd + ['v9.8.7'], cwd=root, input=b'[]', capture_output=True).returncode, 0)
             subprocess.run(cmd + ['--sync'], cwd=root, check=True)
+            self.assertEqual(subprocess.check_output(cmd + ['--version'], cwd=root, text=True).strip(), '9.8.7')
             self.assertEqual(tomllib.loads((root / 'desktop/Cargo.toml').read_text())['package']['version'], '9.8.7')
             for path, name in [('Cargo.lock', 'session-scheduler'), ('desktop/Cargo.lock', 'scheduler-desktop')]:
                 packages = tomllib.loads((root / path).read_text())['package']
