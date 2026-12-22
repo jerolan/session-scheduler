@@ -19,7 +19,7 @@ pub fn run(spec: AppSpec<State>) {
         return;
     }
     #[cfg(windows)]
-    if arg == Some(crate::updates::PROBE) {
+    if arg == Some(crate::updates::PROBE) && !crate::updates::restart_requested() {
         // A rollback relaunch has no ready directory. Stay closed in both cases.
         if std::env::var_os("RUNE_READY_DIR").is_none() { return; }
         let start = std::time::Instant::now();
@@ -46,13 +46,24 @@ fn install_after_exit(remaining: Option<usize>, session_end: bool) -> bool {
 }
 
 fn run_desktop(spec: AppSpec<State>, arg: Option<&str>) {
+    // A visible window or Rune's first frame is enough for the supervisor.
+    // Check the real, resumed core before either can signal readiness.
+    #[cfg(windows)]
+    let resumed = if arg == Some(crate::updates::PROBE) {
+        let mut state = State::open();
+        if std::env::var_os("RUNE_READY_DIR").is_some()
+            && (state.rows.is_err() || !state.server.as_mut().is_some_and(Local::alive)) {
+            return;
+        }
+        Some(state)
+    } else { None };
     let app = App::new(spec).on_quit(|state, _| {
         state.server = None; // Local::drop joins both children before the helper starts.
         #[cfg(windows)]
         if let Some(tray) = &mut state.tray
             && install_after_exit(tray.remaining, tray.session_end)
             && let Some(updates) = &mut tray.updates {
-            updates.install_on_exit();
+            updates.install_on_exit(tray.restart);
         }
     });
     let handle = app.handle();
@@ -70,6 +81,10 @@ fn run_desktop(spec: AppSpec<State>, arg: Option<&str>) {
             });
         }
         TrayEvent::Menu(id) if id == "open" => handle.open(),
+        #[cfg(windows)]
+        TrayEvent::Menu(id) if id == "restart" => handle.update(|state, tx| {
+            if let Some(tray) = &mut state.tray { tray.request_restart(tx); }
+        }),
         TrayEvent::Menu(id) if id == "quit" => handle.request_quit(),
         TrayEvent::Menu(id) if id == "force" => handle.quit(),
         _ => {}
@@ -93,11 +108,18 @@ fn run_desktop(spec: AppSpec<State>, arg: Option<&str>) {
         }
     };
     app.init(move || {
+        #[cfg(windows)]
+        let mut state = resumed.unwrap_or_else(State::open);
+        #[cfg(not(windows))]
         let mut state = State::open();
         state.login = Some(login::LoginSetting::new(settings_handle));
         state.tray = tray.ok().map(|tray| Indicator { tray, status, drain: None, remaining: None,
             #[cfg(windows)]
             session_end: false,
+            #[cfg(windows)]
+            restart: false,
+            #[cfg(windows)]
+            offered: false,
             #[cfg(windows)]
             updates: crate::updates::WindowsUpdates::start(),
         });
@@ -113,25 +135,50 @@ pub struct Indicator {
     #[cfg(windows)]
     session_end: bool,
     #[cfg(windows)]
+    restart: bool,
+    #[cfg(windows)]
+    offered: bool,
+    #[cfg(windows)]
     pub updates: Option<crate::updates::WindowsUpdates>,
 }
 
 impl Indicator {
-    pub fn sync(&mut self, server: Option<&mut Local>, tx: &mut Tx) {
+    #[cfg(windows)]
+    fn request_restart(&mut self, tx: &mut Tx) {
+        if self.offered && self.drain.is_none() {
+            self.restart = true;
+            tx.request_quit();
+        }
+    }
+
+    pub fn sync(&mut self, server: Option<&mut Local>, _update: &mut crate::connections::UpdateStatus, tx: &mut Tx) -> bool {
+        #[cfg(not(windows))]
+        let changed = false;
         #[cfg(windows)]
-        if let Some(updates) = &mut self.updates {
+        let changed = if let Some(updates) = &mut self.updates {
             updates.poll();
+            let status = updates.status();
+            let offered = updates.service.installs_on_quit()
+                && matches!(status.view, rune_update::machine::View::Ready(_));
+            let changed = *_update != status || self.offered != offered;
+            *_update = status;
+            self.offered = offered;
             #[cfg(all(debug_assertions, feature="update-fixture"))]
             if let Ok(profile) = crate::local::profile() {
-                let status = format!("{:?}", updates.service.snapshot().state);
-                let _ = std::fs::write(profile.join("status"), status);
-                if profile.join("quit").exists() && self.drain.is_none() { tx.request_quit(); }
+                if changed {
+                    let _ = std::fs::write(profile.join("status"), format!("{:?}", _update.view));
+                }
+                if self.drain.is_none() {
+                    if std::fs::remove_file(profile.join("restart")).is_ok() { self.request_restart(tx); }
+                    if profile.join("quit").exists() { tx.request_quit(); }
+                }
             }
-        }
+            changed
+        } else { false };
         if let Some(progress) = &self.drain {
             if !server.is_some_and(Local::alive) {
                 tx.quit();
-                return;
+                return changed;
             }
             if let Some(count) = progress.try_iter().last() {
                 if count == Some(0) {
@@ -142,23 +189,31 @@ impl Indicator {
                     self.tray.set_menu(exit_menu(count));
                 }
             }
-            return;
+            return changed;
         }
         let status = match server {
             Some(local) => local.transport.health.tray_status(crate::connections::published(&local.transport)),
             None => "Servicio local no disponible",
         };
-        if self.status != status {
+        if self.status != status || changed {
+            #[cfg(not(windows))]
             let items = menu(status);
             #[cfg(windows)]
-            let mut items = items;
-            #[cfg(windows)]
-            if self.updates.is_none() {
-                items.insert(1, TrayItem::action("updates-off", "Actualizaciones desactivadas").enabled(false));
+            let items = if self.offered || _update.view == rune_update::machine::View::Disabled {
+                update_menu(status, &_update.view)
+            } else { menu(status) };
+            #[cfg(all(windows, debug_assertions, feature="update-fixture"))]
+            if let Ok(profile) = crate::local::profile() {
+                let labels: Vec<_> = items.iter().filter_map(|item| match item {
+                    TrayItem::Action { label, .. } => Some(label),
+                    _ => None,
+                }).collect();
+                let _ = std::fs::write(profile.join("menu.json"), serde_json::to_vec(&labels).unwrap());
             }
             self.tray.set_menu(items);
             self.status = status;
         }
+        changed
     }
 }
 
@@ -313,4 +368,28 @@ fn only_a_drained_normal_quit_can_install() {
     assert!(!install_after_exit(Some(1), false));
     assert!(!install_after_exit(Some(0), true));
     assert!(install_after_exit(Some(0), false));
+}
+
+#[test]
+fn restart_offer_tracks_verified_version() {
+    use rune_update::machine::View;
+    assert_eq!(update_menu("En línea", &View::Ready("1.2.3".into()))[2],
+        TrayItem::action("restart", "Reiniciar para actualizar a v1.2.3"));
+    for view in [View::Downloading("1.2.3".into()), View::Error("checksum mismatch".into()), View::UpToDate] {
+        assert_eq!(update_menu("En línea", &view), menu("En línea"));
+    }
+}
+
+#[cfg(any(windows, test))]
+fn update_menu(status: &str, view: &rune_update::machine::View) -> Vec<TrayItem> {
+    use rune_update::machine::View;
+    let mut items = menu(status);
+    match view {
+        View::Ready(version) => items.insert(2, TrayItem::action("restart",
+            format!("Reiniciar para actualizar a v{version}"))),
+        View::Disabled => items.insert(1, TrayItem::action("updates-off",
+            "Actualizaciones desactivadas").enabled(false)),
+        _ => {}
+    }
+    items
 }

@@ -10,7 +10,8 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub struct WindowsUpdates {
     pub service: UpdaterService,
-    pub last_check: Option<SystemTime>,
+    last_check: Option<SystemTime>,
+    restart_id: String,
     platform: Arc<OnceLock<Arc<WindowsPlatform>>>,
 }
 
@@ -37,6 +38,15 @@ pub fn run_helper() {
     });
 }
 
+// Rune fixes relaunch_args at platform creation and reuses them on rollback.
+// Scope the user's restart choice to this handoff, including the restored build.
+pub fn restart_requested() -> bool {
+    let Some(id) = env::args_os().nth(2) else { return false };
+    crate::local::profile().ok()
+        .and_then(|root| fs::read_to_string(root.join("restart-update")).ok())
+        .is_some_and(|saved| id == std::ffi::OsStr::new(&saved))
+}
+
 impl WindowsUpdates {
     pub fn start() -> Option<Self> {
         let key = env!("SCHEDULER_PUBLIC_KEY");
@@ -61,10 +71,12 @@ impl WindowsUpdates {
         let slot = platform.clone();
         let settings = config.clone();
         let worker_store = store.clone();
+        let restart_id = uuid::Uuid::new_v4().to_string();
+        let handoff = restart_id.clone();
         let service = UpdaterService::start(&config, Box::new(move || {
             let opts = WindowsOptions {
                 preferred_targets: vec!["windows-x86_64".into()],
-                relaunch_args: Some(vec![PROBE.into()]), ..Default::default()
+                relaunch_args: Some(vec![PROBE.into(), handoff.into()]), ..Default::default()
             };
             #[cfg(not(all(debug_assertions, feature="update-fixture")))]
             let transport = rune_update::transport::UreqTransport::new();
@@ -75,7 +87,7 @@ impl WindowsUpdates {
             slot.set(windows.clone()).ok()?;
             Some(windows)
         }), Some(store), None, None, None);
-        Some(Self { service, platform, last_check: None })
+        Some(Self { service, platform, restart_id, last_check: None })
     }
 
     pub fn poll(&mut self) {
@@ -85,7 +97,15 @@ impl WindowsUpdates {
         }
     }
 
-    pub fn install_on_exit(&mut self) {
+    pub fn status(&self) -> crate::connections::UpdateStatus {
+        crate::connections::UpdateStatus {
+            view: self.service.snapshot().state.clone(),
+            checked: self.last_check,
+            failure: self.service.failed_apply().cloned(),
+        }
+    }
+
+    pub fn install_on_exit(&mut self, restart: bool) {
         self.poll();
         if !self.service.installs_on_quit() { return; }
         let Some(platform) = self.platform.get() else { return };
@@ -99,8 +119,13 @@ impl WindowsUpdates {
         if let Err(error) = fs::copy(platform.root().join("Uninstall.exe"), stage.join("Uninstall.exe")) {
             return fail(&format!("Could not preserve Uninstall.exe: {error}"));
         }
-        // Passive quitting() skips readiness and retires N immediately. Request Rune's
-        // supervised launch instead; the replacement exits after its hidden startup check.
+        if restart {
+            let Ok(profile) = crate::local::profile() else { return fail("Missing profile") };
+            if let Err(error) = fs::write(profile.join("restart-update"), &self.restart_id) {
+                return fail(&format!("Could not record restart request: {error}"));
+            }
+        }
+        // Both paths need the supervisor's readiness check and rollback.
         if let Err(error) = platform.hand_off_child(true) {
             fail(&error);
         }

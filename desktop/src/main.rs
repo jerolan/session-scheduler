@@ -84,7 +84,8 @@ impl State {
     fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         let changed = self.poll_service(now, tx);
         if let Some(tray) = &mut self.tray {
-            tray.sync(self.server.as_mut(), tx);
+            let updated = tray.sync(self.server.as_mut(), &mut self.update, tx);
+            return changed || (updated && self.pane == Pane::Diagnostics);
         }
         changed
     }
