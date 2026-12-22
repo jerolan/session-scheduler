@@ -89,13 +89,20 @@ impl WindowsUpdates {
         self.poll();
         if !self.service.installs_on_quit() { return; }
         let Some(platform) = self.platform.get() else { return };
-        let Some(stage) = platform.staged_dir() else { return };
+        let View::Ready(version) = &self.service.snapshot().state else { return };
+        let fail = |message: &str| rune_update::windows::receipt::record_apply_failure(
+            platform.updates_dir(), version, message);
+        let Some(stage) = platform.staged_dir() else {
+            return fail("Missing staged update");
+        };
         // NSIS creates this per install. The signed archive never contains it.
-        if fs::copy(platform.root().join("Uninstall.exe"), stage.join("Uninstall.exe")).is_err() { return; }
+        if let Err(error) = fs::copy(platform.root().join("Uninstall.exe"), stage.join("Uninstall.exe")) {
+            return fail(&format!("Could not preserve Uninstall.exe: {error}"));
+        }
         // Passive quitting() skips readiness and retires N immediately. Request Rune's
         // supervised launch instead; the replacement exits after its hidden startup check.
         if let Err(error) = platform.hand_off_child(true) {
-            eprintln!("Update handoff failed: {error}");
+            fail(&error);
         }
     }
 }
