@@ -139,9 +139,12 @@ impl UpdateStatus {
             View::DownloadRequired(v) => format!("Descarga manual necesaria: v{v}"),
             View::Installing(v) => format!("Instalando v{v}…"),
             View::Installed(v) => format!("Instalada: v{v}"),
-            View::Error(reason) => failure_message(reason).into(),
+            View::Error(reason) => failure_message(reason),
         };
-        lines.push(line(status));
+        // Rune suppresses a crashed version on the next scheduled check.
+        if self.failure.is_none() || !matches!(self.view, View::UpToDate) {
+            lines.push(line(status));
+        }
         if let Some(failure) = &self.failure {
             let version = &failure.version;
             lines.push(line(match failure.kind {
@@ -155,9 +158,14 @@ impl UpdateStatus {
     }
 }
 
-fn failure_message(reason: &str) -> &'static str {
+fn failure_message(reason: &str) -> String {
     let reason = reason.to_ascii_lowercase();
-    if reason.contains("checksum") {
+    // Keep remote URLs and local paths out of the UI.
+    if let Some((_, status)) = reason.split_once("http status ")
+        && let Ok(code @ 100..=599) = status.trim().parse::<u16>() {
+        return format!("Falló la descarga: el servidor respondió con HTTP {code}.");
+    }
+    let message = if reason.contains("checksum") {
         "Falló la verificación: el archivo no coincide con la descarga esperada."
     } else if reason.contains("signature") {
         "Falló la verificación: la firma no es válida."
@@ -165,9 +173,14 @@ fn failure_message(reason: &str) -> &'static str {
         "Falló la verificación: la secuencia de versiones no es válida."
     } else if reason.contains("verification") {
         "Falló la verificación del paquete de actualización."
+    } else if reason.contains("tls") || reason.contains("certificate") {
+        "Falló la descarga: no se pudo verificar el certificado del servidor."
+    } else if reason.contains("dns") || reason.contains("connection") || reason.contains("network") {
+        "Falló la descarga: no se pudo conectar con el servidor."
     } else if reason.contains("timeout") || reason.contains("timed out") {
         "Falló la descarga: se agotó el tiempo de espera."
     } else {
         "Falló la descarga: no se pudo obtener la actualización."
-    }
+    };
+    message.into()
 }
