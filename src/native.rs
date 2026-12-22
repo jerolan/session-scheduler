@@ -541,6 +541,15 @@ impl State {
     }
 }
 
+// The local quit endpoint can already be serving requests during restore.
+fn begin_restore(sessions: &Sessions, id: &str) -> bool {
+    let mut rows = sessions.lock().unwrap();
+    if rows.exiting() { return false; }
+    let Some(row) = rows.get_mut(id) else { return false; };
+    row["status"] = json!("recovering");
+    true
+}
+
 pub(super) fn restore(state: &State) {
     // Only resume observation of an identified native turn. Never replay a prompt.
     let rows: Vec<_> = state
@@ -566,7 +575,7 @@ pub(super) fn restore(state: &State) {
         if row["status"] == "pending_confirmation" && !queue::waiting(&row).is_empty()
             && (!recoverable(&row, tid) || !row["native_session_id"].is_string())
         {
-            update(&state.sessions, id, |r| r["status"] = json!("recovering"));
+            if !begin_restore(&state.sessions, id) { return; }
             require_recovery(&state.sessions, state.events.as_deref(), id, tid);
             continue;
         }
@@ -600,7 +609,7 @@ pub(super) fn restore(state: &State) {
         let (id, tid) = (id.to_owned(), tid.to_owned());
         let sessions = state.sessions.clone();
         let events = state.events.clone();
-        update(&sessions, &id, |r| r["status"] = json!("recovering"));
+        if !begin_restore(&sessions, &id) { return; }
         thread::spawn(move || execute(sessions, events, id, tid, true, None));
     }
 }
@@ -617,6 +626,7 @@ impl State {
         let id = args["session_id"].as_str().unwrap_or_default();
         let _admission = self.admission.lock().unwrap();
         let mut rows = self.sessions.lock().unwrap();
+        if rows.exiting() { return result(json!({"status":"app_exiting"}), true); }
         let Some(row) = rows.get_mut(id) else {
             return result(json!("Session not found"), true);
         };
