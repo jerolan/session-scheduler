@@ -85,5 +85,26 @@ fn windows_release_round_trip() {
         changed["release"]["targets"]["windows-x86_64"][field] = replacement;
         assert_eq!(verify(&changed), (field == "url", false), "{field}");
     }
+    let check = || Command::new(env!("CARGO_BIN_EXE_scheduler-release"))
+        .current_dir(&dir).args(["--check", "installed"]).output().unwrap().status.success();
+    assert!(check());
+    fs::write(extracted.join("node.exe"), b"changed").unwrap();
+    assert!(!check());
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_mismatched_seed_is_rejected_without_echoing_it() {
+    let key = generate_keypair().unwrap();
+    let seed = key.secret_key_base64();
+    let result = Command::new(env!("CARGO_BIN_EXE_scheduler-release"))
+        .args(["owner/repo", "1.2.3", "12"])
+        .env("RUNE_SIGNING_SEED", seed.as_str())
+        .env("RUNE_PUBLIC_KEY", generate_keypair().unwrap().public_key_hex())
+        .output().unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("does not match"));
+    for stream in [&result.stdout, &result.stderr] {
+        assert!(!String::from_utf8_lossy(stream).contains(seed.as_str()));
+    }
 }

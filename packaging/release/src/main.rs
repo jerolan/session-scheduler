@@ -22,6 +22,9 @@ fn signing_key() -> Result<Ed25519Keypair, &'static str> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
+    if let [flag, path] = args.as_slice() && flag == "--check" {
+        return check_archive(Path::new(path));
+    }
     let [repo, version, sequence] = args.as_slice() else {
         return Err("Expected owner/repo version sequence in target/".into());
     };
@@ -53,5 +56,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         doc["release"]["targets"][&target.target_key]["url_signature"] = sign_message(key.secret_key(), &message).into();
     }
     fs::write("latest.json", serde_json::to_vec_pretty(&doc)?)?;
+    Ok(())
+}
+
+fn check_archive(installed: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    use rune_update::tar_zst::{unpack_file, Policy};
+    let unpacked = Path::new("unpacked");
+    fs::create_dir(unpacked)?;
+    unpack_file(Path::new("windows-x86_64.tar.zst"), unpacked, Policy {
+        portable_names: true, symlinks: false, ..Default::default()
+    })?;
+    let result = compare(installed, unpacked);
+    fs::remove_dir_all(unpacked)?;
+    result
+}
+
+fn compare(stage: &Path, unpacked: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    if fs::read_dir(stage)?.count() != fs::read_dir(unpacked)?.count() {
+        return Err(format!("Entry count differs at {}", stage.display()).into());
+    }
+    for entry in fs::read_dir(stage)? {
+        let entry = entry?;
+        let other = unpacked.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            compare(&entry.path(), &other)?;
+        } else if sha256_reader(&mut fs::File::open(entry.path())?)? != sha256_reader(&mut fs::File::open(other)?)? {
+            return Err(format!("Archive mismatch: {}", entry.path().display()).into());
+        }
+    }
     Ok(())
 }
