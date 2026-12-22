@@ -141,6 +141,15 @@ impl Local {
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        #[cfg(windows)]
+        if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(crate::updates::PROBE)) {
+            // Leave the app_exiting pause in place until the next user launch.
+            command.env_remove("SESSION_SCHEDULER_DESKTOP_START");
+        }
+        #[cfg(all(windows, debug_assertions, feature="update-fixture"))]
+        command.env_remove("SESSION_SCHEDULER_CALLBACK_HOST").env_remove("SESSION_SCHEDULER_DELIVERY_PORT")
+            .env("SESSION_SCHEDULER_CALLBACK_URL", env::var("FIXTURE_CALLBACK").unwrap())
+            .env("SESSION_SCHEDULER_TEST_LOOPBACK_CALLBACK", "1");
         if adapter.is_file() {
             command.env("SESSION_SCHEDULER_ACP_COMMAND", &adapter);
         }

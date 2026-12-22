@@ -77,3 +77,8 @@ impl Feed for SignedFeed {
         Ok(outcome)
     }
 }
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::*;
