@@ -221,3 +221,41 @@ fn periodic_https_success_preserves_consent_feedback() {
     app.receive("verified");
     assert_eq!(app.notice, Some("El código venció. Reinicia la autorización en ChatGPT."));
 }
+
+#[test]
+fn tray_status_tracks_connection_stages_and_recovery() {
+    let mut h = Health::default();
+    assert_eq!(h.tray_status(false), "Iniciando");
+    h.local = Status::Healthy;
+    assert_eq!(h.tray_status(false), "Solo local");
+    assert_eq!(h.tray_status(true), "Conectando");
+    h.observe("https", "verified");
+    assert_eq!(h.tray_status(true), "Ruta disponible");
+    h.observe("https", "read_verified");
+    assert_eq!(h.tray_status(true), "Dot conectado");
+    h.observe("https", "unreachable");
+    assert_eq!(h.tray_status(true), "Ruta caída");
+    h.observe("https", "verified");
+    assert_eq!(h.tray_status(true), "Dot conectado");
+    h.observe("https", "denied");
+    assert_eq!(h.tray_status(true), "Acceso denegado");
+    h.exited();
+    assert_eq!(h.tray_status(true), "Ruta caída");
+    h.local = Status::Failed;
+    assert_eq!(h.tray_status(true), "Servicio local no disponible");
+}
+
+#[test]
+fn tray_recognizes_managed_routes_without_an_https_probe() {
+    for mode in ["secure", "open"] {
+        let mut h = Health::default();
+        h.local = Status::Healthy;
+        h.observe(mode, "connected");
+        assert_eq!(h.tray_status(true), "Ruta disponible");
+        h.observe(mode, "read_verified");
+        assert_eq!(h.tray_status(true), "Dot conectado");
+        h.observe(mode, "disconnected");
+        let expected = if mode == "open" { "Reconectando" } else { "Ruta caída" };
+        assert_eq!(h.tray_status(true), expected);
+    }
+}

@@ -2,9 +2,11 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod connections;
 mod local;
+mod login;
 mod snapshot;
 mod health;
 mod transport;
+mod tray;
 
 use local::Local;
 use rune::{AppSpec, Cx, El, ScrollSpec, Tx, WakeKey, col, row, text};
@@ -19,6 +21,7 @@ enum Pane {
     Sessions,
     Connection,
     Diagnostics,
+    Settings,
 }
 
 struct State {
@@ -28,6 +31,8 @@ struct State {
     show_archived: bool,
     connections: connections::Setup,
     transport_wake: f64,
+    login: Option<login::LoginSetting>,
+    tray: Option<tray::Indicator>,
 }
 
 impl State {
@@ -39,6 +44,8 @@ impl State {
             show_archived: false,
             connections: connections::Setup::default(),
             transport_wake: 0.0,
+            login: None,
+            tray: None,
         };
         state.refresh();
         state
@@ -52,7 +59,7 @@ impl State {
                 Err(message) => {
                     self.rows = Err(message);
                     self.connections.sync_consent(None);
-                    if self.pane != Pane::Diagnostics { self.pane = Pane::Connection; }
+                    if self.pane == Pane::Sessions { self.pane = Pane::Connection; }
                     return;
                 }
             }
@@ -61,13 +68,21 @@ impl State {
         self.rows = server.list();
         self.connections.sync_consent(server.transport.consent.as_deref());
         if self.rows.is_err() {
-            if self.pane != Pane::Diagnostics { self.pane = Pane::Connection; }
+            if self.pane == Pane::Sessions { self.pane = Pane::Connection; }
         }
     }
 
     fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
+        let changed = self.poll_service(now, tx);
+        if let Some(tray) = &mut self.tray {
+            tray.sync(self.server.as_mut(), tx);
+        }
+        changed
+    }
+
+    fn poll_service(&mut self, now: f64, tx: &mut Tx) -> bool {
         const TRANSPORT_WAKE: WakeKey = WakeKey::new(1);
-        let Some(server) = self.server.as_mut().filter(|server| self.pane != Pane::Sessions || !server.transport.mode.is_empty())
+        let Some(server) = self.server.as_mut().filter(|server| self.tray.is_some() || self.pane != Pane::Sessions || !server.transport.mode.is_empty())
         else {
             tx.cancel_wake(TRANSPORT_WAKE);
             self.transport_wake = 0.0;
@@ -97,6 +112,10 @@ impl State {
 
     fn show(&mut self, pane: Pane) {
         self.pane = pane;
+        if pane == Pane::Settings && let Some(login) = &mut self.login {
+            login.request(None);
+            return;
+        }
         self.refresh();
     }
 }
@@ -215,7 +234,11 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
             Pane::Connection,
         ))
         .child(nav_item("diagnostics", "Diagnóstico", state.pane == Pane::Diagnostics, Pane::Diagnostics));
+    let nav = if state.login.is_some() {
+        nav.child(nav_item("settings", "Ajustes", state.pane == Pane::Settings, Pane::Settings))
+    } else { nav };
     let title = match state.pane {
+        Pane::Settings => "Ajustes",
         Pane::Sessions => "Sesiones",
         Pane::Connection => "Conexión",
         Pane::Diagnostics => "Diagnóstico",
@@ -249,6 +272,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         panel = panel.child(banner);
     }
     let body = match state.pane {
+        Pane::Settings => state.login.as_ref().map_or_else(col, login::LoginSetting::view),
         Pane::Sessions => sessions(state),
         Pane::Diagnostics => connections::diagnostics(state, state.server.as_ref().map(|server| &server.transport)),
         Pane::Connection => match consent {
@@ -349,7 +373,7 @@ fn session_row(session: &Session) -> El {
 
 fn main() {
     rune::ensure_el_hooks();
-    rune::run(AppSpec::<State> {
+    tray::run(AppSpec::<State> {
         poll: Some(State::poll),
         scenes: &[
             ("connections", |s| s.show(Pane::Connection)),

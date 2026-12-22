@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.jerolan.session-scheduler.login</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <!-- Use Launch Services so an existing instance receives a reopen. -->
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/open</string>
+        <string>-g</string>
+        <string>-a</string>
+        <string>/Applications/Session Scheduler.app</string>
+        <string>--args</string>
+        <string>--login</string>
+    </array>
+</dict>
+</plist>

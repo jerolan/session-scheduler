@@ -116,7 +116,9 @@ impl State {
                 return denied("session_unavailable");
             }
             if let Source::FollowUp(grant) = source {
+                let sessions_exiting = sessions.exiting();
                 let record = sessions.get_mut(args["session_id"].as_str().unwrap()).unwrap();
+                if sessions_exiting { return (queue::hold(record, args, grant), None); }
                 if args["mode"] == "restart" {
                     return (queue::restart(self, sessions, args, grant), None);
                 }
@@ -142,6 +144,7 @@ impl State {
         } else {
             json!({"session_id":Uuid::new_v4(),"agent":agent,"workspace":workspace,"messages":[],"requests":{},"native_adapter":true,"archived":false,"capabilities":provider.capabilities()})
         };
+        if sessions.exiting() { return denied("app_exiting"); }
         let applied = match provider {
             Provider::Opencode | Provider::Acp => json!(local::applied_mode(args)),
             _ => args["runtimeMode"].clone(),
@@ -196,6 +199,12 @@ impl State {
         } else {
             None
         };
+        if sessions.exiting() {
+            if let Source::FollowUp(grant) = source {
+                return (queue::hold(sessions.get_mut(&id).unwrap(), args, grant), None);
+            }
+            return denied("app_exiting");
+        }
         if !source.allowed(&row) { return denied("access_denied"); }
         let receipt = queue::waiting(&row).first().map(|item| item["receipt"].clone());
         archive_unknown(&mut row);
@@ -532,6 +541,15 @@ impl State {
     }
 }
 
+// The local quit endpoint can already be serving requests during restore.
+fn begin_restore(sessions: &Sessions, id: &str) -> bool {
+    let mut rows = sessions.lock().unwrap();
+    if rows.exiting() { return false; }
+    let Some(row) = rows.get_mut(id) else { return false; };
+    row["status"] = json!("recovering");
+    true
+}
+
 pub(super) fn restore(state: &State) {
     // Only resume observation of an identified native turn. Never replay a prompt.
     let rows: Vec<_> = state
@@ -557,7 +575,7 @@ pub(super) fn restore(state: &State) {
         if row["status"] == "pending_confirmation" && !queue::waiting(&row).is_empty()
             && (!recoverable(&row, tid) || !row["native_session_id"].is_string())
         {
-            update(&state.sessions, id, |r| r["status"] = json!("recovering"));
+            if !begin_restore(&state.sessions, id) { return; }
             require_recovery(&state.sessions, state.events.as_deref(), id, tid);
             continue;
         }
@@ -591,7 +609,7 @@ pub(super) fn restore(state: &State) {
         let (id, tid) = (id.to_owned(), tid.to_owned());
         let sessions = state.sessions.clone();
         let events = state.events.clone();
-        update(&sessions, &id, |r| r["status"] = json!("recovering"));
+        if !begin_restore(&sessions, &id) { return; }
         thread::spawn(move || execute(sessions, events, id, tid, true, None));
     }
 }
@@ -608,6 +626,7 @@ impl State {
         let id = args["session_id"].as_str().unwrap_or_default();
         let _admission = self.admission.lock().unwrap();
         let mut rows = self.sessions.lock().unwrap();
+        if rows.exiting() { return result(json!({"status":"app_exiting"}), true); }
         let Some(row) = rows.get_mut(id) else {
             return result(json!("Session not found"), true);
         };

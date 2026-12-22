@@ -1,42 +1,40 @@
-name: macOS package for PR 30
-on:
+name: macOS desktop
+"on":
+  push:
+    branches: [main]
   pull_request:
-    types: [synchronize]
     branches: [main]
 
 permissions:
   contents: read
 
 concurrency:
-  group: rune-23-macos
+  group: macos-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   package:
-    if: >-
-      github.event.pull_request.number == 30 &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.head_ref == 'integration/rune-23'
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 60
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           node-version: 22
           architecture: arm64
           package-manager-cache: false
-      - name: Build unsigned package
-        env:
-          RUSTUP_TOOLCHAIN: 1.99.1
+      - name: Test desktop lifecycle and login settings
         run: |
-          rustup toolchain install 1.99.1 --profile minimal
+          rustup toolchain install 1.100.0 --profile minimal
           rustc --version
           test "$(node -p process.arch)" = arm64
-          sh packaging/macos.sh
+          cargo test --locked --manifest-path desktop/Cargo.toml
+      - name: Build unsigned package
+        run: sh packaging/macos.sh
       - name: Validate extracted package
         shell: bash
         run: |
@@ -51,13 +49,14 @@ jobs:
           for name in scheduler-desktop session-scheduler node; do
             lipo "$bin/$name" -verify_arch arm64
           done
+          python3 tests/macos_login.py "$app"
           plutil -lint "$app/Info.plist"
           [[ "$(plutil -extract CFBundleExecutable raw "$app/Info.plist")" == scheduler-desktop ]]
           [[ "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" == com.jerolan.session-scheduler ]]
           cd "$bin"
           test -s adapter/node_modules/@agentclientprotocol/codex-acp/dist/index.js
           ./node --check adapter/node_modules/@agentclientprotocol/codex-acp/dist/index.js
-          (cd transport && ../node --input-type=module -e 'import "@napi-rs/keyring"; import "@opentunnel/client"; import "./service.js"')
+          (cd transport && ../node --input-type=module -e 'import "@napi-rs/keyring"; import "@opentunnel/client"; import "./service.js"; import "./byo.js"; import "./issuer.js"')
           ./node --check transport/main.js
           if [[ -n "$(find "$payload" \( -name .operator -o -name '.env*' -o -name '.npmrc' -o -name '*.key' -o -name connection.json -o -name auth.json -o -name state \) -print)" ]]; then
             echo 'Unexpected private configuration in package'

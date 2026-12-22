@@ -1,14 +1,20 @@
 # Session Scheduler para escritorio
 
-Abre Session Scheduler. La ventana supervisa el servidor de su perfil. **Sesiones** muestra un resumen de las 20 sesiones más recientes: agente, proyecto, identificadores, estado y desenlace. Marca **Mostrar archivadas** para incluir las archivadas. **Conexión** reúne el estado del servicio local, los agentes, el nivel máximo de Dot y la ruta remota. **Diagnóstico** muestra las etapas de conexión, la lectura MCP, la suscripción de finalización y la entrega de eventos. **Actualizar** vuelve a consultar el servicio. Cerrar la ventana propietaria detiene el servidor. Finaliza los turnos en curso antes de cerrar.
+Abre Session Scheduler. La aplicación supervisa el servidor de su perfil. **Sesiones** muestra un resumen de las 20 sesiones más recientes: agente, workspace, identificadores, estado y desenlace. Marca **Mostrar archivadas** para incluir las archivadas. **Conexión** reúne el estado del servicio local, los agentes, el nivel máximo de Dot y la ruta remota. **Diagnóstico** muestra las etapas de conexión, la lectura MCP, la suscripción de finalización y la entrega de eventos. **Actualizar** vuelve a consultar el servicio.
 
-En Windows, el perfil nuevo está en `%LOCALAPPDATA%\Session Scheduler\Connections`. La app no importa las sesiones anteriores. Para un ensayo, define `SCHEDULER_DESKTOP_PROFILE` con la ruta de una carpeta vacía fuera del proyecto.
+En Windows y macOS, al cerrar la ventana, el servidor y la ruta siguen activos. Con **Solo local**, la app sigue sin publicar una ruta. Para volver a la ventana, inicia la app de nuevo o haz clic en el reloj de la bandeja de Windows o de la barra de menús de macOS. Haz clic con el botón derecho para consultar el estado, elegir **Abrir** o **Salir**. Si el sistema no permite crear el icono, cerrar la ventana también detiene la app.
+
+**Salir** oculta la ventana y espera a que terminen los turnos en curso y se intente entregar sus avisos. Mientras espera, los mensajes de seguimiento quedan en cola. Al volver a abrir la app, se reanuda el procesamiento de la cola y se reintentan las entregas pendientes. Para interrumpir los turnos sin esperar, elige **Salir ya** en el menú del reloj.
+
+La instalación interactiva de Windows y el primer arranque de la app instalada en macOS 13 o posterior activan el inicio en segundo plano al iniciar sesión. Para desactivarlo, ve a **Ajustes → Abrir al iniciar sesión → Desactivar**. En macOS, el sistema puede pedir autorización en **Ajustes del Sistema → General → Ítems de inicio**. El inicio automático requiere que la app permanezca en `/Applications/Session Scheduler.app`.
+
+En Windows, el perfil nuevo está en `%LOCALAPPDATA%\Session Scheduler\Connections`. La app no importa las sesiones anteriores. Para un ensayo, define `SCHEDULER_DESKTOP_PROFILE` con la ruta de una carpeta vacía fuera del workspace.
 
 ## Conectar Dot
 
 1. Abre **Session Scheduler** desde Inicio. Comprueba el servidor en Conexión. Antes de publicar, la aplicación solo atiende en el equipo local.
 2. En **Conexión → Workspaces → Agregar**, escribe un nombre y la ruta absoluta de la carpeta. Pulsa **Guardar**. Puedes repetirlo sin reconectar a Dot. Elige **Conectar Dot**.
-3. Para usar el servicio de OpenCode que ya está en ejecución en Windows, activa la opción correspondiente. Después de guardar, cierra y vuelve a abrir Session Scheduler. La app comprueba la firma de la CLI y que el servicio escucha en loopback. Si tienes varios agentes, consulta la [guía de proveedores](../docs/proveedores.md).
+3. Para usar el servicio de OpenCode que ya está en ejecución en Windows, activa la opción correspondiente. Después de guardar, elige **Salir** en la bandeja y vuelve a abrir Session Scheduler. La app comprueba la firma de la CLI y que el servicio escucha en loopback. Si tienes varios agentes, consulta la [guía de proveedores](../docs/proveedores.md).
 4. Para Secure MCP Tunnel elige primero el nivel máximo. Revisa y confirma la publicación. Elige una de las rutas siguientes.
 
 ### Configurar por mí

@@ -722,6 +722,7 @@ impl State {
         let (original, target, workspace, adapter) = {
             let _admission = self.admission.lock().unwrap();
             let sessions = self.sessions.lock().unwrap();
+            if sessions.exiting() { return result(json!({"status":"app_exiting"}), true); }
             let Some(record) = sessions.get(id) else {
                 return unavailable();
             };
@@ -854,11 +855,14 @@ impl State {
             "status":"running", "result":"", "history":[{"role":"user","text":prompt}],
             "acp_session_id":null, "stop_reason":null, "archived":false
         });
+        let mut sessions = self.sessions.lock().unwrap();
+        if sessions.exiting() { return (result(json!({"status":"app_exiting"}), true), None); }
         self.cancel_writers
             .lock()
             .unwrap()
             .insert(sid.clone(), Arc::new(Mutex::new(None)));
-        self.sessions.lock().unwrap().insert(sid.clone(), record);
+        sessions.insert(sid.clone(), record);
+        drop(sessions);
         let (sender, receiver) = mpsc::channel();
         self.workers.lock().unwrap().insert(sid.clone(), sender);
         let job = Launch {
@@ -891,6 +895,7 @@ impl State {
         };
         let _admission = self.admission.lock().unwrap();
         let mut sessions = self.sessions.lock().unwrap();
+        if sessions.exiting() { return (result(json!({"status":"app_exiting"}), true), None); }
         let Some(record) = sessions.get_mut(id) else {
             return (result(json!("Session not found"), true), None);
         };
@@ -1050,9 +1055,14 @@ impl State {
             return (error, None);
         }
         let mut sessions = self.sessions.lock().unwrap();
+        let exiting = sessions.exiting();
         let Some(record) = sessions.get_mut(id).filter(|record| **record == original) else {
             return unavailable();
         };
+        if exiting {
+            if let Source::FollowUp(grant) = source { return (queue::hold(record, args, grant), None); }
+            return unavailable();
+        }
         if !source.allowed(record) { return unavailable(); }
         let mut workers = self.workers.lock().unwrap();
         if workers.contains_key(id) || !connection.alive() {
@@ -1117,6 +1127,7 @@ impl State {
         let _session = gate.lock().unwrap();
         let _admission = self.admission.lock().unwrap();
         let mut sessions = self.sessions.lock().unwrap();
+        let exiting = sessions.exiting();
         let Some(record) = sessions.get_mut(id) else {
             return (result(json!("Session not found"), true), None);
         };
@@ -1126,6 +1137,10 @@ impl State {
         };
         if let Source::FollowUp(_) = source {
             if let Some(reply) = queue::retry(record, args) { return (reply, None); }
+        }
+        if exiting && record["archiving"] != true && record["archived"] != true {
+            if let Source::FollowUp(grant) = source { return (queue::hold(record, args, grant), None); }
+            return (result(json!({"status":"app_exiting"}), true), None);
         }
         if record["archiving"] == true
             || (record["queue_pause"].is_null() && (record["restart_blocked"] == true
@@ -1486,6 +1501,7 @@ impl State {
                             if waiting || s.get("permission_pending").is_some() {
                                 s["permission_pending"] = json!(waiting);
                             }
+                            if sessions.lock().unwrap().exiting() { s["queue_pause"] = json!("app_exiting"); }
                             providers::public_session(&mut s);
                             result(s, false)
                         },

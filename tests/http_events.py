@@ -14,6 +14,8 @@ class Receiver(BaseHTTPRequestHandler):
         signature=base64.b64encode(hmac.new(KEY, ident.encode()+b'.'+timestamp.encode()+b'.'+body, hashlib.sha256).digest()).decode()
         self.server.messages.put((json.loads(body), self.headers.get('webhook-signature'), 'v1,'+signature, self.headers.get('X-MCP-Subscription-Id')))
         payload=json.loads(body)
+        if hasattr(self.server, 'acknowledge'):
+            self.server.acknowledge.wait(5)
         response=json.dumps({'challenge': 'wrong' if self.server.wrong else payload.get('challenge')}).encode()
         self.send_response(getattr(self.server, 'response_status', 200))
         self.send_header('Content-Length',str(len(response))); self.end_headers(); self.wfile.write(response)
@@ -411,7 +413,8 @@ for line in sys.stdin:
             result = rpc('tools/call', {'name': name, 'arguments': arguments})
             return result['isError'], json.loads(result['content'][0]['text'])
 
-        with subprocess.Popen([BIN], env=env) as process:
+        pipe = subprocess.PIPE if env.get('SESSION_SCHEDULER_PARENT_PIPE') == '1' else None
+        with subprocess.Popen([BIN], env=env, stdin=pipe) as process:
             try:
                 for _ in range(100):
                     try:
@@ -423,7 +426,11 @@ for line in sys.stdin:
                     self.fail('isolated scheduler did not start')
                 yield rpc, call
             finally:
-                process.kill()
+                if process.stdin:
+                    process.stdin.close()
+                    self.assertEqual(process.wait(timeout=3), 0)
+                else:
+                    process.kill()
 
     def test_desktop_server_stops_when_its_owner_disappears(self):
         with tempfile.TemporaryDirectory() as root, socket.socket() as sock:
@@ -468,6 +475,8 @@ for line in sys.stdin:
             with self.workspace_mcp(root, root, read_port=port) as (_, call):
                 self.assertEqual(request(token='test-token')[0], 401)
                 self.assertEqual(request(method='POST')[0], 405)
+                self.assertEqual(request('/quit', token='test-token', method='POST')[0], 401)
+                self.assertEqual(request('/quit', method='GET')[0], 404)
                 self.assertEqual(request('/mcp')[0], 404)
                 self.assertEqual(request(token='test-token', destination=self.mcp_port)[0], 404)
                 self.assertEqual(request('/mcp', destination=self.mcp_port)[0], 401)
@@ -758,7 +767,7 @@ for line in sys.stdin:
             finally:
                 p.kill(); p.wait(); conn.close()
     @contextmanager
-    def recovery_mcp(self, guard=None, notices=False):
+    def recovery_mcp(self, guard=None, notices=False, read_port=None):
         with ExitStack() as cleanup:
             receiver = cleanup.enter_context(ThreadingHTTPServer(('127.0.0.1', 0), Receiver))
             receiver.messages = queue.Queue()
@@ -779,6 +788,8 @@ for line in sys.stdin:
                        SESSION_SCHEDULER_TEST_LOOPBACK_CALLBACK='1',
                        SESSION_SCHEDULER_RUNTIME_MODE_CEILING='supervised',
                        SESSION_SCHEDULER_ACP_COMMAND=FIXTURE)
+            if read_port:
+                env.update(SESSION_SCHEDULER_LOCAL_READ_PORT=str(read_port), SESSION_SCHEDULER_LOCAL_READ_TOKEN="reader")
             if guard:
                 env['SESSION_SCHEDULER_DELIVERY_PORT'] = str(guard.server_port)
             scheduler = cleanup.enter_context(subprocess.Popen([BIN], env=env))
@@ -1257,6 +1268,138 @@ for line in sys.stdin:
             self.assertEqual(call('follow_up', direct), (False, third))
             self.wait_queue_end(call, third)
             self.assertEqual(Path(state, 'reconciliation-prompts').read_text().splitlines(), ['hold_turn', 'B', 'C'])
+
+    def quit_remaining(self, port):
+        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
+        try:
+            conn.request('POST', '/quit', headers={'Authorization': 'Bearer reader'})
+            response = conn.getresponse()
+            self.assertEqual(response.status, 200)
+            return json.loads(response.read())['remaining']
+        finally:
+            conn.close()
+
+    def test_quit_counts_all_turns_and_preserves_other_pauses(self):
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            port = sock.getsockname()[1]
+        with tempfile.TemporaryDirectory() as root:
+            projects = [Path(root, str(i)) for i in range(2)]
+            for path in projects:
+                path.mkdir()
+            configured = os.pathsep.join(map(str, projects))
+            with self.workspace_mcp(root, configured, read_port=port) as (_, call):
+                first, other = [call('delegate', dict(workspace=str(path), prompt='hold_turn'))[1] for path in projects]
+                _, waiting = call('follow_up', dict(first, prompt='B', mode='queue'))
+                self.assertEqual(self.quit_remaining(port), 2)
+                (projects[0] / 'fail-turn').touch()
+                (projects[0] / 'release-turn').touch()
+                self.workspace_session(call, first, 'failed')
+                self.assertEqual(self.quit_remaining(port), 1)
+                self.assertEqual(call('inspect_session', first)[1]['queue_pause'], 'app_exiting')
+                self.assertTrue(call('queue', dict(session_id=first['session_id'], action='resume'))[0])
+                (projects[1] / 'release-turn').touch()
+                self.workspace_session(call, other, 'completed')
+                self.assertEqual(self.quit_remaining(port), 0)
+            with self.workspace_mcp(root, configured, extra={'SESSION_SCHEDULER_DESKTOP_START':'1'}) as (_, call):
+                self.assertEqual(call('inspect_session', first)[1]['queue_pause'], 'provider_failed')
+                self.assertEqual(call('queue', dict(session_id=first['session_id'], action='list'))[1]['messages'][0]['message_id'], waiting['message_id'])
+
+    def test_quit_rejects_recovery_after_zero_count(self):
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            port = sock.getsockname()[1]
+        with self.recovery_mcp(read_port=port) as (state, call, event, _):
+            _, turn = call('delegate', dict(workspace=state, prompt='recover_manual'))
+            event('turn.recovery_required', turn, 'outcome_unknown')
+            deadline = time.monotonic() + 5
+            while self.quit_remaining(port):
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.03)
+            self.assertEqual(call('reconnect_session', turn), (True, {'status': 'app_exiting'}))
+            self.assertEqual(call('inspect_session', turn)[1]['status'], 'unknown')
+
+    def test_quit_waits_for_signed_completion_delivery(self):
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            port = sock.getsockname()[1]
+        with self.recovery_mcp(read_port=port) as (state, call, event, receiver):
+            _, first = call('delegate', dict(workspace=state, prompt='hold_turn'))
+            self.assertEqual(self.quit_remaining(port), 1)
+            receiver.acknowledge = threading.Event()
+            try:
+                Path(state, 'release-turn').touch()
+                event('turn.completed', first, 'end_turn')
+                self.assertEqual(self.quit_remaining(port), 1)
+            finally:
+                receiver.acknowledge.set()
+            deadline = time.monotonic() + 5
+            while self.quit_remaining(port):
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.03)
+
+    def test_quit_retries_transient_completion_on_reopen(self):
+        with ExitStack() as cleanup:
+            receiver = cleanup.enter_context(ThreadingHTTPServer(('127.0.0.1', 0), RecoveringReceiver))
+            receiver.attempts = queue.Queue()
+            receiver.failure_status = 503
+            receiver.recovered = threading.Event()
+            threading.Thread(target=receiver.serve_forever, daemon=True).start()
+            cleanup.callback(receiver.shutdown)
+            root = cleanup.enter_context(tempfile.TemporaryDirectory())
+            with socket.socket() as sock:
+                sock.bind(('127.0.0.1', 0))
+                port = sock.getsockname()[1]
+            url = f'http://127.0.0.1:{receiver.server_port}/callback'
+            env = dict(SESSION_SCHEDULER_CALLBACK_URL=url, SESSION_SCHEDULER_TEST_LOOPBACK_CALLBACK='1',
+                       SESSION_SCHEDULER_DESKTOP_START='1', SESSION_SCHEDULER_PARENT_PIPE='1')
+            with self.workspace_mcp(root, root, read_port=port, extra=env) as (rpc, call):
+                sub = rpc('events/subscribe', dict(name='turn.completed', arguments={},
+                          delivery=dict(mode='webhook', url=url, secret=SECRET)))
+                _, turn = call('delegate', dict(workspace=root, prompt='hold_turn'))
+                self.assertEqual(self.quit_remaining(port), 1)
+                Path(root, 'release-turn').touch()
+                status, ident, subscription, payload, signed = receiver.attempts.get(timeout=5)
+                self.assertEqual((status, ident, subscription, signed), (503, payload['eventId'], sub['id'], True))
+                self.assertEqual(payload['data'], dict(turn_ref(turn), reason='end_turn'))
+                deadline = time.monotonic() + 5
+                while self.quit_remaining(port):
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(.03)
+            receiver.attempts = queue.Queue()
+            receiver.recovered.set()
+            with self.workspace_mcp(root, root, read_port=port, extra=env):
+                self.assertEqual(receiver.attempts.get(timeout=5), (200, ident, subscription, payload, True))
+
+    def test_quit_drains_completion_and_holds_until_desktop_reopens(self):
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            port = sock.getsockname()[1]
+        with tempfile.TemporaryDirectory() as root:
+            with self.workspace_mcp(root, root, read_port=port) as (_, call):
+                _, first = call('delegate', dict(workspace=root, prompt='hold_turn'))
+                self.assertEqual(self.quit_remaining(port), 1)
+                self.assertEqual(self.desktop_rows(port)[0]['queue_pause'], 'app_exiting')
+                self.assertEqual(call('delegate', dict(workspace=root, prompt='new')),
+                                 (True, {'status': 'app_exiting'}))
+                args = dict(session_id=first['session_id'], prompt='B', mode='restart', clientRequestId='quit')
+                error, second = call('follow_up', args)
+                self.assertFalse(error, second)
+                self.assertEqual(second['delivery'], 'queued')
+                Path(root, 'release-turn').touch()
+                deadline = time.monotonic() + 5
+                while self.quit_remaining(port):
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(.03)
+                self.assertEqual(self.desktop_rows(port)[0]['queued_count'], 1)
+            with self.workspace_mcp(root, root, read_port=port) as (_, call):
+                self.assertEqual(self.desktop_rows(port)[0]['queue_pause'], 'app_exiting')
+                self.assertEqual(call('follow_up', args), (False, second))
+            Path(root, 'reconciliation-state').write_text('idle')
+            with self.workspace_mcp(root, root, read_port=port, extra={'SESSION_SCHEDULER_DESKTOP_START':'1'}) as (_, call):
+                self.wait_queue_end(call, second)
+                self.assertEqual(Path(root, 'reconciliation-prompts').read_text().splitlines(), ['hold_turn', 'B'])
+                self.assertEqual(self.quit_remaining(port), 0)
 
     def test_queue_delivers_both_completions(self):
         with self.recovery_mcp() as (state, call, event, receiver):

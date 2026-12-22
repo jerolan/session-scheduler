@@ -21,6 +21,27 @@ fn response(status: u16, body: String) -> Response<std::io::Cursor<Vec<u8>>> {
     r.add_header(Header::from_bytes("Content-Type", "application/json").unwrap());
     r
 }
+
+fn pause_for_exit(sessions: &crate::session_registry::Sessions, events: &Events) -> rusqlite::Result<usize> {
+    let mut rows = sessions.lock().unwrap();
+    rows.pause_for_exit()?;
+    let mut turns = std::collections::HashSet::new();
+    for row in rows.values() {
+        let current = row["turn_id"].as_str().map(|id| (id, row));
+        let history = row["previous_turns"].as_object().into_iter().flatten()
+            .map(|(id, turn)| (id.as_str(), turn));
+        for (id, turn) in current.into_iter().chain(history) {
+            if matches!(turn["status"].as_str(), Some("running" | "cancelling" | "completion_pending" | "recovering")) {
+                turns.insert(id.to_owned());
+            }
+        }
+    }
+    // Publication takes the events lock before the registry. Never nest in reverse.
+    drop(rows);
+    events.include_pending_notices(&mut turns);
+    Ok(turns.len())
+}
+
 fn start_local_reader(
     clients: crate::local::Pool,
     sessions: crate::session_registry::Sessions,
@@ -51,15 +72,19 @@ fn start_local_reader(
                 response(401, String::new())
             } else if request.headers().iter().any(|h| h.field.equiv("Origin")) {
                 response(403, String::new())
+            } else if request.url() == "/quit" && request.method() == &Method::Post {
+                match pause_for_exit(&sessions, &events) {
+                    Ok(remaining) => response(200, json!({"remaining":remaining}).to_string()),
+                    Err(_) => response(503, String::new()),
+                }
             } else if request.url() != "/sessions" {
                 response(404, String::new())
             } else if request.method() != &Method::Get {
                 response(405, String::new())
             } else {
                 let revoked = crate::access::policy()["revoked"] == true;
-                let rows: Vec<_> = sessions
-                    .lock()
-                    .unwrap()
+                let records = sessions.lock().unwrap();
+                let rows: Vec<_> = records
                     .values()
                     .map(|s| {
                         let mut row=json!({
@@ -70,7 +95,9 @@ fn start_local_reader(
                             "created_at": s["created_at"],
                         });
                         let count = crate::queue::waiting(s).len();
-                        if revoked {
+                        if records.exiting() {
+                            row["queue_pause"] = json!("app_exiting");
+                        } else if revoked {
                             row["queue_pause"] = json!("access_revoked");
                         } else if s["queue_pause"].is_string() {
                             row["queue_pause"] = s["queue_pause"].clone();
@@ -86,6 +113,7 @@ fn start_local_reader(
                         row
                     })
                     .collect();
+                drop(records);
                 let mut snapshot = json!({"sessions":rows});
                 if let Some(at) = sessions.last_activity(Activity::Read) {
                     snapshot["last_read_at"] = json!(at);

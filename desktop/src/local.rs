@@ -42,7 +42,7 @@ impl Drop for Local {
     }
 }
 
-fn profile() -> Result<PathBuf, &'static str> {
+pub(crate) fn profile() -> Result<PathBuf, &'static str> {
     if let Some(path) = env::var_os("SCHEDULER_DESKTOP_PROFILE") {
         return Ok(path.into());
     }
@@ -136,6 +136,7 @@ impl Local {
             .env("SESSION_SCHEDULER_ENVIRONMENT_FILE", root.join("environment.json"))
             .env("SESSION_SCHEDULER_STATE_DIR", root.join("state"))
             .env("SESSION_SCHEDULER_ACCOUNT", "desktop")
+            .env("SESSION_SCHEDULER_DESKTOP_START", "1")
             .env("SESSION_SCHEDULER_PARENT_PIPE", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -178,7 +179,7 @@ impl Local {
             pending: None,
             next_read: Instant::now(),
             snapshots: Reader {
-                endpoint: format!("http://127.0.0.1:{read_port}/sessions"),
+                endpoint: format!("http://127.0.0.1:{read_port}"),
                 reader,
                 http,
             },
@@ -196,6 +197,25 @@ impl Local {
             std::thread::sleep(Duration::from_millis(80));
         }
         Err("El servicio local tardó demasiado. Revisa el acceso a loopback.")
+    }
+
+    // Establish the pause before closing the window. The local agent bounds this
+    // first request to one second, and an idle core needs no polling loop.
+    pub fn pause_for_exit(&self) -> Option<usize> {
+        self.snapshots.quit_remaining()
+    }
+
+    // A missing response is not an idle core. Retry off the UI thread so Salir ya
+    // and Windows session end remain available even when the reader stalls.
+    pub fn drain(&self) -> std::sync::mpsc::Receiver<Option<usize>> {
+        let reader = self.snapshots.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || loop {
+            let remaining = reader.quit_remaining();
+            if tx.send(remaining).is_err() || remaining == Some(0) { break; }
+            std::thread::sleep(Duration::from_millis(250));
+        });
+        rx
     }
 
     pub fn alive(&mut self) -> bool {
@@ -239,10 +259,19 @@ impl Local {
 }
 
 impl Reader {
+    fn quit_remaining(&self) -> Option<usize> {
+        #[derive(serde::Deserialize)]
+        struct Progress { remaining: usize }
+        let mut response = self.http.post(format!("{}/quit", self.endpoint))
+            .header("Authorization", format!("Bearer {}", self.reader))
+            .send_empty().ok()?;
+        serde_json::from_reader::<_, Progress>(response.body_mut().as_reader()).ok().map(|p| p.remaining)
+    }
+
     fn fetch(&self) -> SnapshotResult {
         let mut response = self
             .http
-            .get(&self.endpoint)
+            .get(format!("{}/sessions", self.endpoint))
             .header("Authorization", format!("Bearer {}", self.reader))
             .call()
             .map_err(|_| "El servicio dejó de responder. Vuelve a intentarlo.")?;

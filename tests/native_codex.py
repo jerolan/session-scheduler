@@ -1,4 +1,4 @@
-import queue, threading, json, sqlite3, tempfile, time, unittest
+import socket, queue, threading, json, sqlite3, tempfile, time, unittest
 from pathlib import Path
 import http_events
 
@@ -202,22 +202,36 @@ class NativeCodex(unittest.TestCase):
                 self.assertEqual(Path(root, 'prompts').read_text().splitlines(), ['hold', 'B'])
 
     def test_queue_resumes_after_native_turn_is_confirmed_on_restart(self):
+        self.check_native_restart(quitting=False)
+
+    def test_quit_now_recovers_before_auto_follow_up(self):
+        self.check_native_restart(quitting=True)
+
+    def check_native_restart(self, quitting):
         with tempfile.TemporaryDirectory() as root:
             state = Path(root, 'state')
             state.mkdir(mode=0o700)
             Path(root, 'codex-scenario').write_text('own-thread')
             env = dict(SESSION_SCHEDULER_CODEX_COMMAND=str(Path(__file__).with_name('codex_fixture.py').resolve()))
-            with self.workspace_mcp(state, root, extra=env) as (_, call):
+            with socket.socket() as sock:
+                sock.bind(('127.0.0.1', 0))
+                port = sock.getsockname()[1]
+            with self.workspace_mcp(state, root, extra=env, read_port=port) as (_, call):
                 error, first = call('delegate', dict(agent='codex', workspace=root, prompt='hold'))
                 self.assertFalse(error, first)
                 deadline = time.monotonic() + 5
                 while not call('inspect_session', first)[1].get('native_run_id'):
                     self.assertLess(time.monotonic(), deadline)
                     time.sleep(.02)
-                args = dict(session_id=first['session_id'], prompt='B', mode='queue', clientRequestId='restart')
+                if quitting:
+                    self.assertEqual(http_events.HttpEvents.quit_remaining(self, port), 1)
+                args = dict(session_id=first['session_id'], prompt='B', mode='auto' if quitting else 'queue', clientRequestId='restart')
                 error, second = call('follow_up', args)
                 self.assertFalse(error, second)
                 self.assertEqual(second['delivery'], 'queued')
+                self.assertEqual(call('inspect_session', first)[1]['status'], 'running')
+            if quitting:
+                env['SESSION_SCHEDULER_DESKTOP_START'] = '1'
             with self.workspace_mcp(state, root, extra=env) as (_, call):
                 http_events.HttpEvents.wait_queue_end(self, call, second)
                 self.assertEqual(call('follow_up', args), (False, second))
