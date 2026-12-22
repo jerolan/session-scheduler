@@ -67,10 +67,12 @@ def build(version):
     shutil.copy(ROOT / "packaging/claude/ask.mjs", stage / "claude")
     # The real bundled node.exe receives the normal configuration over stdin.
     (stage / "transport/main.js").write_text("""
-const lines = require('node:readline').createInterface({input: process.stdin});
+import {createInterface} from 'node:readline';
+import {writeFileSync} from 'node:fs';
+const lines = createInterface({input: process.stdin});
 lines.once('line', line => {
     const {port, key, directory} = JSON.parse(line);
-    require('node:fs').writeFileSync(directory + '/fixture.json', JSON.stringify({port, key, pid:process.pid}));
+    writeFileSync(directory + '/fixture.json', JSON.stringify({port, key, pid:process.pid}));
 });
 """)
     (stage / "codex-acp.cmd").write_text(f'@echo off\n"{sys.executable}" -u "{ROOT / "tests/acp_fixture.py"}"\n')
@@ -96,9 +98,10 @@ def launch(expected):
             return False
         text = status.read_text()
         if text.startswith(("Ready", "Error", "Disabled", "UpToDate")):
-            print(text)
             assert text.startswith(expected), text
-            return (PROFILE / "fixture.json").exists()
+            if (PROFILE / "fixture.json").exists():
+                print(text)
+                return True
         return False
     try:
         wait(ready, expected)
@@ -180,7 +183,11 @@ def run(server):
         if case == "tampered archive":
             with (FEED / ARCHIVE).open("r+b") as f:
                 f.write(b"bad!")
-        quit_app(launch("Error"))
+        proc = launch("Error")
+        reason = {"lower sequence": "Invalid release sequence", "bad signature": "signature verification failed",
+                  "tampered archive": "checksum mismatch"}[case]
+        assert reason in (PROFILE / "status").read_text()
+        quit_app(proc)
         installed("1.0.0", old, login, uninstaller)
 
     # Restore the exact signed archive. A different digest at this sequence is a replay.
@@ -202,6 +209,7 @@ def run(server):
     event, signature, expected, subscription = server.messages.get(timeout=10)
     assert signature == expected and sub == subscription and event["name"] == "turn.completed"
     assert event["data"]["turn_id"] == first["turn_id"]
+    print("Deferred quit: held turn finished and signed webhook delivered")
     assert proc.wait(30) == 0
     assert all(not child.is_running() for child in children)
     wait(lambda: value(UNINSTALL, "DisplayVersion") == "1.0.1", "supervised install")
@@ -213,6 +221,7 @@ def run(server):
     proc = launch("UpToDate")
     assert call("inspect_session", session_id=first["session_id"])["status"] == "completed"
     assert WORK.name in json.dumps(call("list_workspaces"))
+    print("Reopened with history, workspace, login, route and grant intact")
     quit_app(proc)
     print("Rollback after missing core health confirmation")
     build("1.0.2")
