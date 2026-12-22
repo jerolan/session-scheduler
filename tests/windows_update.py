@@ -338,7 +338,10 @@ def run(server):
     (PROFILE / "status").unlink()
     (PROFILE / "restart").touch()
     assert proc.wait(30) == 0
-    wait(lambda: (PROFILE / "fixture.json").exists(), "current app reopened after handoff failure", 30)
+    wait(lambda: (PROFILE / "fixture.json").exists() and (PROFILE / "fixture.json").stat().st_size,
+         "current app reopened after handoff failure", 30)
+    replacement = psutil.Process(json.loads((PROFILE / "fixture.json").read_text())["pid"]).parent()
+    assert replacement.pid != proc.pid and Path(replacement.exe()) == EXE
     installed("1.0.2", image, login, uninstaller)
     marker.rmdir()
     wait(lambda: (PROFILE / "status").exists() and (PROFILE / "status").read_text().startswith("Ready"),

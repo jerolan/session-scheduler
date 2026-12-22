@@ -271,9 +271,11 @@ fn request_quit(state: &mut State, reason: QuitReason, tx: &mut Tx) -> QuitRespo
     let Some(tray) = &mut state.tray else {
         return QuitResponse::Quit;
     };
-    #[cfg(any(windows, target_os = "macos"))]
-    if reason == QuitReason::SessionEnd { tray.session_end = true; }
-    if reason == QuitReason::SessionEnd { return QuitResponse::Quit; }
+    if reason == QuitReason::SessionEnd {
+        #[cfg(any(windows, target_os = "macos"))]
+        { tray.session_end = true; }
+        return QuitResponse::Quit;
+    }
     let Some(server) = state.server.as_mut() else {
         if tray.drain.is_none() { tray.remaining = Some(0); }
         return QuitResponse::Quit;
