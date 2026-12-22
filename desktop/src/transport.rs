@@ -45,7 +45,16 @@ pub struct Transport {
 
 impl Transport {
     pub fn new(directory: PathBuf, port: u16, guard: u16, key: String) -> Self {
-        let mut transport = Self {
+        let mut transport = Self::offline(directory, port, guard, key);
+        if let Some(policy)=fs::read(transport.directory.join("environment.json")).ok()
+            .and_then(|b|serde_json::from_slice::<Value>(&b).ok()) {
+            transport.restore(&policy);
+        }
+        transport
+    }
+
+    pub fn offline(directory: PathBuf, port: u16, guard: u16, key: String) -> Self {
+        Self {
             health: Default::default(),
             workspaces: workspaces::read(&directory.join("state")).unwrap_or_default(),
             phase:"local".into(),
@@ -69,12 +78,7 @@ impl Transport {
             probe_at: None,
             cleanup_retry: Instant::now(),
             cleanup_deadline: Instant::now(),
-        };
-        if let Some(policy)=fs::read(transport.directory.join("environment.json")).ok()
-            .and_then(|b|serde_json::from_slice::<Value>(&b).ok()) {
-            transport.restore(&policy);
         }
-        transport
     }
 
     fn apply_registry(&mut self, saved: std::io::Result<(Vec<Workspace>, workspaces::Change)>) -> Result<(), &'static str> {
@@ -996,3 +1000,16 @@ pub const LEVELS: [(&str,&str);5] = [
     ("read-only", "Read-only"), ("supervised", "Supervised"),
     ("auto-accept-edits", "Auto-accept edits"), ("auto", "Auto"), ("full-access", "Full access"),
 ];
+
+#[test]
+fn update_health_probe_keeps_the_saved_route_offline() {
+    let profile = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir_all(&profile).unwrap();
+    let route = r#"{"connection":{"mode":"https","resource":"https://scheduler.example/mcp","port":49211}}"#;
+    std::fs::write(profile.join("environment.json"), route).unwrap();
+    let offline = Transport::offline(profile.clone(), 0, 0, String::new());
+    assert_eq!(offline.mode, "");
+    assert_eq!(std::fs::read_to_string(profile.join("environment.json")).unwrap(), route);
+    drop(offline);
+    std::fs::remove_dir_all(profile).unwrap();
+}

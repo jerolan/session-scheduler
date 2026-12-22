@@ -24,7 +24,7 @@ pub fn run(spec: AppSpec<State>) {
         if std::env::var_os("RUNE_READY_DIR").is_none() { return; }
         let start = std::time::Instant::now();
         let Ok(_tray) = Tray::new(TraySpec::new(ID, "Session Scheduler", icon()), |_| {}) else { return };
-        let Ok(mut core) = Local::start() else { return };
+        let Ok(mut core) = Local::probe() else { return };
         if core.list().is_ok() && core.alive() {
             let receipt = rune::handoff::ReadyReceipt::new(std::process::id(), ID,
                 start.elapsed().as_millis() as u64, "5366c8c");
@@ -149,7 +149,9 @@ impl Indicator {
             None => "Servicio local no disponible",
         };
         if self.status != status {
-            let mut items = menu(status);
+            let items = menu(status);
+            #[cfg(windows)]
+            let mut items = items;
             #[cfg(windows)]
             if self.updates.is_none() {
                 items.insert(1, TrayItem::action("updates-off", "Actualizaciones desactivadas").enabled(false));
