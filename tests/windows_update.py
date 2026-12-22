@@ -123,7 +123,7 @@ def diagnostics(pid, version, message):
                            str(pid), f"Versión instalada: v{version}", message], timeout=45)
 
 
-def restart(proc, version):
+def restart(version):
     title = f"Reiniciar para actualizar a v{version}"
     assert title in menu(), menu()
     for name in ("fixture.json", "draining", "menu.json"):
@@ -274,7 +274,7 @@ def run(server):
     proc = launch("Ready")
     held = call("delegate", workspace=str(WORK), prompt="hold_turn", runtimeMode="supervised")
     wait(lambda: (WORK / "prompt-ready").exists(), "second delegated turn", 5)
-    restart(proc, "1.0.2")
+    restart("1.0.2")
     wait(lambda: (PROFILE / "draining").exists(), "restart deferred", 10)
     assert proc.poll() is None
     installed("1.0.1", new, login, uninstaller)
@@ -283,6 +283,7 @@ def run(server):
     assert queued["delivery"] == "queued"
     (WORK / "reconciliation-state").write_text("idle")
     server.acknowledge = threading.Event()
+    (PROFILE / "fixture.json").unlink()
     (WORK / "release-turn").touch()
     event, signature, expected, subscription = server.messages.get(timeout=10)
     assert signature == expected and sub == subscription and event["data"]["turn_id"] == held["turn_id"]
@@ -303,7 +304,8 @@ def run(server):
     core.rename(TARGET / "broken-core.exe")
     sign(key, "1.0.3", 4294967299)
     proc = launch("Ready")
-    restart(proc, "1.0.3")
+    (PROFILE / "fixture.json").unlink()
+    restart("1.0.3")
     assert proc.wait(30) == 0
     log = PROFILE / "updates/apply.log"
     wait(lambda: log.exists() and "rollback restored previous install" in log.read_text(), "rollback")
