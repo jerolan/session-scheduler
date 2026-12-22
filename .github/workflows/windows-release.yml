@@ -71,7 +71,7 @@ jobs:
           $app = Join-Path $root 'app'
           $process = Start-Process ./SessionSchedulerSetup.exe -ArgumentList '/S',"/D=$app" -Wait -PassThru
           if ($process.ExitCode) { throw 'Isolated NSIS installation failed' }
-          Move-Item $app ./installed
+          Copy-Item -Recurse -Force $app ./installed
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-release
