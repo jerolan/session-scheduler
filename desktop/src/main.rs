@@ -35,6 +35,7 @@ struct State {
     transport_wake: f64,
     login: Option<login::LoginSetting>,
     tray: Option<tray::Indicator>,
+    update: connections::UpdateStatus,
 }
 
 impl State {
@@ -48,9 +49,15 @@ impl State {
             transport_wake: 0.0,
             login: None,
             tray: None,
+            update: Default::default(),
         };
         state.refresh();
         state
+    }
+
+    fn connection_banner(&self, transport: &Transport) -> Option<El> {
+        if self.pane != Pane::Connection { return None; }
+        connections::banner(&transport.health)
     }
 
     fn refresh(&mut self) {
@@ -77,7 +84,8 @@ impl State {
     fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         let changed = self.poll_service(now, tx);
         if let Some(tray) = &mut self.tray {
-            tray.sync(self.server.as_mut(), tx);
+            let updated = tray.sync(self.server.as_mut(), &mut self.update, tx);
+            return changed || (updated && self.pane == Pane::Diagnostics);
         }
         changed
     }
@@ -267,9 +275,8 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         .gap(12.0)
         .fill(k.c.surface_raised)
         .child(heading);
-    if state.pane == Pane::Connection
-        && let Some(server) = &state.server
-        && let Some(banner) = connections::banner(&server.transport.health)
+    if let Some(server) = &state.server
+        && let Some(banner) = state.connection_banner(&server.transport)
     {
         panel = panel.child(banner);
     }
