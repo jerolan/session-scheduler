@@ -13,37 +13,42 @@ struct Fixture {
     key: Ed25519Keypair,
     feed: SignedFeed,
     cache: ManifestCache,
+    mac: bool,
 }
 
 impl Fixture {
     fn new() -> Self {
         let key = generate_keypair().unwrap();
-        Self { feed: SignedFeed::new(key.public_key), key, cache: ManifestCache::new() }
+        Self { mac: false, feed: SignedFeed::new(key.public_key), key, cache: ManifestCache::new() }
+    }
+
+    fn target(&self) -> &'static str {
+        if self.mac { "macos-arm64" } else { "windows-x86_64" }
     }
 
     fn signed(&self, sequence: u64) -> serde_json::Value {
         let key = &self.key;
-        let url = "https://github.com/jerolan/session-scheduler/releases/download/v1.0.1/windows-x86_64.tar.zst";
+        let url = if self.mac { "https://github.com/jerolan/session-scheduler/releases/download/v1.0.1/macos-arm64.zip" } else { "https://github.com/jerolan/session-scheduler/releases/download/v1.0.1/windows-x86_64.tar.zst" };
         let checksum = sha256_checksum(b"archive");
         let body = build_and_sign_manifest(&ManifestBuildInput {
             app: "session-scheduler".into(), artifact: "desktop".into(), channel: "stable".into(),
             version: "1.0.1".into(), sequence, rollout_percent: 100, required: false, notes: None,
-            targets: vec![TargetArtifactInput {target_key: "windows-x86_64".into(), size: 7, checksum, patches: vec![], url: url.into()}],
+            targets: vec![TargetArtifactInput {target_key: self.target().into(), size: 7, checksum, patches: vec![], url: url.into()}],
         }, Some(key.secret_key())).unwrap();
         let mut doc: serde_json::Value = serde_json::from_str(&body).unwrap();
         let mut msg = b"session-scheduler-url-v1\0".to_vec();
-        msg.extend(target_signing_message(TargetSigningMeta {app:"session-scheduler", artifact:"desktop", channel:"stable", version:"1.0.1", sequence, target_key:"windows-x86_64", size:7, checksum}).unwrap());
+        msg.extend(target_signing_message(TargetSigningMeta {app:"session-scheduler", artifact:"desktop", channel:"stable", version:"1.0.1", sequence, target_key:self.target(), size:7, checksum}).unwrap());
         msg.extend(url.as_bytes());
-        doc["release"]["targets"]["windows-x86_64"]["url_signature"] = rune_update::trust::sign_message(key.secret_key(), &msg).into();
+        doc["release"]["targets"][self.target()]["url_signature"] = rune_update::trust::sign_message(key.secret_key(), &msg).into();
         doc
     }
 
     fn check(&self, reply: Reply) -> Result<FeedOutcome, UpdateError> {
         self.feed.check(&CheckCtx {
             transport: &reply, current_version: "1.0.0", installed_sha256: None,
-            platform: TargetPlatform { os: TargetOs::Windows, arch: TargetArch::X86_64, install: InstallKind::WindowsBundle },
+            platform: if self.mac { TargetPlatform { os: TargetOs::Macos, arch: TargetArch::Aarch64, install: InstallKind::MacosApp } } else { TargetPlatform { os: TargetOs::Windows, arch: TargetArch::X86_64, install: InstallKind::WindowsBundle } },
             build_channel: BuildChannel::Stable, feed_channel: "stable", rollout_bucket: 0,
-            preferred_targets: &["windows-x86_64"], cache: Some(&self.cache),
+            preferred_targets: &[self.target()], cache: Some(&self.cache),
         })
     }
 }
@@ -79,4 +84,18 @@ fn rejects_inconsistent_sequences_and_modified_target_metadata() {
         assert!(check(bad).is_err(), "{field}");
     }
     assert!(matches!(check(good).unwrap(), FeedOutcome::Available(_)));
+}
+
+#[test]
+fn apple_silicon_requires_both_signatures_on_the_zip() {
+    let fixture = Fixture { mac: true, ..Fixture::new() };
+    let good = fixture.signed(4294967297);
+    let check = |doc: &serde_json::Value| fixture.check(Reply(200, doc.to_string()));
+    assert!(matches!(check(&good).unwrap(), FeedOutcome::Available(_)));
+    for field in ["signature", "url_signature", "sha256", "size", "url"] {
+        let mut bad = good.clone();
+        bad["release"]["targets"][fixture.target()][field] = "invalid".into();
+        assert!(check(&bad).is_err(), "{field}");
+    }
+    assert!(check(&fixture.signed(4294967296)).is_err());
 }

@@ -90,7 +90,7 @@ impl Local {
         Self::launch(false)
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn probe() -> Result<Self, &'static str> {
         Self::launch(true)
     }

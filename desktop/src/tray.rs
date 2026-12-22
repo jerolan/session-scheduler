@@ -18,16 +18,21 @@ pub fn run(spec: AppSpec<State>) {
         if login::startup_login(arg).is_err() { std::process::exit(1); }
         return;
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if arg == Some(crate::updates::PROBE) && !crate::updates::restart_requested() {
         // A rollback relaunch has no ready directory. Stay closed in both cases.
-        if std::env::var_os("RUNE_READY_DIR").is_none() { return; }
+        if !crate::updates::verifying() { return; }
+        #[cfg(windows)]
         let start = std::time::Instant::now();
         let Ok(_tray) = Tray::new(TraySpec::new(ID, "Session Scheduler", icon()), |_| {}) else { return };
         let Ok(mut core) = Local::probe() else { return };
         if core.list().is_ok() && core.alive() {
+            #[cfg(target_os = "macos")]
+            rune::handoff::signal_ready();
+            #[cfg(windows)]
             let receipt = rune::handoff::ReadyReceipt::new(std::process::id(), ID,
                 start.elapsed().as_millis() as u64, "5366c8c");
+            #[cfg(windows)]
             let _ = receipt.write_from_env();
         }
         return;
@@ -40,7 +45,7 @@ fn run_primary(id: &str, start: impl FnOnce()) {
     if rune::single_instance(id) { start(); }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn install_after_exit(remaining: Option<usize>, session_end: bool) -> bool {
     !session_end && remaining == Some(0)
 }
@@ -48,10 +53,10 @@ fn install_after_exit(remaining: Option<usize>, session_end: bool) -> bool {
 fn run_desktop(spec: AppSpec<State>, arg: Option<&str>) {
     // A visible window or Rune's first frame is enough for the supervisor.
     // Check the real, resumed core before either can signal readiness.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let resumed = if arg == Some(crate::updates::PROBE) {
         let mut state = State::open();
-        if std::env::var_os("RUNE_READY_DIR").is_some()
+        if crate::updates::verifying()
             && (state.rows.is_err() || !state.server.as_mut().is_some_and(Local::alive)) {
             return;
         }
@@ -59,7 +64,7 @@ fn run_desktop(spec: AppSpec<State>, arg: Option<&str>) {
     } else { None };
     let app = App::new(spec).on_quit(|state, _| {
         state.server = None; // Local::drop joins both children before the helper starts.
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if let Some(tray) = &mut state.tray
             && install_after_exit(tray.remaining, tray.session_end)
             && let Some(updates) = &mut tray.updates {
@@ -81,7 +86,7 @@ fn run_desktop(spec: AppSpec<State>, arg: Option<&str>) {
             });
         }
         TrayEvent::Menu(id) if id == "open" => handle.open(),
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         TrayEvent::Menu(id) if id == "restart" => handle.update(|state, tx| {
             if let Some(tray) = &mut state.tray { tray.request_restart(tx); }
         }),
@@ -108,20 +113,20 @@ fn run_desktop(spec: AppSpec<State>, arg: Option<&str>) {
         }
     };
     app.init(move || {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let mut state = resumed.unwrap_or_else(State::open);
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let mut state = State::open();
         state.login = Some(login::LoginSetting::new(settings_handle));
         state.tray = tray.ok().map(|tray| Indicator { tray, status, drain: None, remaining: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             session_end: false,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             restart: false,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             offered: false,
-            #[cfg(windows)]
-            updates: crate::updates::WindowsUpdates::start(),
+            #[cfg(any(windows, target_os = "macos"))]
+            updates: crate::updates::DesktopUpdates::start(),
         });
         state
     }).run();
@@ -132,18 +137,18 @@ pub struct Indicator {
     status: &'static str,
     drain: Option<Progress>,
     remaining: Option<usize>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     session_end: bool,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     restart: bool,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     offered: bool,
-    #[cfg(windows)]
-    pub updates: Option<crate::updates::WindowsUpdates>,
+    #[cfg(any(windows, target_os = "macos"))]
+    pub updates: Option<crate::updates::DesktopUpdates>,
 }
 
 impl Indicator {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn request_restart(&mut self, tx: &mut Tx) {
         if self.offered && self.drain.is_none() {
             self.restart = true;
@@ -152,9 +157,9 @@ impl Indicator {
     }
 
     pub fn sync(&mut self, server: Option<&mut Local>, _update: &mut crate::connections::UpdateStatus, tx: &mut Tx) -> bool {
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let changed = false;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let changed = if let Some(updates) = &mut self.updates {
             updates.poll();
             let status = updates.status();
@@ -196,13 +201,13 @@ impl Indicator {
             None => "Servicio local no disponible",
         };
         if self.status != status || changed {
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "macos")))]
             let items = menu(status);
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             let items = if self.offered || _update.view == rune_update::machine::View::Disabled {
                 update_menu(status, &_update.view)
             } else { menu(status) };
-            #[cfg(all(windows, debug_assertions, feature="update-fixture"))]
+            #[cfg(all(any(windows, target_os = "macos"), debug_assertions, feature="update-fixture"))]
             if let Ok(profile) = crate::local::profile() {
                 let labels: Vec<_> = items.iter().filter_map(|item| match item {
                     TrayItem::Action { label, .. } => Some(label),
@@ -254,7 +259,7 @@ fn request_quit(state: &mut State, reason: QuitReason, tx: &mut Tx) -> QuitRespo
     let (Some(tray), Some(server)) = (&mut state.tray, &mut state.server) else {
         return QuitResponse::Quit;
     };
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if reason == QuitReason::SessionEnd { tray.session_end = true; }
     if reason != QuitReason::SessionEnd && tray.drain.is_none() {
         tray.remaining = server.pause_for_exit();
@@ -262,7 +267,7 @@ fn request_quit(state: &mut State, reason: QuitReason, tx: &mut Tx) -> QuitRespo
     let response = quit_response(reason, tray.remaining);
     if response == QuitResponse::Defer && tray.drain.is_none() {
         tray.drain = Some(server.drain());
-        #[cfg(all(windows, debug_assertions, feature="update-fixture"))]
+        #[cfg(all(any(windows, target_os = "macos"), debug_assertions, feature="update-fixture"))]
         let _ = std::fs::write(crate::local::profile().unwrap().join("draining"), "");
         tray.tray.set_menu(exit_menu(tray.remaining));
         tx.close_window();
@@ -380,7 +385,7 @@ fn restart_offer_tracks_verified_version() {
     }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn update_menu(status: &str, view: &rune_update::machine::View) -> Vec<TrayItem> {
     use rune_update::machine::View;
     let mut items = menu(status);

@@ -1,24 +1,35 @@
 use super::SignedFeed;
 use rune_update::{
     config::UpdaterConfig, machine::View, service::UpdaterService, store::FileUpdateStore,
-    windows::{WindowsOptions, WindowsPlatform, supervisor::SupervisorConfig},
 };
-use std::{env, fs, path::{Path, PathBuf}, sync::{Arc, OnceLock}, time::{Duration, SystemTime}};
+#[cfg(windows)]
+use rune_update::windows::{WindowsOptions, WindowsPlatform as NativePlatform, supervisor::SupervisorConfig};
+#[cfg(target_os = "macos")]
+use rune_update::{
+    macos::{MacPlatform as NativePlatform, MacUpdateConfig}, engine::UpdateEngine, hooks::DefaultHooks,
+    platform::Platform,
+};
+#[cfg(windows)]
+use std::path::{Path, PathBuf};
+use std::{env, fs, sync::{Arc, OnceLock}, time::{Duration, SystemTime}};
 
 pub const PROBE: &str = "--verify-update";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-pub struct WindowsUpdates {
+pub struct DesktopUpdates {
     pub service: UpdaterService,
     last_check: Option<SystemTime>,
+    #[cfg(windows)]
     restart_id: String,
-    platform: Arc<OnceLock<Arc<WindowsPlatform>>>,
+    platform: Arc<OnceLock<Arc<NativePlatform>>>,
 }
 
+#[cfg(windows)]
 fn install_dir() -> Option<PathBuf> {
     Some(PathBuf::from(env::var_os("LOCALAPPDATA")?).join("Programs/SessionSchedulerConnections"))
 }
 
+#[cfg(windows)]
 fn refresh_version(root: &Path) -> Result<bool, String> {
     use std::os::windows::process::CommandExt;
     if install_dir().as_deref() != Some(root) { return Ok(false); }
@@ -30,6 +41,7 @@ fn refresh_version(root: &Path) -> Result<bool, String> {
     Ok(status.success())
 }
 
+#[cfg(windows)]
 pub fn run_helper() {
     rune_update::windows::run_if_asked_with(|| SupervisorConfig {
         on_post_publish_refresh: Some(Arc::new(refresh_version)),
@@ -40,6 +52,7 @@ pub fn run_helper() {
 
 // Rune fixes relaunch_args at platform creation and reuses them on rollback.
 // Scope the user's restart choice to this handoff, including the restored build.
+#[cfg(windows)]
 pub fn restart_requested() -> bool {
     let Some(id) = env::args_os().nth(2) else { return false };
     crate::local::profile().ok()
@@ -47,7 +60,34 @@ pub fn restart_requested() -> bool {
         .is_some_and(|saved| id == std::ffi::OsStr::new(&saved))
 }
 
-impl WindowsUpdates {
+#[cfg(target_os = "macos")]
+pub fn run_helper() {
+    use rune_update::{apply::parse_macos_apply_argv, macos::{run_supervisor, SupervisorOptions}};
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--stage-warm") { std::process::exit(0); }
+    if args.first().is_some_and(|a| a == "--apply-update") {
+        let Some(mut apply) = parse_macos_apply_argv(&args) else { std::process::exit(2) };
+        // Rune forwards the old argv (including --login) to both N+1 and rollback.
+        // Bind the explicit restart to this unique ready directory instead.
+        let restart = fs::read(apply.updates.join("restart-update")).ok()
+            .is_some_and(|id| id == apply.ready_dir.as_os_str().as_encoded_bytes());
+        apply.rest = vec![PROBE.into()];
+        if restart { apply.rest.push("restart".into()); }
+        std::process::exit(run_supervisor(&apply, &SupervisorOptions::default(), crate::local::profile().ok()));
+    }
+    rune::handoff::enter_if_not_yet();
+}
+
+#[cfg(target_os = "macos")]
+pub fn restart_requested() -> bool {
+    env::args_os().nth(2).is_some_and(|arg| arg == "restart")
+}
+
+pub fn verifying() -> bool {
+    env::var_os(if cfg!(windows) { "RUNE_READY_DIR" } else { "RUNE_UPDATE_READY_FD" }).is_some()
+}
+
+impl DesktopUpdates {
     pub fn start() -> Option<Self> {
         let key = env!("SCHEDULER_PUBLIC_KEY");
         if key.is_empty() { return None; }
@@ -56,13 +96,21 @@ impl WindowsUpdates {
             *byte = u8::from_str_radix(&key[2*i..2*i+2], 16).ok()?;
         }
         let exe = env::current_exe().ok()?;
+        #[cfg(windows)]
         let root = install_dir()?;
+        #[cfg(windows)]
         if exe != root.join("scheduler-desktop.exe") || !root.join("Uninstall.exe").is_file() { return None; }
         let profile = crate::local::profile().ok()?;
         let feed = SignedFeed::new(bytes);
         let mut config = UpdaterConfig::new("Session Scheduler", VERSION)
             .with_trust(feed.trust.clone()).with_updates_dir(profile.join("updates"));
-        config.bundle_id = crate::tray::ID.into();
+        #[cfg(windows)]
+        { config.bundle_id = crate::tray::ID.into(); }
+        #[cfg(target_os = "macos")]
+        {
+            config.bundle_id = "com.jerolan.session-scheduler".into();
+            config.extra_warm_binaries = vec!["Contents/MacOS/node".into()];
+        }
         config.initial_delay = Duration::ZERO;
         config.check_interval = Duration::from_secs(3600);
         config.install_on_quit = true;
@@ -71,9 +119,12 @@ impl WindowsUpdates {
         let slot = platform.clone();
         let settings = config.clone();
         let worker_store = store.clone();
+        #[cfg(windows)]
         let restart_id = uuid::Uuid::new_v4().to_string();
+        #[cfg(windows)]
         let handoff = restart_id.clone();
         let service = UpdaterService::start(&config, Box::new(move || {
+            #[cfg(windows)]
             let opts = WindowsOptions {
                 preferred_targets: vec!["windows-x86_64".into()],
                 relaunch_args: Some(vec![PROBE.into(), handoff.into()]), ..Default::default()
@@ -82,12 +133,22 @@ impl WindowsUpdates {
             let transport = rune_update::transport::UreqTransport::new();
             #[cfg(all(debug_assertions, feature="update-fixture"))]
             let transport = fixture::LocalFeed;
-            let windows = WindowsPlatform::build(&exe, settings, Arc::new(feed), Arc::new(transport),
+            #[cfg(windows)]
+            let native = NativePlatform::build(&exe, settings, Arc::new(feed), Arc::new(transport),
                 Some(worker_store), None, opts)?;
-            slot.set(windows.clone()).ok()?;
-            Some(windows)
+            #[cfg(target_os = "macos")]
+            let native = {
+                let opts = MacUpdateConfig {
+                    preferred_targets: vec!["macos-arm64".into()], require_gatekeeper: Some(false),
+                    ..Default::default()
+                };
+                let engine = UpdateEngine::new(settings.clone(), Arc::new(feed), Arc::new(transport), worker_store);
+                Arc::new(NativePlatform::with_engine(&exe, settings, opts, Arc::new(engine), Arc::new(DefaultHooks))?)
+            };
+            slot.set(native.clone()).ok()?;
+            Some(native)
         }), Some(store), None, None, None);
-        Some(Self { service, platform, restart_id, last_check: None })
+        Some(Self { service, platform, #[cfg(windows)] restart_id, last_check: None })
     }
 
     pub fn poll(&mut self) {
@@ -110,8 +171,27 @@ impl WindowsUpdates {
         if !self.service.installs_on_quit() { return; }
         let Some(platform) = self.platform.get() else { return };
         let View::Ready(version) = &self.service.snapshot().state else { return };
-        let fail = |message: &str| rune_update::windows::receipt::record_apply_failure(
+        #[cfg(target_os = "macos")]
+        use rune_update::macos::receipt;
+        #[cfg(windows)]
+        use rune_update::windows::receipt;
+        let fail = |message: &str| receipt::record_apply_failure(
             platform.updates_dir(), version, message);
+        #[cfg(target_os = "macos")]
+        {
+            if restart {
+                let args = match platform.build_handoff_args(true, std::process::id()) {
+                    Ok(args) => args,
+                    Err(error) => return fail(&error),
+                };
+                if let Err(error) = fs::write(args.updates.join("restart-update"), args.ready_dir.as_os_str().as_encoded_bytes()) {
+                    return fail(&format!("Could not record restart request: {error}"));
+                }
+            }
+            if let Err(error) = platform.install() { fail(&error); }
+        }
+        #[cfg(windows)]
+        {
         let Some(stage) = platform.staged_dir() else {
             return fail("Missing staged update");
         };
@@ -129,6 +209,7 @@ impl WindowsUpdates {
         if let Err(error) = platform.hand_off_child(true) {
             fail(&error);
         }
+        }
     }
 }
 
@@ -140,7 +221,7 @@ pub mod fixture {
     impl Transport for LocalFeed {
         fn get(&self, request: &HttpRequest) -> Result<HttpResponse, TransportError> {
             let name = match request.url.rsplit('/').next() {
-                Some(name @ ("latest.json" | "windows-x86_64.tar.zst")) => name,
+                Some(name @ ("latest.json" | "windows-x86_64.tar.zst" | "macos-arm64.zip")) => name,
                 _ => return Err(TransportError::Policy("Unexpected fixture URL".into())),
             };
             let path = PathBuf::from(std::env::var_os("UPDATE_FIXTURE").unwrap()).join(name);
