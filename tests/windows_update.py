@@ -140,6 +140,8 @@ def run(server):
     callback = f"http://127.0.0.1:{server.server_port}/callback"
     os.environ.update(SCHEDULER_DESKTOP_PROFILE=str(PROFILE), UPDATE_FIXTURE=str(FEED), FIXTURE_CALLBACK=callback)
     register(PROFILE / "state", WORK)
+    for path in (PROFILE / "state", PROFILE / "state/workspaces.json"):
+        subprocess.check_call(["powershell.exe", "-NoProfile", "-File", "tests/private_registry.ps1", path])
     route = dict(mode="https", port=49211, generation="a"*32, resource="https://scheduler.example/mcp")
     grant = dict(generation=route["generation"], grant="b"*64, runtimeModeCeiling="supervised")
     (PROFILE / "environment.json").write_text(json.dumps(dict(connection=route)))
@@ -172,17 +174,9 @@ def run(server):
         quit_app(launch("Error"))
         installed("1.0.0", old, login, uninstaller)
 
-    print("Rollback after missing core health confirmation")
+    # Restore the exact signed archive. A different digest at this sequence is a replay.
+    shutil.copy(TARGET / ARCHIVE, FEED)
     core = TARGET / "package/session-scheduler.exe"
-    core.rename(TARGET / "broken-core.exe")
-    sign(key, "1.0.1", 4294967297)
-    quit_app(launch("Ready"))
-    log = PROFILE / "updates/apply.log"
-    wait(lambda: log.exists() and "rollback restored previous install" in log.read_text(), "rollback")
-    installed("1.0.0", old, login, uninstaller)
-    # Quarantine and the monotonic floor forbid reissuing a different digest at 1.0.1.
-    build("1.0.2")
-    sign(key, "1.0.2", 4294967298)
     proc = launch("Ready")
     children = psutil.Process(proc.pid).children()
     assert {"node.exe", "session-scheduler.exe"} <= {p.name() for p in children}
@@ -201,15 +195,24 @@ def run(server):
     assert event["data"]["turn_id"] == first["turn_id"]
     assert proc.wait(30) == 0
     assert all(not child.is_running() for child in children)
-    wait(lambda: value(UNINSTALL, "DisplayVersion") == "1.0.2", "supervised install")
-    installed("1.0.2", (TARGET / "package/scheduler-desktop.exe").read_bytes(), login, uninstaller)
+    wait(lambda: value(UNINSTALL, "DisplayVersion") == "1.0.1", "supervised install")
+    installed("1.0.1", (TARGET / "package/scheduler-desktop.exe").read_bytes(), login, uninstaller)
     assert (APP / "session-scheduler.exe").read_bytes() == core.read_bytes()
     assert json.loads((PROFILE / "environment.json").read_text())["connection"] == route
     assert json.loads((PROFILE / "oauth-grant.json").read_text()) == grant
+    wait(lambda: not any(p.info["exe"] == str(EXE) for p in psutil.process_iter(["exe"])), "health check exit")
     proc = launch("UpToDate")
     assert call("inspect_session", session_id=first["session_id"])["status"] == "completed"
     assert WORK.name in json.dumps(call("list_workspaces"))
     quit_app(proc)
+    print("Rollback after missing core health confirmation")
+    build("1.0.2")
+    core.rename(TARGET / "broken-core.exe")
+    sign(key, "1.0.2", 4294967298)
+    quit_app(launch("Ready"))
+    log = PROFILE / "updates/apply.log"
+    wait(lambda: log.exists() and "rollback restored previous install" in log.read_text(), "rollback")
+    installed("1.0.1", new, login, uninstaller)
     subprocess.check_call([APP / "Uninstall.exe", "/S"], timeout=60)
     wait(lambda: not APP.exists(), "uninstall")
     assert not value(RUN, ID) and not value(UNINSTALL, "DisplayVersion")
