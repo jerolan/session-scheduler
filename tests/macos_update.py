@@ -30,9 +30,9 @@ def build(patch):
     subprocess.check_call(['sh', 'packaging/macos.sh', 'fixture', 'archive' if patch else 'package'])
     if not patch:
         return
-    if patch == 3:
+    if patch in (3, 5):
         # The helper still runs. A validly sealed replacement fails its real core probe.
-        dest = TARGET / 'broken'
+        dest = TARGET / f'broken-{patch}'
         subprocess.check_call(['ditto', '-x', '-k', ARCHIVE, dest])
         bundle = dest / APP.name
         (bundle / 'Contents/MacOS/session-scheduler').unlink()
@@ -111,7 +111,9 @@ def run():
     installed('1.0.0', saved, fingerprint)
     with ARCHIVE.open('r+b') as stream:
         stream.write(original)
-    for patch, action in [(1, 'quit'), (2, 'restart'), (3, 'quit')]:
+    for patch, action in [(1, 'quit'), (2, 'restart'), (3, 'quit'), (4, 'quit'), (5, 'restart')]:
+        if patch >= 4:
+            os.environ['RUNE_UPDATE_LAUNCH'] = 'nsworkspace'
         if patch > 1:
             build(patch)
         version = f'1.0.{patch}'
@@ -133,10 +135,16 @@ def run():
         result = json.loads(TIMING.read_text())
         print(result)
         assert result['version'] == version and result['swapped_via']
-        assert result['ok'] == (patch != 3)
-        installed('1.0.2' if patch == 3 else version, saved, fingerprint)
+        assert result['ok'] == (patch not in (3, 5))
+        if patch == 4:
+            assert result['launched_via'] == 'nsworkspace_fallback'
+        installed({3: '1.0.2', 5: '1.0.4'}.get(patch, version), saved, fingerprint)
         if action == 'restart':
-            wait(lambda: 'UpToDate' in (PROFILE / 'status').read_text(), 'running replacement')
+            if patch == 5:
+                wait(lambda: subprocess.call(['pgrep', '-fx', re.escape(str(EXE)) + '.*'],
+                                             stdout=subprocess.DEVNULL) == 0, 'restored app running')
+            else:
+                wait(lambda: 'UpToDate' in (PROFILE / 'status').read_text(), 'running replacement')
             (PROFILE / 'quit').touch()
         wait(lambda: subprocess.run(['pgrep', '-fx', re.escape(str(EXE)) + '.*'], stdout=subprocess.DEVNULL).returncode == 1,
              'closed after exit')
