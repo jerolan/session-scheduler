@@ -28,13 +28,16 @@ fn windows_release_round_trip() {
         fs::create_dir_all(stage.join(name).parent().unwrap()).unwrap();
         fs::write(stage.join(name), name).unwrap();
     }
-    fs::write(dir.join("macos-arm64.zip"), b"mac archive").unwrap();
     let key = generate_keypair().unwrap();
     let seed = key.secret_key_base64();
-    let output = Command::new(env!("CARGO_BIN_EXE_scheduler-release"))
+    let sign = || Command::new(env!("CARGO_BIN_EXE_scheduler-release"))
         .current_dir(&dir).args(["owner/repo", "1.2.3", "12"])
         .env("RUNE_SIGNING_SEED", seed.as_str())
         .env("RUNE_PUBLIC_KEY", key.public_key_hex()).output().unwrap();
+    assert!(!sign().status.success());
+    assert!(!dir.join("latest.json").exists());
+    fs::write(dir.join("macos-arm64.zip"), b"mac archive").unwrap();
+    let output = sign();
     for stream in [&output.stdout, &output.stderr] {
         assert!(!String::from_utf8_lossy(stream).contains(seed.as_str()));
     }
@@ -62,7 +65,11 @@ fn windows_release_round_trip() {
             .with_expected_identity("session-scheduler", "desktop", "stable");
         let ctx = CheckCtx {
             transport: &Offline, current_version: "1.0.0", installed_sha256: None,
-            platform: TargetPlatform { os: TargetOs::Windows, arch: TargetArch::X86_64, install: InstallKind::WindowsBundle },
+            platform: if preferred_targets.is_empty() {
+                TargetPlatform { os: TargetOs::Windows, arch: TargetArch::X86_64, install: InstallKind::WindowsBundle }
+            } else {
+                TargetPlatform { os: TargetOs::Macos, arch: TargetArch::Aarch64, install: InstallKind::MacosApp }
+            },
             build_channel: BuildChannel::Stable, feed_channel: "stable", rollout_bucket: 0,
             preferred_targets, cache: None,
         };

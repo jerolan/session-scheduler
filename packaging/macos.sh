@@ -15,6 +15,8 @@ case ${1:-release} in
     *) exit 2 ;;
 esac
 work=$(mktemp -d)
+# npm treats a symlinked --prefix (/var → /private/var) as a linked dependency.
+work=$(cd "$work" && pwd -P)
 trap 'rm -rf "$work"' EXIT
 root="$work/root"
 app="$root/Session Scheduler.app"
