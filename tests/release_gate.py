@@ -4,6 +4,28 @@ import unittest
 
 
 class ReleaseGate(unittest.TestCase):
+    def test_only_a_complete_draft_is_ready(self):
+        import tempfile
+        import hashlib
+        from pathlib import Path
+        cmd = ['python3', str(Path('packaging/check_draft.py').resolve())]
+        with tempfile.TemporaryDirectory() as root:
+            assets = []
+            for name in ('SessionSchedulerSetup.exe', 'windows-x86_64.tar.zst', 'latest.json'):
+                data = name.encode()
+                (Path(root) / name).write_bytes(data)
+                assets.append(dict(name=name, state='uploaded', size=len(data),
+                                   digest='sha256:' + hashlib.sha256(data).hexdigest()))
+
+            def ready(items):
+                return subprocess.run(cmd, cwd=root, input=json.dumps(items), text=True, capture_output=True).returncode == 0
+
+            self.assertTrue(ready(assets))
+            self.assertFalse(ready(assets[:-1]))
+            self.assertFalse(ready([dict(assets[0], state='starter'), *assets[1:]]))
+            self.assertFalse(ready([dict(assets[0], size=1), *assets[1:]]))
+            self.assertFalse(ready([dict(assets[0], digest='sha256:' + '00' * 32), *assets[1:]]))
+
     def test_root_version_generates_desktop_and_cargo_lock_versions(self):
         import shutil
         import tempfile

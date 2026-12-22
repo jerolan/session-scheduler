@@ -1,0 +1,87 @@
+name: Windows release
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+# Serialize the history check and publication, including reruns of older tags.
+concurrency:
+  group: scheduler-stable-release
+  cancel-in-progress: false
+
+permissions: {}
+
+env:
+  RELEASE_REPO: ${{ github.repository }}
+  RUSTUP_TOOLCHAIN: 1.99.1-x86_64-pc-windows-msvc
+
+jobs:
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    environment: windows-release
+    permissions:
+      contents: write
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Reject mismatched, repeated or older tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp "repos/$RELEASE_REPO/releases?per_page=100" > releases.json
+          sequence=$(python packaging/release_gate.py "$GITHUB_REF_NAME" < releases.json)
+          echo "SEQUENCE=$sequence" >> "$GITHUB_ENV"
+          echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.22.0
+          architecture: x64
+          package-manager-cache: false
+      - name: Build and test installer and release tool
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
+          choco install nsis --version=3.11 -y --no-progress
+          $env:Path = "${env:ProgramFiles(x86)}\NSIS;$env:Path"
+          ./packaging/windows.ps1
+          cargo test --locked --release --manifest-path packaging/release/Cargo.toml
+          cargo build --locked --release --manifest-path packaging/release/Cargo.toml
+      - name: Sign the staged Windows release
+        working-directory: target
+        shell: pwsh
+        env:
+          RUNE_SIGNING_SEED: ${{ secrets.RUNE_SIGNING_SEED }}
+        run: |
+          $env:RUNE_PUBLIC_KEY = (Get-Content -Raw ../packaging/update-public-key.hex).Trim()
+          ../packaging/release/target/release/scheduler-release.exe $env:RELEASE_REPO $env:VERSION $env:SEQUENCE
+      - name: Compare unpacked archive with an isolated NSIS installation
+        working-directory: target
+        shell: pwsh
+        run: |
+          $root = Join-Path ([IO.Path]::GetTempPath()) ("scheduler-install-" + [guid]::NewGuid())
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $app = Join-Path $root 'app'
+          $process = Start-Process ./SessionSchedulerSetup.exe -ArgumentList '/S',"/D=$app" -Wait -PassThru
+          if ($process.ExitCode) { throw 'Isolated NSIS installation failed' }
+          ../packaging/release/target/release/scheduler-release.exe --check $app
+      - name: Publish complete release
+        working-directory: target
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "$GITHUB_REF_NAME" --repo "$RELEASE_REPO" --verify-tag --draft \
+            --title "Session Scheduler $VERSION" --notes "Session Scheduler $VERSION for Windows x64"
+          gh release upload "$GITHUB_REF_NAME" --repo "$RELEASE_REPO" \
+            SessionSchedulerSetup.exe windows-x86_64.tar.zst latest.json
+          id=$(gh release view "$GITHUB_REF_NAME" --repo "$RELEASE_REPO" --json databaseId --jq .databaseId)
+          gh api "repos/$RELEASE_REPO/releases/$id/assets" | python ../packaging/check_draft.py
+          gh release edit "$GITHUB_REF_NAME" --repo "$RELEASE_REPO" --draft=false --latest
