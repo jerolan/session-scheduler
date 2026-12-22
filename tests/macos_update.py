@@ -113,7 +113,7 @@ def run():
         stream.write(original)
     for patch, action in [(1, 'quit'), (2, 'restart'), (3, 'quit'), (4, 'quit'), (5, 'restart')]:
         if patch >= 4:
-            os.environ['RUNE_UPDATE_LAUNCH'] = 'nsworkspace'
+            os.environ['UPDATE_FIXTURE_FAIL_DIRECT'] = 'nsworkspace'
         if patch > 1:
             build(patch)
         version = f'1.0.{patch}'

@@ -76,6 +76,11 @@ pub fn run_helper() {
         if restart { apply.rest.push("restart".into()); }
         std::process::exit(run_supervisor(&apply, &SupervisorOptions::default(), crate::local::profile().ok()));
     }
+    #[cfg(all(debug_assertions, feature="update-fixture"))]
+    if env::var_os("UPDATE_FIXTURE_FAIL_DIRECT").is_some() && env::var_os("RUNE_UPDATE_READY_FD").is_some() {
+        // Fail before M so Rune exercises the survival-checked NSWorkspace fallback.
+        std::process::exit(1);
+    }
     rune::handoff::enter_if_not_yet();
 }
 
