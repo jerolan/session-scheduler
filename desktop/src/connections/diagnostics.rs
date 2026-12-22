@@ -112,11 +112,12 @@ pub struct UpdateStatus {
     pub view: View,
     pub checked: Option<std::time::SystemTime>,
     pub failure: Option<FailedApply>,
+    pub refresh_error: Option<String>,
 }
 
 impl Default for UpdateStatus {
     fn default() -> Self {
-        Self { view: View::Disabled, checked: None, failure: None }
+        Self { view: View::Disabled, checked: None, failure: None, refresh_error: None }
     }
 }
 
@@ -144,6 +145,9 @@ impl UpdateStatus {
         // Rune suppresses a crashed version on the next scheduled check.
         if self.failure.is_none() || !matches!(self.view, View::UpToDate) {
             lines.push(line(status));
+        }
+        if let Some(reason) = &self.refresh_error && matches!(self.view, View::Ready(_)) {
+            lines.push(line(failure_message(reason)));
         }
         if let Some(failure) = &self.failure {
             let version = &failure.version;

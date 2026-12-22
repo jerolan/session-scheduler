@@ -94,6 +94,11 @@ impl State {
         const TRANSPORT_WAKE: WakeKey = WakeKey::new(1);
         let Some(server) = self.server.as_mut().filter(|server| self.tray.is_some() || self.pane != Pane::Sessions || !server.transport.mode.is_empty())
         else {
+            // Update checks and tray commands must still run if the core never started.
+            if self.tray.is_some() {
+                tx.wake_at_key(TRANSPORT_WAKE, now + 0.25);
+                return false;
+            }
             tx.cancel_wake(TRANSPORT_WAKE);
             self.transport_wake = 0.0;
             return false;
@@ -380,12 +385,12 @@ fn session_row(session: &Session) -> El {
     row().w_full().padding(14.0).gap(16.0).child(summary).child(status)
 }
 
-fn main() {
+fn main() -> std::process::ExitCode {
     #[cfg(any(windows, target_os = "macos"))]
     updates::run_helper();
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--version")) {
         println!("{}", env!("CARGO_PKG_VERSION"));
-        return;
+        return std::process::ExitCode::SUCCESS;
     }
     rune::ensure_el_hooks();
     tray::run(AppSpec::<State> {
@@ -399,5 +404,5 @@ fn main() {
             }),
         ],
         ..AppSpec::new("Session Scheduler", (920.0, 640.0), State::open, view)
-    });
+    })
 }

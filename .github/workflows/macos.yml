@@ -3,7 +3,7 @@ name: macOS desktop
   push:
     branches: [main]
   pull_request:
-    branches: [main, integration/updates-24]
+    branches: [main]
 
 permissions:
   contents: read

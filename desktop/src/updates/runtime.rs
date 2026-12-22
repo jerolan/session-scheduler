@@ -17,7 +17,8 @@ pub const PROBE: &str = "--verify-update";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub struct DesktopUpdates {
-    pub service: UpdaterService,
+    service: UpdaterService,
+    refresh: Arc<super::RefreshStatus>,
     last_check: Option<SystemTime>,
     #[cfg(windows)]
     restart_id: String,
@@ -71,11 +72,30 @@ pub fn run_helper() {
         // Bind the explicit restart to this unique ready directory instead.
         let restart = fs::read(apply.updates.join("restart-update")).ok()
             .is_some_and(|id| id == apply.ready_dir.as_os_str().as_encoded_bytes());
-        apply.rest = vec![PROBE.into()];
-        if restart { apply.rest.push("restart".into()); }
-        std::process::exit(run_supervisor(&apply, &SupervisorOptions::default(), crate::local::profile().ok()));
+        // NSWorkspace and rollback both lack an FD. Only the replacement matches
+        // the signed target version. Keep "restart" in its old slot for rollback.
+        apply.rest = vec![PROBE.into(), if restart { "restart" } else { "passive" }.into(),
+            apply.version.clone().into(), apply.ready_dir.clone().into_os_string()];
+        let options = SupervisorOptions {
+            fallback_survival_window: SURVIVAL,
+            ..Default::default()
+        };
+        std::process::exit(run_supervisor(&apply, &options, crate::local::profile().ok()));
+    }
+    #[cfg(all(debug_assertions, feature="update-fixture"))]
+    if env::var_os("UPDATE_FIXTURE_FAIL_DIRECT").is_some() && env::var_os("RUNE_UPDATE_READY_FD").is_some() {
+        // Fail before M so Rune exercises the survival-checked NSWorkspace fallback.
+        std::process::exit(1);
     }
     rune::handoff::enter_if_not_yet();
+    if workspace_probe() {
+        // Rune checks only PID survival on this path. Fail closed if opening
+        // the core hangs instead of reporting a healthy private snapshot.
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(10));
+            if !HEALTHY.load(std::sync::atomic::Ordering::Acquire) { std::process::exit(1); }
+        });
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -83,8 +103,37 @@ pub fn restart_requested() -> bool {
     env::args_os().nth(2).is_some_and(|arg| arg == "restart")
 }
 
+#[cfg(target_os = "macos")]
+const SURVIVAL: Duration = Duration::from_secs(15);
+#[cfg(target_os = "macos")]
+static HEALTHY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "macos")]
+fn workspace_probe() -> bool {
+    env::var_os("RUNE_UPDATE_READY_FD").is_none()
+        && env::args_os().nth(1).is_some_and(|arg| arg == PROBE)
+        && env::args_os().nth(3).is_some_and(|arg| arg == VERSION)
+}
+
+#[cfg(target_os = "macos")]
+pub fn healthy() {
+    HEALTHY.store(true, std::sync::atomic::Ordering::Release);
+    if workspace_probe() && !restart_requested() {
+        // The supervisor removes the ready directory after committing the swap.
+        let deadline = std::time::Instant::now() + SURVIVAL + Duration::from_secs(5);
+        if let Some(dir) = env::args_os().nth(4) {
+            while std::path::Path::new(&dir).exists() && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+}
+
 pub fn verifying() -> bool {
-    env::var_os(if cfg!(windows) { "RUNE_READY_DIR" } else { "RUNE_UPDATE_READY_FD" }).is_some()
+    #[cfg(windows)]
+    { env::var_os("RUNE_READY_DIR").is_some() }
+    #[cfg(target_os = "macos")]
+    { env::var_os("RUNE_UPDATE_READY_FD").is_some() || workspace_probe() }
 }
 
 impl DesktopUpdates {
@@ -102,6 +151,7 @@ impl DesktopUpdates {
         if exe != root.join("scheduler-desktop.exe") || !root.join("Uninstall.exe").is_file() { return None; }
         let profile = crate::local::profile().ok()?;
         let feed = SignedFeed::new(bytes);
+        let refresh = feed.refresh.clone();
         let mut config = UpdaterConfig::new("Session Scheduler", VERSION)
             .with_trust(feed.trust.clone()).with_updates_dir(profile.join("updates"));
         #[cfg(windows)]
@@ -147,11 +197,13 @@ impl DesktopUpdates {
             };
             slot.set(native.clone()).ok()?;
             Some(native)
-        }), Some(store), None, None, None);
-        Some(Self { service, platform, #[cfg(windows)] restart_id, last_check: None })
+        }), Some(store), Some(refresh.clone()), None, None);
+        Some(Self { service, platform, refresh, #[cfg(windows)] restart_id, last_check: None })
     }
 
     pub fn poll(&mut self) {
+        #[cfg(all(debug_assertions, feature="update-fixture"))]
+        fixture::check(&mut self.service);
         if self.service.poll() && matches!(self.service.snapshot().state,
             View::Ready(_) | View::Error(_) | View::UpToDate | View::Downloading(_)) {
             self.last_check = Some(SystemTime::now());
@@ -162,21 +214,41 @@ impl DesktopUpdates {
         crate::connections::UpdateStatus {
             view: self.service.snapshot().state.clone(),
             checked: self.last_check,
+            refresh_error: self.refresh.0.lock().unwrap().clone(),
             failure: self.service.failed_apply().cloned(),
+        }
+    }
+
+    pub fn stop_checks(&mut self) {
+        self.service.set_auto_check_enabled(false);
+    }
+
+    pub fn installable_version(&self) -> Option<&str> {
+        if !self.service.installs_on_quit() { return None; }
+        match &self.service.snapshot().state {
+            View::Ready(version) => Some(version),
+            _ => None,
         }
     }
 
     pub fn install_on_exit(&mut self, restart: bool) {
         self.poll();
-        if !self.service.installs_on_quit() { return; }
-        let Some(platform) = self.platform.get() else { return };
-        let View::Ready(version) = &self.service.snapshot().state else { return };
+        if !self.hand_off(restart) && restart {
+            reopen_current();
+        }
+    }
+
+    fn hand_off(&self, restart: bool) -> bool {
+        let Some(version) = self.installable_version() else { return false };
+        let Some(platform) = self.platform.get() else { return false };
         #[cfg(target_os = "macos")]
         use rune_update::macos::receipt;
         #[cfg(windows)]
         use rune_update::windows::receipt;
-        let fail = |message: &str| receipt::record_apply_failure(
-            platform.updates_dir(), version, message);
+        let fail = |message: &str| {
+            receipt::record_apply_failure(platform.updates_dir(), version, message);
+            false
+        };
         #[cfg(target_os = "macos")]
         {
             if restart {
@@ -188,7 +260,7 @@ impl DesktopUpdates {
                     return fail(&format!("Could not record restart request: {error}"));
                 }
             }
-            if let Err(error) = platform.install() { fail(&error); }
+            if let Err(error) = platform.install() { return fail(&error); }
         }
         #[cfg(windows)]
         {
@@ -206,10 +278,24 @@ impl DesktopUpdates {
             }
         }
         // Both paths need the supervisor's readiness check and rollback.
-        if let Err(error) = platform.hand_off_child(true) {
-            fail(&error);
+        match platform.hand_off_child(true) {
+            Ok(Some(_)) => {}
+            Ok(None) => return false,
+            Err(error) => return fail(&error),
         }
         }
+        true
+    }
+}
+
+pub fn reopen_current() {
+    // Rune waits for the previous PID before claiming the instance. Start visibly
+    // without carrying over --login, verification arguments or readiness handles.
+    if let Err(error) = env::current_exe().and_then(|exe| std::process::Command::new(exe)
+        .env("RUNE_RELAUNCH_AFTER", std::process::id().to_string())
+        .env_remove("RUNE_READY_DIR").env_remove("RUNE_UPDATE_READY_FD")
+        .spawn()) {
+        eprintln!("Could not reopen Session Scheduler: {error}");
     }
 }
 
@@ -217,6 +303,35 @@ impl DesktopUpdates {
 pub mod fixture {
     use rune_update::transport::{Transport, TransportError, HttpRequest, HttpResponse};
     use std::{fs, path::PathBuf};
+    pub fn check(service: &mut super::UpdaterService) {
+        if let Ok(profile) = crate::local::profile()
+            && fs::remove_file(profile.join("check")).is_ok() {
+            service.check();
+        }
+    }
+
+    pub fn poll(changed: bool, status: &crate::connections::UpdateStatus, idle: bool) -> (bool, bool) {
+        let Ok(profile) = crate::local::profile() else { return (false, false) };
+        if changed {
+            let _ = fs::write(profile.join("status"), format!("{:?} {:?}", status.view, status.refresh_error));
+        }
+        (idle && fs::remove_file(profile.join("restart")).is_ok(), idle && profile.join("quit").exists())
+    }
+
+    pub fn menu(items: &[rune::TrayItem]) {
+        if let Ok(profile) = crate::local::profile() {
+            let labels: Vec<_> = items.iter().filter_map(|item| match item {
+                rune::TrayItem::Action { label, .. } => Some(label),
+                _ => None,
+            }).collect();
+            let _ = fs::write(profile.join("menu.json"), serde_json::to_vec(&labels).unwrap());
+        }
+    }
+
+    pub fn draining() {
+        let _ = fs::write(crate::local::profile().unwrap().join("draining"), "");
+    }
+
     pub struct LocalFeed;
     impl Transport for LocalFeed {
         fn get(&self, request: &HttpRequest) -> Result<HttpResponse, TransportError> {
@@ -224,7 +339,7 @@ pub mod fixture {
                 Some(name @ ("latest.json" | "windows-x86_64.tar.zst" | "macos-arm64.zip")) => name,
                 _ => return Err(TransportError::Policy("Unexpected fixture URL".into())),
             };
-            let path = PathBuf::from(std::env::var_os("UPDATE_FIXTURE").unwrap()).join(name);
+            let path = PathBuf::from(std::env::var_os("UPDATE_FIXTURE").ok_or_else(|| TransportError::Policy("Missing fixture feed".into()))?).join(name);
             let file = fs::File::open(path).map_err(|e| TransportError::Io(e.to_string()))?;
             Ok(HttpResponse {status: 200, headers: vec![], body: Box::new(file)})
         }

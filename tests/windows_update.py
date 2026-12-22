@@ -237,7 +237,21 @@ def run(server):
     # Restore the exact signed archive. A different digest at this sequence is a replay.
     shutil.copy(TARGET / ARCHIVE, FEED)
     core = TARGET / "package/session-scheduler.exe"
-    proc = launch("Ready")
+    proc = launch("Ready", visible=True)
+    manifest = FEED / "latest.json"
+    good = manifest.read_bytes()
+    invalid = json.loads(good)
+    invalid["release"]["version"] = "1.0.2"
+    invalid["sequence"] = 4294967298
+    manifest.write_text(json.dumps(invalid))
+    (PROFILE / "check").touch()
+    status = PROFILE / "status"
+    wait(lambda: "signature verification failed" in status.read_text(), "failed refresh")
+    diagnostics(proc.pid, "1.0.0", "Falló la verificación: la firma no es válida.")
+    assert "Reiniciar para actualizar a v1.0.1" in menu()
+    manifest.write_bytes(good)
+    (PROFILE / "check").touch()
+    wait(lambda: status.read_text().startswith('Ready("1.0.1") None'), "successful refresh clears error")
     children = psutil.Process(proc.pid).children()
     assert {"node.exe", "session-scheduler.exe"} <= {p.name() for p in children}
     sub = rpc("events/subscribe", name="turn.completed", arguments={},
@@ -305,14 +319,55 @@ def run(server):
     build("1.0.3")
     core.rename(TARGET / "broken-core.exe")
     sign(key, "1.0.3", 4294967299)
+    for name in ("prompt-ready", "release-turn"):
+        (WORK / name).unlink(missing_ok=True)
     proc = launch("Ready")
-    (PROFILE / "fixture.json").unlink()
+    held = call("delegate", workspace=str(WORK), prompt="hold_turn", runtimeMode="supervised")
+    wait(lambda: (WORK / "prompt-ready").exists(), "turn before rollback", 5)
     restart("1.0.3")
+    wait(lambda: (PROFILE / "draining").exists(), "rollback restart deferred", 10)
+    queued = call("follow_up", session_id=held["session_id"], prompt="after rollback",
+                  mode="restart", runtimeMode="supervised", clientRequestId="rollback-queue")
+    assert queued["delivery"] == "queued"
+    assert "after rollback" not in (WORK / "reconciliation-prompts").read_text()
+    (WORK / "reconciliation-state").write_text("idle")
+    (PROFILE / "fixture.json").unlink()
+    (WORK / "release-turn").touch()
+    event, signature, expected, subscription = server.messages.get(timeout=10)
+    assert signature == expected and sub == subscription and event["data"]["turn_id"] == held["turn_id"]
     assert proc.wait(30) == 0
     log = PROFILE / "updates/apply.log"
     wait(lambda: log.exists() and "rollback restored previous install" in log.read_text(), "rollback")
     installed("1.0.2", image, login, uninstaller)
+    event, signature, expected, subscription = server.messages.get(timeout=30)
+    assert signature == expected and sub == subscription and event["name"] == "turn.completed"
+    assert event["data"]["turn_id"] == queued["message_id"] and event["data"]["reason"] == "end_turn"
     reopened("1.0.2", "La versión v1.0.3 no arrancó. Se restauró la versión anterior.")
+    assert (WORK / "reconciliation-prompts").read_text().splitlines().count("after rollback") == 1
+    assert server.messages.empty(), "unexpected duplicate completion after rollback"
+    print("Restored desktop ran the queued follow-up once and delivered its signed completion")
+    build("1.0.4")
+    sign(key, "1.0.4", 4294967300)
+    # Force a pre-handoff failure after the user already chose restart.
+    marker = PROFILE / "restart-update"
+    marker.unlink(missing_ok=True)
+    marker.mkdir()
+    proc = launch("Ready")
+    (PROFILE / "fixture.json").unlink()
+    (PROFILE / "status").unlink()
+    (PROFILE / "restart").touch()
+    assert proc.wait(30) == 0
+    wait(lambda: (PROFILE / "fixture.json").exists() and (PROFILE / "fixture.json").stat().st_size,
+         "current app reopened after handoff failure", 30)
+    replacement = psutil.Process(json.loads((PROFILE / "fixture.json").read_text())["pid"]).parent()
+    assert replacement.pid != proc.pid and Path(replacement.exe()) == EXE
+    installed("1.0.2", image, login, uninstaller)
+    marker.rmdir()
+    wait(lambda: (PROFILE / "status").exists() and (PROFILE / "status").read_text().startswith("Ready"),
+         "offer after handoff failure")
+    (PROFILE / "quit").touch()
+    wait(lambda: value(UNINSTALL, "DisplayVersion") == "1.0.4", "passive retry")
+    wait(lambda: not any(p.info["exe"] == str(EXE) for p in psutil.process_iter(["exe"])), "fallback exit")
     subprocess.check_call([APP / "Uninstall.exe", "/S"], timeout=60)
     wait(lambda: not APP.exists(), "uninstall")
     assert not value(RUN, ID) and not value(UNINSTALL, "DisplayVersion")
