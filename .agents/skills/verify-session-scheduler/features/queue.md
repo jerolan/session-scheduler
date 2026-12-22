@@ -9,6 +9,12 @@ Usa HTTP MCP con un workspace registrado, al menos Supervised y un turno de ensa
 3. Con permiso para el modo del mensaje, usa su `message_id`: `edit` con otro `text` para B, `cancel` para C y `reorder` para D con `before_message_id` de B. Sin ese destino se mueve al final. Libera A. Comprueba en el registro del doble un solo inicio de D y después uno de B editado, cada uno con su ID como `turn_id`. C no llega al proveedor.
 4. En otro ensayo reinicia el core sobre el mismo estado HTTP con trabajo pendiente. Comprueba que conserva el orden y espera la confirmación del turno anterior sin repetirlo. El core vuelve a comprobar acceso y workspace antes de iniciar cada turno. En Rune actualiza Sesiones: `N en cola` cuenta solo pendientes; durante una pausa busca `N en cola · pausada · <motivo>`.
 
+## Salida de la app
+
+En `http_events.py` revisa `test_quit_*`. El escritorio solicita la pausa mediante `POST /quit` en el lector local con credencial propia, sin `Origin`. Cada consulta vuelve a solicitar la pausa: úsala solo en el ensayo de salida.
+
+Con A en curso, comprueba `queue_pause: app_exiting`. Un nuevo `delegate` devuelve `app_exiting`. Un `follow_up` autorizado con B en esa sesión queda en cola incluso con `restart`, `steer` o `auto`: exige `queued` y el mismo recibo al repetirlo. No se permite reanudar ni promover. Comprueba que A termina y B espera incluso tras reiniciar solo el core. Al arrancar el escritorio se retira esa pausa y B puede salir una vez. Si A falló, vuelve a aparecer `provider_failed` y B sigue pendiente.
+
 ## Intervenir durante otro turno
 
 - `mode: auto` (predeterminado) intenta intervenir si el turno es compatible y coincide el modo de ejecución. Comprueba en `native_codex.py` que un inicio lento puede dar `queued`. Para exigir el turno actual usa `mode: steer`: con Codex nativo u OpenCode V2 (Rune) espera `steered` y el mismo `turn_id`. Claude SDK y ACP genérico carecen de esta capacidad (`providers.py`).

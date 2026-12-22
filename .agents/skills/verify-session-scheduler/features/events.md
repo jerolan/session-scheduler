@@ -12,6 +12,10 @@ Desde la app de ensayo habilitada en Dot, consulta `events/list`. Ese catálogo 
 
 En `http_events.py`, comprueba `test_pause_notice`. Para el ensayo en Dot suscribe `queue.paused` por separado antes de provocar un fallo controlado con un mensaje en espera. Compara `session_id`, `turn_id` y `reason: provider_failed` con la [cola](queue.md). Si suscribiste también `turn.completed`, exige otro `eventId` para el cierre con `reason: failed`. Una pausa por desenlace incierto lleva `recovery_required`. Solo el acuse de finalización actualiza el recibo de Rune.
 
+## Entrega al salir
+
+**Salir** espera el primer intento de entrega de `turn.completed` o `turn.recovery_required`, sin exigir `confirm_event`. En `http_events.py`, `test_quit_waits_for_signed_completion_delivery` mantiene el contador en uno mientras el receptor retiene la respuesta. En `test_quit_retries_transient_completion_on_reopen`, un 503 permite llegar a cero. Al reabrir, exige 200 con firma válida, mismo `eventId`, suscripción y contenido.
+
 ## Driving it with MCP Events
 
 1. Registra cuenta, alcance, ID y `refreshBefore` por suscripción. Distingue challenge HTTPS firmado y devuelto, validación previa en caché y challenge no observado. Renovar la misma combinación puede alterar una suscripción existente.

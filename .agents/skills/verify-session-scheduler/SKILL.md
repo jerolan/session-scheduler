@@ -1,6 +1,6 @@
 ---
 name: verify-session-scheduler
-description: Verifica Session Scheduler por MCP y en Rune para Windows. Úsala para probar Conexión y Diagnóstico, proveedores ACP, opciones, consentimiento, vencimiento, workspaces, modos de ejecución, aprobaciones MCP, turnos, cola de mensajes, steer, reinicio de turnos, importación de Codex, preguntas de OpenCode o Claude, recuperación, avisos de Dot y acuses.
+description: Verifica Session Scheduler por MCP y en Rune para Windows y macOS. Úsala para probar bandeja, barra de menús, instancia única, inicio de sesión, Salir, Salir ya, Conexión y Diagnóstico, proveedores ACP, opciones, consentimiento, vencimiento, workspaces, modos de ejecución, aprobaciones MCP, turnos, cola de mensajes, steer, reinicio de turnos, importación de Codex, preguntas de OpenCode o Claude, recuperación, avisos de Dot y acuses.
 ---
 
 # Verificar Session Scheduler
@@ -34,6 +34,7 @@ Para un perfil Windows autorizado, comprueba ruta y versión del ejecutable, ACL
 
 - Local: `scripts/local.sh` ejecuta los recorridos del core en serie. Ejecuta aparte la prueba de [Conexión](features/connections.md). El nombre `windows_dot31.mjs` no implica una prueba de Windows: sin argumentos de proveedor simula V2 y el receptor. No pases credenciales ni un CLI real a esa variante.
 - Para continuar una sesión ocupada, sigue [Cola de mensajes](features/queue.md). Comprueba `queue.paused` en `events/list`.
+- Windows y macOS: para [segundo plano, salida e inicio automático](features/connections.md#segundo-plano), usa una cuenta desechable sin otra instancia, incluso oculta. El perfil de ensayo no aísla la instancia única ni el registro de inicio del usuario.
 - Windows: en un entorno de pruebas ya preparado, define `$desktopExe` como la ruta absoluta del candidato y `$trial` como directorio privado nuevo. Desde la raíz del árbol de pruebas, `pwsh -NoProfile -File tests/windows_rune_smoke.ps1 -DesktopExe $desktopExe -EvidenceDir $trial` abre Rune con perfil propio. Para comprobar el historial real usa el perfil del ensayo con un solo propietario. No arranques otro core contra ese estado. Recorre Sesiones, Sesiones con Mostrar archivadas y Conexión en serie. Para Diagnóstico usa `windows_view.ps1` por separado: [escena `diagnostics` y acción `banner-diagnostics`](features/connections.md#interfaz-de-windows).
 - Para Codex Desktop verifica el registro, el helper de headers y la aprobación local. Para Dot verifica cuenta, app, permisos y [ruta de conexión](../../../README.md#registro-de-la-mcp-app-en-chatgpt-y-dot). Sigue el [procedimiento de Windows](../../../docs/dot-windows.md). No redirijas Secure Tunnel ni arranques otro consumidor de su cola. Si solo hay acceso de lectura, termina en Doctor para ese destino.
 
@@ -55,4 +56,4 @@ Reporta por recorrido qué se ejecutó, dónde y qué faltó. Identifica la ruta
 
 Los fixtures cierran sus hijos y el script retira su carpeta temporal incluso al fallar. Comprueba que los logs sobreviven y que no quedan procesos del ensayo. Ante una interrupción, identifica el PID por ejecutable, inicio y carpeta antes de cerrarlo. Nunca mates por nombre.
 
-Tras guardar el acuse, retira por el flujo nativo solo las suscripciones creadas y autorizadas para la prueba. Verifica su ausencia, revocación de la conexión de ensayo y retirada de la ruta si corresponde. Conserva las de dueño incierto. No edites el almacén. Cierra únicamente la instancia de ensayo y retira su estado desechable, sin borrar evidencias ni historial nativo. Comprueba que el servicio habitual sigue intacto.
+Tras guardar el acuse, retira por el flujo nativo solo las suscripciones creadas y autorizadas para la prueba. Verifica su ausencia, revocación de la conexión de ensayo y retirada de la ruta si corresponde. Conserva las de dueño incierto. No edites el almacén. Elige **Salir** en la instancia de ensayo, espera a que terminen el escritorio, el core y el transporte y retira su estado desechable, sin borrar evidencias ni historial nativo. Comprueba que el servicio habitual sigue intacto.
