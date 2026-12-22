@@ -385,12 +385,12 @@ fn session_row(session: &Session) -> El {
     row().w_full().padding(14.0).gap(16.0).child(summary).child(status)
 }
 
-fn main() {
+fn main() -> std::process::ExitCode {
     #[cfg(any(windows, target_os = "macos"))]
     updates::run_helper();
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--version")) {
         println!("{}", env!("CARGO_PKG_VERSION"));
-        return;
+        return std::process::ExitCode::SUCCESS;
     }
     rune::ensure_el_hooks();
     tray::run(AppSpec::<State> {
@@ -404,5 +404,5 @@ fn main() {
             }),
         ],
         ..AppSpec::new("Session Scheduler", (920.0, 640.0), State::open, view)
-    });
+    })
 }

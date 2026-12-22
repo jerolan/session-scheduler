@@ -2,15 +2,36 @@ use crate::{Local, State};
 use crate::login;
 use rune::{App, AppSpec, QuitReason, QuitResponse, Tx, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec};
 
+use std::process::ExitCode;
+
+// NSWorkspace accepts an early exit with code zero. Return from main so
+// State and the probe drop their children before the supervisor rolls back.
+fn startup_exit(verifying: bool, healthy: bool) -> ExitCode {
+    if verifying && !healthy { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+}
+
+#[test]
+fn only_unhealthy_verification_fails_startup() {
+    assert_eq!(startup_exit(true, false), ExitCode::FAILURE);
+    assert_eq!(startup_exit(true, true), ExitCode::SUCCESS);
+    assert_eq!(startup_exit(false, false), ExitCode::SUCCESS);
+    assert_eq!(startup_exit(false, true), ExitCode::SUCCESS);
+}
+
 pub const ID: &str = "com.jerolan.SessionScheduler";
 
 fn launch(app: App<State>, arg: Option<&str>, tray: bool) -> App<State> {
     if tray && arg == Some(login::LOGIN) { app.windowless() } else { app }
 }
 
-pub fn run(spec: AppSpec<State>) {
+pub fn run(spec: AppSpec<State>) -> ExitCode {
+    #[cfg(any(windows, target_os = "macos"))]
+    let verifying = crate::updates::verifying();
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let verifying = false;
     if !cfg!(any(windows, target_os = "macos")) || rune::is_headless() {
-        return rune::run(spec);
+        if !verifying { rune::run(spec); }
+        return startup_exit(verifying, false);
     }
     // The menu bar and hidden readiness probe both use NSStatusBar before App::run.
     #[cfg(target_os = "macos")]
@@ -21,37 +42,41 @@ pub fn run(spec: AppSpec<State>) {
     let arg = std::env::args_os().nth(1);
     let arg = arg.as_deref().and_then(|a| a.to_str());
     if cfg!(windows) && arg == Some(login::INSTALL) {
-        if login::startup_login(arg).is_err() { std::process::exit(1); }
-        return;
+        if login::startup_login(arg).is_err() { return ExitCode::FAILURE; }
+        return startup_exit(verifying, false);
     }
     #[cfg(any(windows, target_os = "macos"))]
     if arg == Some(crate::updates::PROBE) && !crate::updates::restart_requested() {
-        // A rollback relaunch has no ready directory. Stay closed in both cases.
-        if !crate::updates::verifying() { return; }
-        #[cfg(windows)]
-        let start = std::time::Instant::now();
-        let Ok(_tray) = Tray::new(TraySpec::new(ID, "Session Scheduler", icon()), |_| {}) else { return };
-        let Ok(mut core) = Local::probe() else { return };
-        if core.list().is_ok() && core.alive() {
-            #[cfg(target_os = "macos")]
-            {
-                crate::updates::healthy();
-                rune::handoff::signal_ready();
-            }
-            #[cfg(windows)]
-            let receipt = rune::handoff::ReadyReceipt::new(std::process::id(), ID,
-                start.elapsed().as_millis() as u64, "5366c8c");
-            #[cfg(windows)]
-            let _ = receipt.write_from_env();
-        }
-        return;
+        // A restored passive install stays closed, even if its core is broken.
+        return startup_exit(verifying, verifying && probe());
     }
-    // Claim before State::open starts the core. Rune restores the primary window on relaunch.
-    run_primary(ID, || run_desktop(spec, arg));
+    // Claim before State::open starts the core. A forwarded launch did not verify it.
+    startup_exit(verifying, run_primary(ID, || run_desktop(spec, arg)))
 }
 
-fn run_primary(id: &str, start: impl FnOnce()) {
-    if rune::single_instance(id) { start(); }
+#[cfg(any(windows, target_os = "macos"))]
+fn probe() -> bool {
+    #[cfg(windows)]
+    let start = std::time::Instant::now();
+    let Ok(_tray) = Tray::new(TraySpec::new(ID, "Session Scheduler", icon()), |_| {}) else { return false };
+    let Ok(mut core) = Local::probe() else { return false };
+    if core.list().is_err() || !core.alive() { return false; }
+    #[cfg(target_os = "macos")]
+    {
+        crate::updates::healthy();
+        rune::handoff::signal_ready();
+        true
+    }
+    #[cfg(windows)]
+    {
+        let receipt = rune::handoff::ReadyReceipt::new(std::process::id(), ID,
+            start.elapsed().as_millis() as u64, "5366c8c");
+        matches!(receipt.write_from_env(), Some(Ok(_)))
+    }
+}
+
+fn run_primary(id: &str, start: impl FnOnce() -> bool) -> bool {
+    rune::single_instance(id) && start()
 }
 
 #[cfg(any(windows, target_os = "macos", test))]
@@ -59,7 +84,7 @@ fn install_after_exit(remaining: Option<usize>, session_end: bool) -> bool {
     !session_end && remaining == Some(0)
 }
 
-fn run_desktop(spec: AppSpec<State>, arg: Option<&str>) {
+fn run_desktop(spec: AppSpec<State>, arg: Option<&str>) -> bool {
     // A visible window or Rune's first frame is enough for the supervisor.
     // Check the real, resumed core before either can signal readiness.
     #[cfg(any(windows, target_os = "macos"))]
@@ -67,7 +92,7 @@ fn run_desktop(spec: AppSpec<State>, arg: Option<&str>) {
         let mut state = State::open();
         if crate::updates::verifying()
             && (state.rows.is_err() || !state.server.as_mut().is_some_and(Local::alive)) {
-            return;
+            return false;
         }
         #[cfg(target_os = "macos")]
         crate::updates::healthy();
@@ -147,6 +172,7 @@ fn run_desktop(spec: AppSpec<State>, arg: Option<&str>) {
         });
         state
     }).run();
+    true
 }
 
 pub struct Indicator {
@@ -371,12 +397,12 @@ fn login_starts_windowless_only_with_a_tray() {
 fn second_launch_hands_off_before_starting_a_core() {
     const CHILD: &str = "SCHEDULER_TEST_INSTANCE";
     if let Ok(id) = std::env::var(CHILD) {
-        run_primary(&id, || panic!("second launch started another core"));
+        assert!(!run_primary(&id, || panic!("second launch started another core")));
         return;
     }
     let id = format!("scheduler.{}", std::process::id());
     let mut started = false;
-    run_primary(&id, || started = true);
+    assert!(run_primary(&id, || { started = true; true }));
     assert!(started);
     let status = std::process::Command::new(std::env::current_exe().unwrap())
         .env(CHILD, id)
