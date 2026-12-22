@@ -72,9 +72,15 @@ pub fn run_helper() {
         // Bind the explicit restart to this unique ready directory instead.
         let restart = fs::read(apply.updates.join("restart-update")).ok()
             .is_some_and(|id| id == apply.ready_dir.as_os_str().as_encoded_bytes());
-        apply.rest = vec![PROBE.into()];
-        if restart { apply.rest.push("restart".into()); }
-        std::process::exit(run_supervisor(&apply, &SupervisorOptions::default(), crate::local::profile().ok()));
+        // NSWorkspace and rollback both lack an FD. Only the replacement matches
+        // the signed target version. Keep "restart" in its old slot for rollback.
+        apply.rest = vec![PROBE.into(), if restart { "restart" } else { "passive" }.into(),
+            apply.version.clone().into(), apply.ready_dir.clone().into_os_string()];
+        let options = SupervisorOptions {
+            fallback_survival_window: SURVIVAL,
+            ..Default::default()
+        };
+        std::process::exit(run_supervisor(&apply, &options, crate::local::profile().ok()));
     }
     #[cfg(all(debug_assertions, feature="update-fixture"))]
     if env::var_os("UPDATE_FIXTURE_FAIL_DIRECT").is_some() && env::var_os("RUNE_UPDATE_READY_FD").is_some() {
@@ -82,6 +88,14 @@ pub fn run_helper() {
         std::process::exit(1);
     }
     rune::handoff::enter_if_not_yet();
+    if workspace_probe() {
+        // Rune checks only PID survival on this path. Fail closed if opening
+        // the core hangs instead of reporting a healthy private snapshot.
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(10));
+            if !HEALTHY.load(std::sync::atomic::Ordering::Acquire) { std::process::exit(1); }
+        });
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -89,8 +103,37 @@ pub fn restart_requested() -> bool {
     env::args_os().nth(2).is_some_and(|arg| arg == "restart")
 }
 
+#[cfg(target_os = "macos")]
+const SURVIVAL: Duration = Duration::from_secs(15);
+#[cfg(target_os = "macos")]
+static HEALTHY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "macos")]
+fn workspace_probe() -> bool {
+    env::var_os("RUNE_UPDATE_READY_FD").is_none()
+        && env::args_os().nth(1).is_some_and(|arg| arg == PROBE)
+        && env::args_os().nth(3).is_some_and(|arg| arg == VERSION)
+}
+
+#[cfg(target_os = "macos")]
+pub fn healthy() {
+    HEALTHY.store(true, std::sync::atomic::Ordering::Release);
+    if workspace_probe() && !restart_requested() {
+        // The supervisor removes the ready directory after committing the swap.
+        let deadline = std::time::Instant::now() + SURVIVAL + Duration::from_secs(5);
+        if let Some(dir) = env::args_os().nth(4) {
+            while std::path::Path::new(&dir).exists() && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+}
+
 pub fn verifying() -> bool {
-    env::var_os(if cfg!(windows) { "RUNE_READY_DIR" } else { "RUNE_UPDATE_READY_FD" }).is_some()
+    #[cfg(windows)]
+    { env::var_os("RUNE_READY_DIR").is_some() }
+    #[cfg(target_os = "macos")]
+    { env::var_os("RUNE_UPDATE_READY_FD").is_some() || workspace_probe() }
 }
 
 impl DesktopUpdates {

@@ -34,7 +34,10 @@ pub fn run(spec: AppSpec<State>) {
         let Ok(mut core) = Local::probe() else { return };
         if core.list().is_ok() && core.alive() {
             #[cfg(target_os = "macos")]
-            rune::handoff::signal_ready();
+            {
+                crate::updates::healthy();
+                rune::handoff::signal_ready();
+            }
             #[cfg(windows)]
             let receipt = rune::handoff::ReadyReceipt::new(std::process::id(), ID,
                 start.elapsed().as_millis() as u64, "5366c8c");
@@ -66,6 +69,8 @@ fn run_desktop(spec: AppSpec<State>, arg: Option<&str>) {
             && (state.rows.is_err() || !state.server.as_mut().is_some_and(Local::alive)) {
             return;
         }
+        #[cfg(target_os = "macos")]
+        crate::updates::healthy();
         Some(state)
     } else { None };
     let app = App::new(spec).on_quit(|state, _| {
