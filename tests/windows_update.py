@@ -141,7 +141,7 @@ def run(server):
     os.environ.update(SCHEDULER_DESKTOP_PROFILE=str(PROFILE), UPDATE_FIXTURE=str(FEED), FIXTURE_CALLBACK=callback)
     register(PROFILE / "state", WORK)
     for path in (PROFILE / "state", PROFILE / "state/workspaces.json"):
-        subprocess.check_call(["powershell.exe", "-NoProfile", "-File", "tests/private_registry.ps1", path])
+        subprocess.check_call(["pwsh.exe", "-NoProfile", "-File", "tests/private_registry.ps1", path])
     route = dict(mode="https", port=49211, generation="a"*32, resource="https://scheduler.example/mcp")
     grant = dict(generation=route["generation"], grant="b"*64, runtimeModeCeiling="supervised")
     (PROFILE / "environment.json").write_text(json.dumps(dict(connection=route)))
@@ -227,6 +227,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Receiver) as server:
     try:
         run(server)
     finally:
+        server.shutdown()
         log = PROFILE / "updates/apply.log"
         if log.exists():
             print(log.read_text().replace(str(Path.home()), "<home>"))

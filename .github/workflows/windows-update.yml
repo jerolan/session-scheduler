@@ -27,4 +27,5 @@ jobs:
           choco install nsis --version=3.11 -y --no-progress
           $env:Path = "${env:ProgramFiles(x86)}\NSIS;$env:Path"
           python -m pip install cryptography psutil
+          $env:PSModulePath = $null
           python -u tests/windows_update.py
