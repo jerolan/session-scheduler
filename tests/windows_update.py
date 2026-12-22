@@ -237,6 +237,18 @@ def run(server):
     # Restore the exact signed archive. A different digest at this sequence is a replay.
     shutil.copy(TARGET / ARCHIVE, FEED)
     core = TARGET / "package/session-scheduler.exe"
+    # Force a pre-handoff failure after the user already chose restart.
+    marker = PROFILE / "restart-update"
+    marker.mkdir()
+    proc = launch("Ready")
+    (PROFILE / "fixture.json").unlink()
+    (PROFILE / "restart").touch()
+    assert proc.wait(30) == 0
+    wait(lambda: (PROFILE / "fixture.json").exists(), "current app reopened after handoff failure", 30)
+    installed("1.0.0", old, login, uninstaller)
+    marker.rmdir()
+    (PROFILE / "quit").touch()
+    wait(lambda: not any(p.info["exe"] == str(EXE) for p in psutil.process_iter(["exe"])), "fallback exit")
     proc = launch("Ready")
     children = psutil.Process(proc.pid).children()
     assert {"node.exe", "session-scheduler.exe"} <= {p.name() for p in children}

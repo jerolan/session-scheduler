@@ -115,7 +115,16 @@ def run():
         if patch > 1:
             build(patch)
         version = f'1.0.{patch}'
-        proc = launch('Ready')
+        if patch == 1:
+            core = EXE.parent / 'session-scheduler'
+            parked = TARGET / 'parked-core'
+            core.rename(parked)
+            try:
+                proc = launch('Ready')
+            finally:
+                parked.rename(core)
+        else:
+            proc = launch('Ready')
         menu = PROFILE / 'menu.json'
         wait(lambda: menu.exists() and 'Reiniciar para actualizar' in menu.read_text(), 'restart menu')
         (PROFILE / action).touch()
