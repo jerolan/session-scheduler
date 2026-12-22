@@ -6,6 +6,8 @@ En Windows y macOS, al cerrar la ventana, el servidor y la ruta siguen activos. 
 
 **Salir** oculta la ventana y espera a que terminen los turnos en curso y se intente entregar sus avisos. Mientras espera, los mensajes de seguimiento quedan en cola. Al volver a abrir la app, se reanuda el procesamiento de la cola y se reintentan las entregas pendientes. Para interrumpir los turnos sin esperar, elige **Salir ya** en el menú del reloj.
 
+La app instalada busca actualizaciones en segundo plano. **Salir** instala la versión lista después de esperar a los turnos y deja la app cerrada. **Reiniciar para actualizar** espera igual y vuelve a abrir la app. **Salir ya** cancela el reinicio y omite la instalación. Consulta la última comprobación, la versión disponible y los errores en **Conexión → Diagnóstico → Actualizaciones**.
+
 La instalación interactiva de Windows y el primer arranque de la app instalada en macOS 13 o posterior activan el inicio en segundo plano al iniciar sesión. Para desactivarlo, ve a **Ajustes → Abrir al iniciar sesión → Desactivar**. En macOS, el sistema puede pedir autorización en **Ajustes del Sistema → General → Ítems de inicio**. El agente de inicio usa el ejecutable dentro de `~/Applications/Session Scheduler.app`. Si todavía tienes la versión de `/Applications`, sigue la [guía de migración](../packaging/windows-release.md#macos-apple-silicon).
 
 En Windows, el perfil nuevo está en `%LOCALAPPDATA%\Session Scheduler\Connections`. La app no importa las sesiones anteriores. Para un ensayo, define `SCHEDULER_DESKTOP_PROFILE` con la ruta de una carpeta vacía fuera del workspace.
@@ -40,7 +42,7 @@ Para retirar el acceso, revoca la conexión en la app. Comprueba que la credenci
 
 ## Instalador y corte
 
-Genera el instalador con `packaging/windows.ps1` y ejecuta `pwsh -NoProfile -File tests/windows_install.ps1 -Installer target/SessionSchedulerSetup.exe`. Para comprobar el aviso de autorización sin publicar, ejecuta `pwsh -NoProfile -File tests/windows_consent.ps1 -Install <carpeta-instalada>`. La prueba usa un perfil temporal y rechaza la solicitud local. El ensayo local no reemplaza la verificación con Dot. Conserva la instalación anterior hasta confirmar los dos turnos y la revocación. Antes de retirar recursos, atribuye cada proceso, arranque, archivo, credencial, suscripción, conector y túnel. No copies la base anterior ni retires datos o configuraciones de los agentes.
+Antes de compilar en modo release para Windows o macOS, configura `packaging/update-public-key.hex` según la [guía de publicación](../packaging/windows-release.md). Genera el instalador con `packaging/windows.ps1` y ejecuta `pwsh -NoProfile -File tests/windows_install.ps1 -Installer target/SessionSchedulerSetup.exe`. Para comprobar el aviso de autorización sin publicar, ejecuta `pwsh -NoProfile -File tests/windows_consent.ps1 -Install <carpeta-instalada>`. La prueba usa un perfil temporal y rechaza la solicitud local. El ensayo local no reemplaza la verificación con Dot. Conserva la instalación anterior hasta confirmar los dos turnos y la revocación. Antes de retirar recursos, atribuye cada proceso, arranque, archivo, credencial, suscripción, conector y túnel. No copies la base anterior ni retires datos o configuraciones de los agentes.
 
 ### Comprobar el CLI incluido sin iniciar sesión
 
