@@ -26,7 +26,9 @@ for component in transport adapter claude; do
     ln -s "../Resources/$component" "$bin/$component"
 done
 cp -R packaging/macos/Library "$app/Contents/"
-cp target/"$profile"/session-scheduler desktop/target/"$profile"/scheduler-desktop packaging/codex-acp "$bin/"
+cp target/"$profile"/session-scheduler desktop/target/"$profile"/scheduler-desktop "$bin/"
+cp packaging/codex-acp "$resources/"
+ln -s ../Resources/codex-acp "$bin/codex-acp"
 cp "$(command -v node)" "$bin/node"
 cp transport/main.js transport/service.js transport/profile.js transport/ingress.js transport/byo.js transport/issuer.js transport/package*.json "$bin/transport/"
 cp packaging/adapter/package*.json "$bin/adapter/"
