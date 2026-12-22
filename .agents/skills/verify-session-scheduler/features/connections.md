@@ -35,8 +35,29 @@ Usa los casos de `transport::tests` en Linux para controlar el reloj. En una pub
 
 Desde la raíz ejecuta `cargo build --locked --offline --manifest-path desktop/Cargo.toml`. Define `desktopExe` con la ruta absoluta de `scheduler-desktop` de depuración y `evidence` con una carpeta privada nueva. Ejecuta `python3 tests/desktop_delivery.py "$desktopExe" "$evidence"`. El ensayo simula el core y el transporte. En `delivery.{0,1,2}.json` exige `banner-diagnostics` solo en la segunda captura, con «Falló la entrega del aviso a Dot». Conserva `recovered.png`. Para reintentos, verifica en las pruebas de `connections::tests` que el aviso exige otra lectura que siga en reintento más de 60 segundos después de la primera.
 
+## Segundo plano
+
+En Linux revisa `tray::` y `login::` en las pruebas de `desktop/`. Exige que `second_launch_hands_off_before_starting_a_core` pase con dos procesos Unix. El registro en memoria y la captura sin ventana no prueban el inicio de sesión ni el menú nativo.
+
+En Windows o macOS interactivo, registra los PID del escritorio, core y transporte de ensayo. Comprueba **Solo local** sin publicación. Con una ruta autorizada, cierra la ventana durante un turno de OpenCode. Exige los mismos procesos, el aviso de cierre en Dot y una continuación sin volver a publicar. Contrasta el estado sin acción del menú con Conexión, incluso ante una caída controlada de la ruta (**Ruta caída**). Prueba por separado clic en el icono, **Abrir** y lanzar otra vez: recupera el foco con el mismo y único core. Si falla la creación del icono, espera una ventana visible incluso con `--login`; cerrarla termina la app.
+
+### Salir
+
+En Windows añade `-InteractiveQuit Idle`, `Drain` o `Force` al [smoke de Rune](../SKILL.md#drive), un ensayo por modo. Para los dos últimos prepara una ruta Dot autorizada en `$trial/profile`, sin trabajo activo: `windows_view.ps1` puede forzar el cierre del escritorio tras capturar. Al terminar, vuelve a abrir manualmente con el mismo `SCHEDULER_DESKTOP_PROFILE`. En macOS repite desde la barra de menús y comprueba también ⌘Q como **Salir**.
+
+1. **Idle**: elige **Salir** sin turnos. Comprueba que terminan los procesos sin confirmación.
+2. **Drain**: elige **Salir** durante un turno largo. La ventana se cierra; el core y el transporte siguen activos. El menú sustituye **Abrir** y **Salir** por el conteo y **Salir ya**. «Consultando turnos…» indica conteo desconocido. Ni el clic ni otro lanzamiento deben abrir la ventana. Comprueba la [pausa](queue.md#salida-de-la-app) y el [aviso](events.md#entrega-al-salir). Al llegar a cero deben terminar los procesos.
+3. **Force**: durante la espera pulsa **Salir ya**. Comprueba la salida inmediata y la [recuperación](sessions.md#driving-it-with-mcp-y-rune) al reabrir. El fin de sesión del sistema también omite la espera.
+
+### Abrir al iniciar sesión
+
+Usa una instalación de ensayo autorizada. Comprueba **Ajustes → Abrir al iniciar sesión**. Si requiere aprobación, registra el bloqueo y comprueba el permiso en el sistema antes de evaluar el arranque.
+
+- Windows: ejecuta `pwsh -NoProfile -File tests/windows_login.ps1 -Phase Installed` tras instalación interactiva (la silenciosa omite el registro). Repite con `SignedIn` tras salir de la cuenta y entrar, antes de abrir la ventana. Exige un escritorio sin ventana y un core. Pulsa **Desactivar**, repite el inicio de sesión y verifica `Disabled` sin procesos. Comprueba que abrir manualmente respeta la elección. Reactiva, sal de la app y, tras desinstalar con permiso, verifica `Uninstalled`.
+- macOS 13 o posterior: abre una vez `/Applications/Session Scheduler.app` para registrar el agente de inicio. Conserva esa ruta fija. Comprueba el icono sin ventana al volver a iniciar sesión y la conexión de ensayo antes de abrir. Desactiva, elige **Salir**, abre manualmente y vuelve a iniciar sesión: exige que la app no arranque. Restaura la preferencia del ensayo antes de retirarlo.
+
 ## Interfaz de Windows
 
-Con el candidato de ensayo, perfil aislado en `SCHEDULER_DESKTOP_PROFILE` y servicio en ejecución, usa `tests/windows_view.ps1 -DesktopExe $desktopExe -Tree $tree -Scene connections` desde la raíz en PowerShell. Usa rutas absolutas y un archivo privado nuevo para `$tree`. Contrasta las etiquetas y acciones con el estado preparado. Omite `-Actions` para observar sin cancelar la publicación.
+Con el candidato de ensayo, perfil aislado en `SCHEDULER_DESKTOP_PROFILE` y sin otra instancia de Session Scheduler en ejecución, usa `tests/windows_view.ps1 -DesktopExe $desktopExe -Tree $tree -Scene connections` desde la raíz en PowerShell. Usa rutas absolutas y un archivo privado nuevo para `$tree`. Contrasta las etiquetas y acciones con el estado preparado. Omite `-Actions` para observar sin cancelar la publicación.
 
 Usa un `$tree` distinto por ejecución. Con un fallo permanente de arranque añade `-Actions banner-diagnostics` a `-Scene connections` y comprueba que el árbol final contiene **Revisión por etapas**. Para una caída transitoria observa la misma ventana durante más de un minuto: el script abre una nueva y espera solo 12 segundos por elemento. Para entrar directamente usa `-Scene diagnostics`. Coteja ambas fechas con el estado preparado: el script solo valida el formato de las que encuentra. Con una comprobación manual habilitada y autorizada añade `-Actions 'check-route,refresh'` y contrasta la etapa con el resultado del transporte.

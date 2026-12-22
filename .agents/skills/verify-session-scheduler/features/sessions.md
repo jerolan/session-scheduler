@@ -15,6 +15,8 @@ En el cliente MCP autorizado, llama a `delegate` con `workspace`, `agent`, `runt
 - En el ACP heredado de Codex y OpenCode, `cancel_turn` exige sesión y turno. Durante `cancelling` la sesión sigue visible y `archive_session` falla. Espera el resultado confirmado, incluso si ganó la finalización normal. Archiva por sesión: desaparece de `list_sessions`, pero `inspect_session` conserva historial y motivo.
 - `http_events.py`: en el mismo recorrido heredado, tras interrumpir el core, busca el turno original. Si falta confirmación, sigue la [reconciliación](../../../../README.md#reconciliar-una-sesión-por-confirmar). Comprueba que la recuperación no repite el encargo ni sustituye un resultado posterior.
 
+- Durante **Salir**, `test_quit_rejects_recovery_after_zero_count` exige `app_exiting` al intentar `reconnect_session` con el contador a cero. Tras **Salir ya**, coteja sesión y turno originales antes de continuar. Si falta el desenlace, verifica la recuperación sin repetir el encargo. En `native_codex.py`, `test_quit_now_recovers_before_auto_follow_up` simula la interrupción del core: exige `hold` y después `B` una sola vez y el recibo original al reintentar.
+
 ## Gotchas
 
 Con `agent: acp`, sigue el [recorrido local](providers.md). No admite cancelar, archivar, reconciliar ni reconectar. Al reiniciar se pierde la autoridad para continuar, aunque quede historial.
