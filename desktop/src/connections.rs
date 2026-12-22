@@ -649,6 +649,7 @@ mod tests {
             show_archived: false,
             connections: Setup::default(),
             transport_wake: 0.0,
+            login: None,
             tray: None,
         };
         let root = std::env::temp_dir().join(format!("scheduler-{}", getrandom::u64().unwrap()));
