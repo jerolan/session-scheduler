@@ -5,7 +5,8 @@ param(
     [string]$ExpectedSession,
     [string]$ExpectedOutcome,
     [string]$ExpectedTurn,
-    [switch]$ExpectedLocalAcp
+    [switch]$ExpectedLocalAcp,
+    [ValidateSet('Idle','Drain','Force')][string]$InteractiveQuit
 )
 $ErrorActionPreference = 'Stop'
 $DesktopExe = (Resolve-Path -LiteralPath $DesktopExe).Path
@@ -74,6 +75,33 @@ try {
     } finally {
         if (!$duplicate.HasExited) { $duplicate.Kill() }
         $duplicate.Dispose()
+    }
+    if ($InteractiveQuit) {
+        if ($InteractiveQuit -ne 'Idle') {
+            $null = Read-Host 'Start a long turn via Dot. Choose Salir, check the tray count and Salir ya, then press Enter while the turn is running'
+            Wait-MainWindow $false
+            if ($servers[0].HasExited) { throw 'Salir stopped the core before the turn finished' }
+            $transport = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($first.Id) AND Name = 'node.exe'" |
+                ForEach-Object { Get-Process -Id $_.ProcessId })
+            if (!$transport.Count) { throw 'No live transport during deferred quit' }
+            if ($InteractiveQuit -eq 'Force') {
+                $null = Read-Host 'Choose Salir ya and press Enter. Check recovery in Dot after reopening'
+            } else {
+                $null = Read-Host 'Send a follow-up via Dot, check queued, finish the turn and check turn.completed, then press Enter'
+            }
+        } else {
+            $null = Read-Host 'With no active turns choose Salir, then press Enter'
+        }
+        if (!$first.WaitForExit(5000) -or $first.ExitCode -ne 0) { throw 'Desktop did not exit cleanly' }
+        if (!$servers[0].WaitForExit(5000)) { throw 'Quit left the core running' }
+        if ($InteractiveQuit -ne 'Idle') {
+            foreach ($child in $transport) {
+                if (!$child.WaitForExit(5000)) { throw 'Quit left the transport running' }
+            }
+            # The UI capture below kills its desktop. Keep this profile stopped until manual recovery.
+            Write-Output "Reopen $DesktopExe with SCHEDULER_DESKTOP_PROFILE=$env:SCHEDULER_DESKTOP_PROFILE to check recovery or queued delivery."
+            return
+        }
     }
 } finally {
     if (!$first.HasExited) { $first.Kill(); $first.WaitForExit() }

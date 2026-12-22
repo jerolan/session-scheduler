@@ -71,7 +71,7 @@ impl State {
     fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         let changed = self.poll_service(now, tx);
         if let Some(tray) = &mut self.tray {
-            tray.sync(self.server.as_ref());
+            tray.sync(self.server.as_mut(), tx);
         }
         changed
     }

@@ -71,6 +71,7 @@ impl Session {
     pub fn queue_label(&self) -> Option<String> {
         if let Some(reason) = self.queue_pause.as_deref() {
             let detail = match reason {
+                "app_exiting" => "App saliendo",
                 "provider_failed" => "Falló el proveedor",
                 "recovery_required" => "Recuperación requerida",
                 "access_revoked" => "Acceso revocado o vencido",

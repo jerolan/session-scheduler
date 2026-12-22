@@ -167,6 +167,9 @@ mod subscription_secrets {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct PendingEvent {
+    // Only this process's first delivery pass holds quit. ADR 0002 owns retries.
+    #[serde(skip)]
+    first_pass: bool,
     #[serde(default)]
     event: TurnEvent,
     subscription_id: String,
@@ -972,6 +975,7 @@ impl Events {
                     return None;
                 }
                 Some(PendingEvent {
+                    first_pass: true,
                     event: sub.event,
                     subscription_id: sub.id.clone(),
                     grant: sub.grant.clone(),
@@ -1061,6 +1065,13 @@ impl Events {
         check().unwrap_or(false)
     }
 
+    pub fn include_pending_notices(&self, turns: &mut HashSet<String>) {
+        let pending = self.pending.lock().unwrap();
+        turns.extend(pending.entries.iter().filter(|entry| entry.first_pass
+            && matches!(entry.event, TurnEvent::Completed | TurnEvent::RecoveryRequired))
+            .map(|entry| entry.turn_id.clone()));
+    }
+
     // Only the delivery worker calls this. Queue writes can proceed while it sends.
     pub fn deliver_pending(&self) -> io::Result<()> {
         let batch = {
@@ -1071,6 +1082,7 @@ impl Events {
             self.sync_pending(&mut pending)?;
             pending.entries.clone()
         };
+        let first_pass: HashSet<_> = batch.iter().filter(|e| e.first_pass).map(|e| e.event_id.clone()).collect();
         let mut finished = HashSet::new();
         for event in batch {
             let current = self
@@ -1173,12 +1185,16 @@ impl Events {
             }
             finished.insert(event.event_id);
         }
-        if !finished.is_empty() {
+        if !finished.is_empty() || !first_pass.is_empty() {
             let mut pending = self
                 .pending
                 .lock()
                 .map_err(|_| io::Error::other("pending events lock poisoned"))?;
             self.sync_pending(&mut pending)?;
+            for entry in &mut pending.entries {
+                if first_pass.contains(&entry.event_id) { entry.first_pass = false; }
+            }
+            if finished.is_empty() { return Ok(()); }
             let mut next = pending.entries.clone();
             next.retain(|event| !finished.contains(&event.event_id));
             self.persist_pending(&next)?;

@@ -92,6 +92,10 @@ pub fn steer_error(status: &str) -> Value { result(json!({"status":status}), tru
 pub fn steer(state: &State, sessions: session_registry::SessionGuard<'_>, args: &Value, grant: &Value, index: Option<usize>) -> Result<Value, &'static str> {
     let id = args["session_id"].as_str().unwrap();
     let mut sessions = ready(state, sessions, id);
+    if sessions.exiting() {
+        if index.is_some() { return Err("app_exiting"); }
+        return Ok(hold(sessions.get_mut(id).unwrap(), args, grant));
+    }
     let row = sessions.get_mut(id).unwrap();
     if row["native_adapter"] != true || !Provider::parse(&row["agent"]).is_some_and(|p| p.capabilities().steer) { return Err("steer_unsupported"); }
     if row["status"] != "running" { return Err("no_running_turn"); }
@@ -158,6 +162,7 @@ pub fn steer(state: &State, sessions: session_registry::SessionGuard<'_>, args: 
 pub fn restart(state: &State, sessions: session_registry::SessionGuard<'_>, args: &Value, grant: &Value) -> Value {
     let id = args["session_id"].as_str().unwrap();
     let mut sessions = ready(state, sessions, id);
+    if sessions.exiting() { return hold(sessions.get_mut(id).unwrap(), args, grant); }
     let row = sessions.get_mut(id).unwrap();
     if row["status"] != "running" { return result(json!({"status":"no_running_turn"}), true); }
     if !row["queue_pause"].is_null() || access::authorize("follow_up", args, Some(grant)).is_err() {
@@ -205,11 +210,15 @@ pub fn enqueue(row: &mut Value, args: &Value, grant: &Value) -> Option<Value> {
     if row["status"] != "running" && row["status"] != "cancelling" && waiting(row).is_empty() && row["queue_pause"].is_null() {
         return None;
     }
+    Some(hold(row, args, grant))
+}
+
+pub fn hold(row: &mut Value, args: &Value, grant: &Value) -> Value {
     let receipt = json!({"delivery":"queued", "session_id":row["session_id"], "message_id":Uuid::new_v4()});
     if !row["queue"].is_array() { row["queue"] = json!([]); }
     row["queue"].as_array_mut().unwrap().push(json!({"args":args,"receipt":receipt,"grant":grant}));
     remember(row, args, &receipt);
-    Some(result(receipt, false))
+    result(receipt, false)
 }
 
 fn remember(row: &mut Value, args: &Value, receipt: &Value) {
@@ -260,7 +269,9 @@ fn drain(weak: std::sync::Weak<State>) {
     loop {
         let Some(state) = weak.upgrade() else { break };
         refresh_access(&state);
-        let heads: Vec<_> = state.sessions.lock().unwrap().values()
+        let records = state.sessions.lock().unwrap();
+        if records.exiting() { return; }
+        let heads: Vec<_> = records.values()
             .filter_map(|row| {
                 let head = waiting(row).first()?;
                 if !row["queue_pause"].is_null() && !(row["queue_pause"] == "recovery_required" && row["status"] == "pending_confirmation") { return None; }
@@ -271,6 +282,7 @@ fn drain(weak: std::sync::Weak<State>) {
                 }
             })
             .collect();
+        drop(records);
         let mut retry = false;
         for (reconcile, native, head) in heads {
             let args = &head["args"];
@@ -343,6 +355,9 @@ pub fn manage(state: &State, args: &Value, grant: &Value) -> Value {
         })).collect();
         let next = start + messages.len();
         return result(json!({"messages":messages,"next_offset":(next < items.len()).then_some(next)}), false);
+    }
+    if sessions.exiting() && matches!(args["action"].as_str(), Some("resume" | "promote_to_steer")) {
+        return result(json!({"status":"app_exiting"}), true);
     }
     if args["action"] == "resume" {
         if !matches!(row["queue_pause"].as_str(), Some("provider_failed" | "recovery_required")) { return result(json!({"resumed":false}), false); }
