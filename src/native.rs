@@ -116,7 +116,9 @@ impl State {
                 return denied("session_unavailable");
             }
             if let Source::FollowUp(grant) = source {
+                let sessions_exiting = sessions.exiting();
                 let record = sessions.get_mut(args["session_id"].as_str().unwrap()).unwrap();
+                if sessions_exiting { return (queue::hold(record, args, grant), None); }
                 if args["mode"] == "restart" {
                     return (queue::restart(self, sessions, args, grant), None);
                 }
@@ -142,6 +144,7 @@ impl State {
         } else {
             json!({"session_id":Uuid::new_v4(),"agent":agent,"workspace":workspace,"messages":[],"requests":{},"native_adapter":true,"archived":false,"capabilities":provider.capabilities()})
         };
+        if sessions.exiting() { return denied("app_exiting"); }
         let applied = match provider {
             Provider::Opencode | Provider::Acp => json!(local::applied_mode(args)),
             _ => args["runtimeMode"].clone(),
@@ -196,6 +199,12 @@ impl State {
         } else {
             None
         };
+        if sessions.exiting() {
+            if let Source::FollowUp(grant) = source {
+                return (queue::hold(sessions.get_mut(&id).unwrap(), args, grant), None);
+            }
+            return denied("app_exiting");
+        }
         if !source.allowed(&row) { return denied("access_denied"); }
         let receipt = queue::waiting(&row).first().map(|item| item["receipt"].clone());
         archive_unknown(&mut row);

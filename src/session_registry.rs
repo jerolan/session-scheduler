@@ -10,50 +10,68 @@ use std::{
 
 type SessionRecords = BTreeMap<String, Value>;
 pub(crate) type Sessions = Arc<SessionRegistry>;
+struct Registry {
+    rows: SessionRecords,
+    exiting: bool,
+}
 pub(crate) struct SessionRegistry {
-    records: Mutex<SessionRecords>,
+    records: Mutex<Registry>,
     database: Option<Mutex<Connection>>,
     _state: Option<StateFiles>,
     queue_worker: std::sync::OnceLock<std::thread::Thread>,
 }
 pub(crate) struct SessionGuard<'a> {
-    records: MutexGuard<'a, SessionRecords>,
+    records: MutexGuard<'a, Registry>,
     database: &'a Option<Mutex<Connection>>,
     before: BTreeMap<String, Option<Value>>,
 }
 impl Deref for SessionGuard<'_> {
     type Target = SessionRecords;
     fn deref(&self) -> &Self::Target {
-        &self.records
+        &self.records.rows
     }
 }
 impl SessionGuard<'_> {
+    // Overlay the global pause without erasing provider/recovery pauses. The same lock
+    // protects both the shutdown boundary and the last check before reserving a turn.
+    pub fn exiting(&self) -> bool { self.records.exiting }
+
+    pub fn pause_for_exit(&mut self) -> rusqlite::Result<()> {
+        if !self.exiting() {
+            if let Some(db) = self.database {
+                db.lock().unwrap().execute("INSERT OR IGNORE INTO app_pause VALUES ('app_exiting')", [])?;
+            }
+            self.records.exiting = true;
+        }
+        Ok(())
+    }
+
     fn remember(&mut self, id: &str) {
         if self.database.is_some() && !self.before.contains_key(id) {
             self.before
-                .insert(id.to_owned(), self.records.get(id).map(registry_metadata));
+                .insert(id.to_owned(), self.records.rows.get(id).map(registry_metadata));
         }
     }
     pub(crate) fn get_mut(&mut self, id: &str) -> Option<&mut Value> {
         self.remember(id);
-        self.records.get_mut(id)
+        self.records.rows.get_mut(id)
     }
     pub(crate) fn insert(&mut self, id: String, mut record: Value) -> Option<Value> {
         self.remember(&id);
         if record.get("created_at").is_none_or(Value::is_null) {
             // Keep the first creation time when a caller replaces the record wholesale.
             record["created_at"] = self
-                .records
+                .records.rows
                 .get(&id)
                 .and_then(|old| old.get("created_at").cloned())
                 .filter(|created| !created.is_null())
                 .unwrap_or_else(|| json!(chrono::Utc::now().to_rfc3339()));
         }
-        self.records.insert(id, record)
+        self.records.rows.insert(id, record)
     }
     pub(crate) fn remove(&mut self, id: &str) -> Option<Value> {
         self.remember(id);
-        self.records.remove(id)
+        self.records.rows.remove(id)
     }
 }
 impl Drop for SessionGuard<'_> {
@@ -63,7 +81,7 @@ impl Drop for SessionGuard<'_> {
         }
         if let Some(database) = self.database {
             if let Err(error) =
-                save_registry(&mut database.lock().unwrap(), &self.records, &self.before)
+                save_registry(&mut database.lock().unwrap(), &self.records.rows, &self.before)
             {
                 // Never acknowledge or launch work after losing durable registry state.
                 eprintln!("session registry unavailable: {error}");
@@ -120,7 +138,7 @@ impl SessionRegistry {
     pub(crate) fn new(persistent: bool) -> io::Result<Self> {
         if !persistent {
             return Ok(Self {
-                records: Mutex::new(BTreeMap::new()),
+                records: Mutex::new(Registry { rows: BTreeMap::new(), exiting: false }),
                 database: None,
                 queue_worker: Default::default(),
                 _state: None,
@@ -138,12 +156,18 @@ impl SessionRegistry {
             .execute_batch(
                 "PRAGMA synchronous=FULL;
                  CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, metadata TEXT NOT NULL);
+                 CREATE TABLE IF NOT EXISTS app_pause (reason TEXT PRIMARY KEY);
                  CREATE TABLE IF NOT EXISTS dot_activity (kind TEXT PRIMARY KEY, at TEXT NOT NULL);",
             )
             .map_err(io::Error::other)?;
+        if env::var("SESSION_SCHEDULER_DESKTOP_START").as_deref() == Ok("1") {
+            database.execute("DELETE FROM app_pause WHERE reason='app_exiting'", []).map_err(io::Error::other)?;
+        }
+        let exiting = database.query_row("SELECT EXISTS(SELECT 1 FROM app_pause WHERE reason='app_exiting')", [], |r| r.get(0))
+            .map_err(io::Error::other)?;
         let records = load_records(&database).map_err(io::Error::other)?;
         Ok(Self {
-            records: Mutex::new(records),
+            records: Mutex::new(Registry { rows: records, exiting }),
             database: Some(Mutex::new(database)),
             queue_worker: Default::default(),
             _state: Some(state),
