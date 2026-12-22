@@ -8,7 +8,21 @@ use rune_update::{
             target_signing_message, verify_signature_strict},
 };
 
+// Rune keeps Ready on a failed refresh and reports the failure only through UpdateHooks.
+#[derive(Default)]
+struct RefreshStatus(std::sync::Mutex<Option<String>>);
+
+impl rune_update::hooks::UpdateHooks for RefreshStatus {
+    fn on_log(&self, is_error: bool, message: &str) {
+        eprintln!("updater: {message}");
+        if is_error && message.starts_with("updater refresh failed, keeping staged update ") {
+            *self.0.lock().unwrap() = Some(message.to_owned());
+        }
+    }
+}
+
 struct SignedFeed {
+    refresh: std::sync::Arc<RefreshStatus>,
     github: GitHubReleasesFeed,
     trust: TrustPolicy,
 }
@@ -16,6 +30,7 @@ struct SignedFeed {
 impl SignedFeed {
     fn new(key: [u8; 32]) -> Self {
         Self {
+            refresh: Default::default(),
             github: GitHubReleasesFeed::latest_download("jerolan", "session-scheduler"),
             trust: TrustPolicy {
                 ed25519_public_keys: vec![key],
@@ -41,6 +56,14 @@ impl Feed for SignedFeed {
     fn id(&self) -> &str { self.github.id() }
 
     fn check(&self, ctx: &CheckCtx<'_>) -> Result<FeedOutcome, UpdateError> {
+        let outcome = self.verified(ctx)?;
+        self.refresh.0.lock().unwrap().take();
+        Ok(outcome)
+    }
+}
+
+impl SignedFeed {
+    fn verified(&self, ctx: &CheckCtx<'_>) -> Result<FeedOutcome, UpdateError> {
         // Same path as GitHubMode::LatestDownload, retaining the body even for 304.
         let url = self.github.latest_download_url().expect("latest download feed");
         let raw = ctx.fetch_manifest_cached(&url, &[])?;

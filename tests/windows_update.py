@@ -249,7 +249,21 @@ def run(server):
     marker.rmdir()
     (PROFILE / "quit").touch()
     wait(lambda: not any(p.info["exe"] == str(EXE) for p in psutil.process_iter(["exe"])), "fallback exit")
-    proc = launch("Ready")
+    proc = launch("Ready", visible=True)
+    manifest = FEED / "latest.json"
+    good = manifest.read_bytes()
+    invalid = json.loads(good)
+    invalid["release"]["version"] = "1.0.2"
+    invalid["sequence"] = 4294967298
+    manifest.write_text(json.dumps(invalid))
+    (PROFILE / "check").touch()
+    status = PROFILE / "status"
+    wait(lambda: "signature verification failed" in status.read_text(), "failed refresh")
+    diagnostics(proc.pid, "1.0.0", "Falló la verificación: la firma no es válida.")
+    assert "Reiniciar para actualizar a v1.0.1" in menu()
+    manifest.write_bytes(good)
+    (PROFILE / "check").touch()
+    wait(lambda: status.read_text().startswith('Ready("1.0.1") None'), "successful refresh clears error")
     children = psutil.Process(proc.pid).children()
     assert {"node.exe", "session-scheduler.exe"} <= {p.name() for p in children}
     sub = rpc("events/subscribe", name="turn.completed", arguments={},

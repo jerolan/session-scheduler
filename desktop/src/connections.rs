@@ -704,6 +704,22 @@ mod tests {
     }
 
     #[test]
+    fn failed_refresh_keeps_the_staged_offer_in_diagnostics() {
+        let (mut state, mut transport) = connection();
+        transport.receive("connected");
+        state.update.view = rune_update::machine::View::Ready("1.0.1".into());
+        for reason in ["signature verification failed", "checksum mismatch"] {
+            state.update.refresh_error = Some(reason.into());
+            let text = labels(&diagnostics(&state, Some(&transport)));
+            assert!(text.contains(&"Lista para instalar: v1.0.1".into()));
+            assert!(text.iter().any(|line| line.starts_with("Falló la verificación:")), "{text:?}");
+            assert!(state.connection_banner(&transport).is_none());
+        }
+        state.update.refresh_error = None;
+        assert!(!labels(&diagnostics(&state, Some(&transport))).iter().any(|line| line.starts_with("Falló")));
+    }
+
+    #[test]
     fn update_failure_stays_in_diagnostics() {
         use rune_update::machine::View;
         let (mut state, mut transport) = connection();

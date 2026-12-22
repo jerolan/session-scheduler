@@ -18,6 +18,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub struct DesktopUpdates {
     service: UpdaterService,
+    refresh: Arc<super::RefreshStatus>,
     last_check: Option<SystemTime>,
     #[cfg(windows)]
     restart_id: String,
@@ -102,6 +103,7 @@ impl DesktopUpdates {
         if exe != root.join("scheduler-desktop.exe") || !root.join("Uninstall.exe").is_file() { return None; }
         let profile = crate::local::profile().ok()?;
         let feed = SignedFeed::new(bytes);
+        let refresh = feed.refresh.clone();
         let mut config = UpdaterConfig::new("Session Scheduler", VERSION)
             .with_trust(feed.trust.clone()).with_updates_dir(profile.join("updates"));
         #[cfg(windows)]
@@ -147,11 +149,13 @@ impl DesktopUpdates {
             };
             slot.set(native.clone()).ok()?;
             Some(native)
-        }), Some(store), None, None, None);
-        Some(Self { service, platform, #[cfg(windows)] restart_id, last_check: None })
+        }), Some(store), Some(refresh.clone()), None, None);
+        Some(Self { service, platform, refresh, #[cfg(windows)] restart_id, last_check: None })
     }
 
     pub fn poll(&mut self) {
+        #[cfg(all(debug_assertions, feature="update-fixture"))]
+        fixture::check(&mut self.service);
         if self.service.poll() && matches!(self.service.snapshot().state,
             View::Ready(_) | View::Error(_) | View::UpToDate | View::Downloading(_)) {
             self.last_check = Some(SystemTime::now());
@@ -162,6 +166,7 @@ impl DesktopUpdates {
         crate::connections::UpdateStatus {
             view: self.service.snapshot().state.clone(),
             checked: self.last_check,
+            refresh_error: self.refresh.0.lock().unwrap().clone(),
             failure: self.service.failed_apply().cloned(),
         }
     }
@@ -224,10 +229,17 @@ impl DesktopUpdates {
 pub mod fixture {
     use rune_update::transport::{Transport, TransportError, HttpRequest, HttpResponse};
     use std::{fs, path::PathBuf};
+    pub fn check(service: &mut super::UpdaterService) {
+        if let Ok(profile) = crate::local::profile()
+            && fs::remove_file(profile.join("check")).is_ok() {
+            service.check();
+        }
+    }
+
     pub fn poll(changed: bool, status: &crate::connections::UpdateStatus, idle: bool) -> (bool, bool) {
         let Ok(profile) = crate::local::profile() else { return (false, false) };
         if changed {
-            let _ = fs::write(profile.join("status"), format!("{:?}", status.view));
+            let _ = fs::write(profile.join("status"), format!("{:?} {:?}", status.view, status.refresh_error));
         }
         (idle && fs::remove_file(profile.join("restart")).is_ok(), idle && profile.join("quit").exists())
     }
@@ -253,7 +265,7 @@ pub mod fixture {
                 Some(name @ ("latest.json" | "windows-x86_64.tar.zst" | "macos-arm64.zip")) => name,
                 _ => return Err(TransportError::Policy("Unexpected fixture URL".into())),
             };
-            let path = PathBuf::from(std::env::var_os("UPDATE_FIXTURE").unwrap()).join(name);
+            let path = PathBuf::from(std::env::var_os("UPDATE_FIXTURE").ok_or_else(|| TransportError::Policy("Missing fixture feed".into()))?).join(name);
             let file = fs::File::open(path).map_err(|e| TransportError::Io(e.to_string()))?;
             Ok(HttpResponse {status: 200, headers: vec![], body: Box::new(file)})
         }
