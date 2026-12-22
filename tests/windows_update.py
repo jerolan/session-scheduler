@@ -126,7 +126,7 @@ def diagnostics(pid, version, message):
 def restart(version):
     title = f"Reiniciar para actualizar a v{version}"
     assert title in menu(), menu()
-    for name in ("fixture.json", "draining", "menu.json"):
+    for name in ("draining", "menu.json"):
         (PROFILE / name).unlink(missing_ok=True)
     # Prefer Explorer's native menu. Hosted sessions can lack a notification area.
     result = subprocess.run(["pwsh.exe", "-NoProfile", "-File", "tests/windows_update_ui.ps1",
