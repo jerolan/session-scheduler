@@ -42,7 +42,7 @@ impl Drop for Local {
     }
 }
 
-fn profile() -> Result<PathBuf, &'static str> {
+pub(crate) fn profile() -> Result<PathBuf, &'static str> {
     if let Some(path) = env::var_os("SCHEDULER_DESKTOP_PROFILE") {
         return Ok(path.into());
     }

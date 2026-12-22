@@ -9,23 +9,27 @@ fn launch(app: App<State>, arg: Option<&str>, tray: bool) -> App<State> {
 }
 
 pub fn run(spec: AppSpec<State>) {
-    if !cfg!(windows) || rune::is_headless() {
+    if !cfg!(any(windows, target_os = "macos")) || rune::is_headless() {
         return rune::run(spec);
     }
     let arg = std::env::args_os().nth(1);
     let arg = arg.as_deref().and_then(|a| a.to_str());
-    let login = login::startup_login(arg);
-    if arg == Some(login::INSTALL) {
-        if login.is_err() { std::process::exit(1); }
+    if cfg!(windows) && arg == Some(login::INSTALL) {
+        if login::startup_login(arg).is_err() { std::process::exit(1); }
         return;
     }
     // Claim before State::open starts the core. Rune restores the primary window on relaunch.
-    if !rune::single_instance(ID) {
-        return;
-    }
+    run_primary(ID, || run_desktop(spec, arg));
+}
+
+fn run_primary(id: &str, start: impl FnOnce()) {
+    if rune::single_instance(id) { start(); }
+}
+
+fn run_desktop(spec: AppSpec<State>, arg: Option<&str>) {
     let app = App::new(spec).on_quit(|state, _| state.server = None);
     let handle = app.handle();
-    let settings = login::LoginSetting::new(handle.clone(), login);
+    let settings_handle = handle.clone();
 
     let status = "Iniciando";
     let spec = TraySpec::new(ID, "Session Scheduler", icon())
@@ -44,6 +48,14 @@ pub fn run(spec: AppSpec<State>) {
         _ => {}
     });
     let app = launch(app, arg, tray.is_ok());
+    // Accessory apps have no default Quit item. Route Cmd-Q through the same drain.
+    let app = if cfg!(target_os = "macos") && tray.is_ok() {
+        let quit = app.handle();
+        app.accessory().standard_menus().menu_item(
+            rune::MenuItem::with_action("Salir", move |_, _| quit.request_quit())
+                .key_equivalent("cmd+q".parse().unwrap()),
+        )
+    } else { app };
     let app = match &tray {
         Ok(_) => app.keep_running()
             .on_reopen(|state, _, _| draining(state))
@@ -55,7 +67,7 @@ pub fn run(spec: AppSpec<State>) {
     };
     app.init(move || {
         let mut state = State::open();
-        state.login = Some(settings);
+        state.login = Some(login::LoginSetting::new(settings_handle));
         state.tray = tray.ok().map(|tray| Indicator { tray, status, drain: None, remaining: None });
         state
     }).run();
@@ -137,7 +149,7 @@ fn exit_menu(remaining: Option<usize>) -> Vec<TrayItem> {
     ]
 }
 
-// Clock face at the Windows notification area's native 16px size.
+// Clock face at the Windows notification area's native size; Rune scales it on macOS.
 fn icon() -> TrayIcon {
     let mut pixels = Vec::with_capacity(16 * 16 * 4);
     for y in 0..16 {
@@ -195,4 +207,24 @@ fn login_starts_windowless_only_with_a_tray() {
     assert!(!launch(app(), Some("--login"), true).opens_at_launch());
     assert!(launch(app(), None, true).opens_at_launch());
     assert!(launch(app(), Some("--login"), false).opens_at_launch());
+}
+
+#[cfg(unix)]
+#[test]
+fn second_launch_hands_off_before_starting_a_core() {
+    const CHILD: &str = "SCHEDULER_TEST_INSTANCE";
+    if let Ok(id) = std::env::var(CHILD) {
+        run_primary(&id, || panic!("second launch started another core"));
+        return;
+    }
+    let id = format!("scheduler.{}", std::process::id());
+    let mut started = false;
+    run_primary(&id, || started = true);
+    assert!(started);
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .env(CHILD, id)
+        .args(["--exact", "tray::second_launch_hands_off_before_starting_a_core"])
+        .status().unwrap();
+    rune::release_instance();
+    assert!(status.success());
 }
