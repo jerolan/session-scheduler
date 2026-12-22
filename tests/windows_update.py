@@ -279,7 +279,7 @@ def run(server):
     assert proc.poll() is None
     installed("1.0.1", new, login, uninstaller)
     queued = call("follow_up", session_id=held["session_id"], prompt="after restart",
-                  mode="restart", clientRequestId="restart-queue")
+                  mode="restart", runtimeMode="supervised", clientRequestId="restart-queue")
     assert queued["delivery"] == "queued"
     (WORK / "reconciliation-state").write_text("idle")
     server.acknowledge = threading.Event()
