@@ -5,7 +5,7 @@
     "test": "node --test contract.js"
   },
   "dependencies": {
-    "oidc-provider": "9.16.1"
+    "oidc-provider": "9.16.2"
   },
   "name": "rune-issuer-contract-test",
   "engines": {
