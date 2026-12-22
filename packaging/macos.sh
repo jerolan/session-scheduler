@@ -8,9 +8,10 @@ root=$(mktemp -d)
 app="$root/Session Scheduler.app"
 bin="$app/Contents/MacOS"
 mkdir -p "$bin/transport" "$bin/adapter"
+cp -R packaging/macos/Library "$app/Contents/"
 cp target/release/session-scheduler desktop/target/release/scheduler-desktop packaging/codex-acp "$bin/"
 cp "$(command -v node)" "$bin/node"
-cp transport/main.js transport/service.js transport/profile.js transport/ingress.js transport/package*.json "$bin/transport/"
+cp transport/main.js transport/service.js transport/profile.js transport/ingress.js transport/byo.js transport/issuer.js transport/package*.json "$bin/transport/"
 cp packaging/adapter/package*.json "$bin/adapter/"
 npm ci --prefix "$bin/transport" --ignore-scripts --omit=dev
 npm ci --prefix "$bin/adapter" --ignore-scripts --include=optional
