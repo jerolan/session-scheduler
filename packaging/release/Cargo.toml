@@ -1,0 +1,10 @@
+[package]
+name = "scheduler-release"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+rune-update = { git = "https://github.com/anomalyco/rune", rev = "5366c8c73da0671d6c63e94520ac4b4d0451927b", default-features = false, features = ["packaging"] }
+base64 = "0.22"
+serde_json = "1"
