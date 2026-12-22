@@ -7,6 +7,8 @@ mod snapshot;
 mod health;
 mod transport;
 mod tray;
+#[cfg(any(windows, test))]
+mod updates;
 
 use local::Local;
 use rune::{AppSpec, Cx, El, ScrollSpec, Tx, WakeKey, col, row, text};
@@ -372,6 +374,8 @@ fn session_row(session: &Session) -> El {
 }
 
 fn main() {
+    #[cfg(windows)]
+    updates::run_helper();
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--version")) {
         println!("{}", env!("CARGO_PKG_VERSION"));
         return;

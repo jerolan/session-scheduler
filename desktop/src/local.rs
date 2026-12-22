@@ -87,6 +87,15 @@ fn running_opencode(root: &std::path::Path, core: &mut Command) {
 
 impl Local {
     pub fn start() -> Result<Self, &'static str> {
+        Self::launch(false)
+    }
+
+    #[cfg(windows)]
+    pub fn probe() -> Result<Self, &'static str> {
+        Self::launch(true)
+    }
+
+    fn launch(probe: bool) -> Result<Self, &'static str> {
         let root = profile()?;
         let permissions = "Revisa los permisos de la carpeta de Session Scheduler.";
         fs::create_dir_all(&root).map_err(|_| permissions)?;
@@ -141,6 +150,14 @@ impl Local {
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        if probe {
+            // Leave the app_exiting pause in place until the next user launch.
+            command.env_remove("SESSION_SCHEDULER_DESKTOP_START");
+        }
+        #[cfg(all(windows, debug_assertions, feature="update-fixture"))]
+        command.env_remove("SESSION_SCHEDULER_CALLBACK_HOST").env_remove("SESSION_SCHEDULER_DELIVERY_PORT")
+            .env("SESSION_SCHEDULER_CALLBACK_URL", env::var("FIXTURE_CALLBACK").unwrap())
+            .env("SESSION_SCHEDULER_TEST_LOOPBACK_CALLBACK", "1");
         if adapter.is_file() {
             command.env("SESSION_SCHEDULER_ACP_COMMAND", &adapter);
         }
@@ -174,6 +191,7 @@ impl Local {
                 .timeout_global(Some(Duration::from_secs(1)))
                 .build(),
         );
+        let transport = if probe { crate::Transport::offline } else { crate::Transport::new };
         let mut local = Self {
             child,
             pending: None,
@@ -184,7 +202,7 @@ impl Local {
                 http,
             },
             _lock: lock,
-            transport: crate::transport::Transport::new(root, mcp_port, guard_port, mcp_key),
+            transport: transport(root, mcp_port, guard_port, mcp_key),
         };
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {

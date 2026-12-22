@@ -18,6 +18,20 @@ pub fn run(spec: AppSpec<State>) {
         if login::startup_login(arg).is_err() { std::process::exit(1); }
         return;
     }
+    #[cfg(windows)]
+    if arg == Some(crate::updates::PROBE) {
+        // A rollback relaunch has no ready directory. Stay closed in both cases.
+        if std::env::var_os("RUNE_READY_DIR").is_none() { return; }
+        let start = std::time::Instant::now();
+        let Ok(_tray) = Tray::new(TraySpec::new(ID, "Session Scheduler", icon()), |_| {}) else { return };
+        let Ok(mut core) = Local::probe() else { return };
+        if core.list().is_ok() && core.alive() {
+            let receipt = rune::handoff::ReadyReceipt::new(std::process::id(), ID,
+                start.elapsed().as_millis() as u64, "5366c8c");
+            let _ = receipt.write_from_env();
+        }
+        return;
+    }
     // Claim before State::open starts the core. Rune restores the primary window on relaunch.
     run_primary(ID, || run_desktop(spec, arg));
 }
@@ -26,8 +40,21 @@ fn run_primary(id: &str, start: impl FnOnce()) {
     if rune::single_instance(id) { start(); }
 }
 
+#[cfg(any(windows, test))]
+fn install_after_exit(remaining: Option<usize>, session_end: bool) -> bool {
+    !session_end && remaining == Some(0)
+}
+
 fn run_desktop(spec: AppSpec<State>, arg: Option<&str>) {
-    let app = App::new(spec).on_quit(|state, _| state.server = None);
+    let app = App::new(spec).on_quit(|state, _| {
+        state.server = None; // Local::drop joins both children before the helper starts.
+        #[cfg(windows)]
+        if let Some(tray) = &mut state.tray
+            && install_after_exit(tray.remaining, tray.session_end)
+            && let Some(updates) = &mut tray.updates {
+            updates.install_on_exit();
+        }
+    });
     let handle = app.handle();
     let settings_handle = handle.clone();
 
@@ -68,7 +95,12 @@ fn run_desktop(spec: AppSpec<State>, arg: Option<&str>) {
     app.init(move || {
         let mut state = State::open();
         state.login = Some(login::LoginSetting::new(settings_handle));
-        state.tray = tray.ok().map(|tray| Indicator { tray, status, drain: None, remaining: None });
+        state.tray = tray.ok().map(|tray| Indicator { tray, status, drain: None, remaining: None,
+            #[cfg(windows)]
+            session_end: false,
+            #[cfg(windows)]
+            updates: crate::updates::WindowsUpdates::start(),
+        });
         state
     }).run();
 }
@@ -78,10 +110,24 @@ pub struct Indicator {
     status: &'static str,
     drain: Option<Progress>,
     remaining: Option<usize>,
+    #[cfg(windows)]
+    session_end: bool,
+    #[cfg(windows)]
+    pub updates: Option<crate::updates::WindowsUpdates>,
 }
 
 impl Indicator {
     pub fn sync(&mut self, server: Option<&mut Local>, tx: &mut Tx) {
+        #[cfg(windows)]
+        if let Some(updates) = &mut self.updates {
+            updates.poll();
+            #[cfg(all(debug_assertions, feature="update-fixture"))]
+            if let Ok(profile) = crate::local::profile() {
+                let status = format!("{:?}", updates.service.snapshot().state);
+                let _ = std::fs::write(profile.join("status"), status);
+                if profile.join("quit").exists() && self.drain.is_none() { tx.request_quit(); }
+            }
+        }
         if let Some(progress) = &self.drain {
             if !server.is_some_and(Local::alive) {
                 tx.quit();
@@ -103,7 +149,14 @@ impl Indicator {
             None => "Servicio local no disponible",
         };
         if self.status != status {
-            self.tray.set_menu(menu(status));
+            let items = menu(status);
+            #[cfg(windows)]
+            let mut items = items;
+            #[cfg(windows)]
+            if self.updates.is_none() {
+                items.insert(1, TrayItem::action("updates-off", "Actualizaciones desactivadas").enabled(false));
+            }
+            self.tray.set_menu(items);
             self.status = status;
         }
     }
@@ -146,12 +199,16 @@ fn request_quit(state: &mut State, reason: QuitReason, tx: &mut Tx) -> QuitRespo
     let (Some(tray), Some(server)) = (&mut state.tray, &mut state.server) else {
         return QuitResponse::Quit;
     };
+    #[cfg(windows)]
+    if reason == QuitReason::SessionEnd { tray.session_end = true; }
     if reason != QuitReason::SessionEnd && tray.drain.is_none() {
         tray.remaining = server.pause_for_exit();
     }
     let response = quit_response(reason, tray.remaining);
     if response == QuitResponse::Defer && tray.drain.is_none() {
         tray.drain = Some(server.drain());
+        #[cfg(all(windows, debug_assertions, feature="update-fixture"))]
+        let _ = std::fs::write(crate::local::profile().unwrap().join("draining"), "");
         tray.tray.set_menu(exit_menu(tray.remaining));
         tx.close_window();
     }
@@ -248,4 +305,12 @@ fn second_launch_hands_off_before_starting_a_core() {
         .status().unwrap();
     rune::release_instance();
     assert!(status.success());
+}
+
+#[test]
+fn only_a_drained_normal_quit_can_install() {
+    assert!(!install_after_exit(None, false));
+    assert!(!install_after_exit(Some(1), false));
+    assert!(!install_after_exit(Some(0), true));
+    assert!(install_after_exit(Some(0), false));
 }

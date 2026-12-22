@@ -9,6 +9,9 @@ VIAddVersionKey "FileDescription" "Session Scheduler"
 VIAddVersionKey "LegalCopyright" "Session Scheduler"
 InstallDir "$LOCALAPPDATA\Programs\SessionSchedulerConnections"
 SetCompressor zlib
+!ifdef UPDATE_FIXTURE
+AutoCloseWindow true
+!endif
 Page instfiles
 UninstPage uninstConfirm
 UninstPage instfiles
@@ -75,7 +78,9 @@ Section
   IfErrors failed
   StrCmp $0 0 +2
   MessageBox MB_OK "No se pudo activar el inicio automático. Vuelve a intentarlo en Ajustes."
+  !ifndef UPDATE_FIXTURE
   Exec '"$INSTDIR\scheduler-desktop.exe"'
+  !endif
   Goto done
 
   occupied_menu:
