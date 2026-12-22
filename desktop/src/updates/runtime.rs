@@ -17,7 +17,7 @@ pub const PROBE: &str = "--verify-update";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub struct DesktopUpdates {
-    pub service: UpdaterService,
+    service: UpdaterService,
     last_check: Option<SystemTime>,
     #[cfg(windows)]
     restart_id: String,
@@ -166,11 +166,18 @@ impl DesktopUpdates {
         }
     }
 
+    pub fn installable_version(&self) -> Option<&str> {
+        if !self.service.installs_on_quit() { return None; }
+        match &self.service.snapshot().state {
+            View::Ready(version) => Some(version),
+            _ => None,
+        }
+    }
+
     pub fn install_on_exit(&mut self, restart: bool) {
         self.poll();
-        if !self.service.installs_on_quit() { return; }
+        let Some(version) = self.installable_version() else { return };
         let Some(platform) = self.platform.get() else { return };
-        let View::Ready(version) = &self.service.snapshot().state else { return };
         #[cfg(target_os = "macos")]
         use rune_update::macos::receipt;
         #[cfg(windows)]
@@ -217,6 +224,28 @@ impl DesktopUpdates {
 pub mod fixture {
     use rune_update::transport::{Transport, TransportError, HttpRequest, HttpResponse};
     use std::{fs, path::PathBuf};
+    pub fn poll(changed: bool, status: &crate::connections::UpdateStatus, idle: bool) -> (bool, bool) {
+        let Ok(profile) = crate::local::profile() else { return (false, false) };
+        if changed {
+            let _ = fs::write(profile.join("status"), format!("{:?}", status.view));
+        }
+        (idle && fs::remove_file(profile.join("restart")).is_ok(), idle && profile.join("quit").exists())
+    }
+
+    pub fn menu(items: &[rune::TrayItem]) {
+        if let Ok(profile) = crate::local::profile() {
+            let labels: Vec<_> = items.iter().filter_map(|item| match item {
+                rune::TrayItem::Action { label, .. } => Some(label),
+                _ => None,
+            }).collect();
+            let _ = fs::write(profile.join("menu.json"), serde_json::to_vec(&labels).unwrap());
+        }
+    }
+
+    pub fn draining() {
+        let _ = fs::write(crate::local::profile().unwrap().join("draining"), "");
+    }
+
     pub struct LocalFeed;
     impl Transport for LocalFeed {
         fn get(&self, request: &HttpRequest) -> Result<HttpResponse, TransportError> {

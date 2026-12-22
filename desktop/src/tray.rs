@@ -171,20 +171,15 @@ impl Indicator {
         let changed = if let Some(updates) = &mut self.updates {
             updates.poll();
             let status = updates.status();
-            let offered = updates.service.installs_on_quit()
-                && matches!(status.view, rune_update::machine::View::Ready(_));
+            let offered = updates.installable_version().is_some();
             let changed = *_update != status || self.offered != offered;
             *_update = status;
             self.offered = offered;
             #[cfg(all(debug_assertions, feature="update-fixture"))]
-            if let Ok(profile) = crate::local::profile() {
-                if changed {
-                    let _ = std::fs::write(profile.join("status"), format!("{:?}", _update.view));
-                }
-                if self.drain.is_none() {
-                    if std::fs::remove_file(profile.join("restart")).is_ok() { self.request_restart(tx); }
-                    if profile.join("quit").exists() { tx.request_quit(); }
-                }
+            {
+                let (restart, quit) = crate::updates::fixture::poll(changed, _update, self.drain.is_none());
+                if restart { self.request_restart(tx); }
+                if quit { tx.request_quit(); }
             }
             changed
         } else { false };
@@ -216,13 +211,7 @@ impl Indicator {
                 update_menu(status, &_update.view)
             } else { menu(status) };
             #[cfg(all(any(windows, target_os = "macos"), debug_assertions, feature="update-fixture"))]
-            if let Ok(profile) = crate::local::profile() {
-                let labels: Vec<_> = items.iter().filter_map(|item| match item {
-                    TrayItem::Action { label, .. } => Some(label),
-                    _ => None,
-                }).collect();
-                let _ = std::fs::write(profile.join("menu.json"), serde_json::to_vec(&labels).unwrap());
-            }
+            crate::updates::fixture::menu(&items);
             self.tray.set_menu(items);
             self.status = status;
         }
@@ -276,7 +265,7 @@ fn request_quit(state: &mut State, reason: QuitReason, tx: &mut Tx) -> QuitRespo
     if response == QuitResponse::Defer && tray.drain.is_none() {
         tray.drain = Some(server.drain());
         #[cfg(all(any(windows, target_os = "macos"), debug_assertions, feature="update-fixture"))]
-        let _ = std::fs::write(crate::local::profile().unwrap().join("draining"), "");
+        crate::updates::fixture::draining();
         tray.tray.set_menu(exit_menu(tray.remaining));
         tx.close_window();
     }
