@@ -54,7 +54,11 @@ plutil -lint "$app/Contents/Info.plist"
 # Rune always checks the bundle seal, including with MacTeamPolicy::Disabled.
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --deep --strict "$app"
-ditto -c -k --keepParent --norsrc "$app" target/macos-arm64.zip
+if [ "$profile" = debug ]; then
+    ditto -c -k --zlibCompressionLevel 0 --keepParent --norsrc "$app" target/macos-arm64.zip
+else
+    ditto -c -k --keepParent --norsrc "$app" target/macos-arm64.zip
+fi
 [ "${2:-}" != archive ] || exit 0
 # /Applications is relative to the only enabled domain: CurrentUserHomeDirectory.
 pkgbuild --analyze --root "$root" "$work/components.plist"

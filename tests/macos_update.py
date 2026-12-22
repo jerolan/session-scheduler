@@ -39,7 +39,7 @@ def build(patch):
         subprocess.check_call(['codesign', '--force', '--sign', '-', bundle])
         subprocess.check_call(['codesign', '--verify', '--strict', '--deep', bundle])
         ARCHIVE.unlink()
-        subprocess.check_call(['ditto', '-c', '-k', '--keepParent', '--norsrc', bundle, ARCHIVE])
+        subprocess.check_call(['ditto', '-c', '-k', '--zlibCompressionLevel', '0', '--keepParent', '--norsrc', bundle, ARCHIVE])
     key = Ed25519PrivateKey.from_private_bytes(SEED.read_bytes())
     env = dict(os.environ, RUNE_PUBLIC_KEY=key.public_key().public_bytes_raw().hex(),
                RUNE_SIGNING_SEED=base64.b64encode(key.private_bytes_raw()).decode())

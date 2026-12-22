@@ -54,7 +54,7 @@ En Windows añade `-InteractiveQuit Idle`, `Drain` o `Force` al [smoke de Rune](
 Usa una instalación de ensayo autorizada. Comprueba **Ajustes → Abrir al iniciar sesión**. Si requiere aprobación, registra el bloqueo y comprueba el permiso en el sistema antes de evaluar el arranque.
 
 - Windows: ejecuta `pwsh -NoProfile -File tests/windows_login.ps1 -Phase Installed` tras instalación interactiva (la silenciosa omite el registro). Repite con `SignedIn` tras salir de la cuenta y entrar, antes de abrir la ventana. Exige un escritorio sin ventana y un core. Pulsa **Desactivar**, repite el inicio de sesión y verifica `Disabled` sin procesos. Comprueba que abrir manualmente respeta la elección. Reactiva, sal de la app y, tras desinstalar con permiso, verifica `Uninstalled`.
-- macOS 13 o posterior: abre una vez `/Applications/Session Scheduler.app` para registrar el agente de inicio. Conserva esa ruta fija. Comprueba el icono sin ventana al volver a iniciar sesión y la conexión de ensayo antes de abrir. Desactiva, elige **Salir**, abre manualmente y vuelve a iniciar sesión: exige que la app no arranque. Restaura la preferencia del ensayo antes de retirarlo.
+- macOS 13 o posterior: abre una vez `~/Applications/Session Scheduler.app` para registrar el agente de inicio relativo al paquete. Comprueba el icono sin ventana al volver a iniciar sesión y la conexión de ensayo antes de abrir. Desactiva, elige **Salir**, abre manualmente y vuelve a iniciar sesión: exige que la app no arranque. Restaura la preferencia del ensayo antes de retirarlo.
 
 ## Interfaz de Windows
 

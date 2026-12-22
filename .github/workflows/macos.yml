@@ -63,7 +63,7 @@ jobs:
           cd "$bin"
           test -s adapter/node_modules/@agentclientprotocol/codex-acp/dist/index.js
           ./node --check adapter/node_modules/@agentclientprotocol/codex-acp/dist/index.js
-          (cd transport && ../node --input-type=module -e 'import "@napi-rs/keyring"; import "@opentunnel/client"; import "./service.js"; import "./byo.js"; import "./issuer.js"')
+          (cd transport && "$bin/node" --input-type=module -e 'import "@napi-rs/keyring"; import "@opentunnel/client"; import "./service.js"; import "./byo.js"; import "./issuer.js"')
           ./node --check transport/main.js
           if [[ -n "$(find "$payload" \( -name .operator -o -name '.env*' -o -name '.npmrc' -o -name '*.key' -o -name connection.json -o -name auth.json -o -name state \) -print)" ]]; then
             echo 'Unexpected private configuration in package'
