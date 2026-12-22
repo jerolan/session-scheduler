@@ -7,6 +7,8 @@ mod snapshot;
 mod health;
 mod transport;
 mod tray;
+#[cfg(any(windows, test))]
+mod updates;
 
 use local::Local;
 use rune::{AppSpec, Cx, El, ScrollSpec, Tx, WakeKey, col, row, text};
