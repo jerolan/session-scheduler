@@ -1043,6 +1043,7 @@ dependencies = [
  "getrandom 0.3.4",
  "rune",
  "rune-el",
+ "rune-host",
  "rune-theme-opencode",
  "rune-update",
  "serde",

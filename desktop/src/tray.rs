@@ -12,6 +12,12 @@ pub fn run(spec: AppSpec<State>) {
     if !cfg!(any(windows, target_os = "macos")) || rune::is_headless() {
         return rune::run(spec);
     }
+    // The menu bar and hidden readiness probe both use NSStatusBar before App::run.
+    #[cfg(target_os = "macos")]
+     {
+        rune::handoff::drain_prev_pid_asn();
+        rune_host::platform::macos::set_dock_icon(false);
+    };
     let arg = std::env::args_os().nth(1);
     let arg = arg.as_deref().and_then(|a| a.to_str());
     if cfg!(windows) && arg == Some(login::INSTALL) {
@@ -108,6 +114,8 @@ fn run_desktop(spec: AppSpec<State>, arg: Option<&str>) {
             .on_reopen(|state, _, _| suppress_reopen(progress(state)))
             .on_quit_request_with_reason(request_quit),
         Err(error) => {
+            #[cfg(target_os = "macos")]
+            rune_host::platform::macos::set_dock_icon(true);
             eprintln!("Tray unavailable: {error}");
             app
         }

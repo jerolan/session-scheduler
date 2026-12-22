@@ -65,8 +65,8 @@ def launch(expected):
     TIMING.unlink(missing_ok=True)
     proc = subprocess.Popen([EXE], env=dict(os.environ, UPDATE_FIXTURE=str(TARGET)))
     status = PROFILE / 'status'
-    wait(lambda: status.exists() and expected in status.read_text(), expected)
-    assert proc.poll() is None
+    wait(lambda: proc.poll() is not None or (status.exists() and expected in status.read_text()), expected)
+    assert proc.poll() is None, (expected, proc.returncode)
     return proc
 
 
